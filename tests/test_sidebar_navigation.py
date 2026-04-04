@@ -28,7 +28,9 @@ def qapp():
 @pytest.fixture()
 def sidebar(qapp):
     """Create a SidebarWidget."""
-    return SidebarWidget()
+    widget = SidebarWidget()
+    yield widget
+    widget.close()
 
 
 @pytest.fixture()

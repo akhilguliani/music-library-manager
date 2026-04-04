@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 PySide6 = pytest.importorskip("PySide6")
@@ -19,7 +17,7 @@ def qapp():
     """Provide a QApplication instance for the test module."""
     app = QApplication.instance()
     if app is None:
-        app = QApplication(sys.argv)
+        app = QApplication([])
     yield app
 
 

@@ -7,7 +7,7 @@ import pytest
 # Skip all tests if PySide6 is not available
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QModelIndex, Qt
+from PySide6.QtCore import QModelIndex, QThreadPool, Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QStyleOptionViewItem
 
@@ -28,6 +28,13 @@ def app():
     else:
         app = QApplication(["test"])
         yield app
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_thread_pool():
+    """Wait for all thread pool runnables to finish after each test."""
+    yield
+    QThreadPool.globalInstance().waitForDone(1000)
 
 
 class TestAlbumArtCache:

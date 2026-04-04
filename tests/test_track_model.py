@@ -103,6 +103,7 @@ class TestTrackTableModel:
         assert model.headerData(5, Qt.Orientation.Horizontal) == "Energy"
         assert model.headerData(6, Qt.Orientation.Horizontal) == "Duration"
         assert model.headerData(7, Qt.Orientation.Horizontal) == "Genre"
+        assert model.headerData(8, Qt.Orientation.Horizontal) == "Mood"
 
     def test_data_display_role(self, app, sample_tracks):
         """Test data retrieval with DisplayRole."""
@@ -302,8 +303,8 @@ class TestTrackTableModel:
         model = TrackTableModel()
         model.set_tracks(sample_tracks)
 
-        # Title (1), Artist (2), BPM (3), Key (4), Energy (5), Genre (7) are editable
-        for col in [1, 2, 3, 4, 5, 7]:
+        # Title (1), Artist (2), BPM (3), Key (4), Energy (5), Genre (7), Mood (8) are editable
+        for col in [1, 2, 3, 4, 5, 7, 8]:
             flags = model.flags(model.index(0, col))
             assert flags & Qt.ItemFlag.ItemIsEditable
 

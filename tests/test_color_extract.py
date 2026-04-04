@@ -117,12 +117,12 @@ class TestExtractDominantColors:
             from vdj_manager.player import color_extract
 
             importlib.reload(color_extract)
-
-            result = color_extract.extract_dominant_colors(b"anything")
-            assert result == []
-
-            # Restore module so other tests work
-            importlib.reload(color_extract)
+            try:
+                result = color_extract.extract_dominant_colors(b"anything")
+                assert result == []
+            finally:
+                # Restore module so other tests work
+                importlib.reload(color_extract)
 
 
 class TestPickAccentColor:

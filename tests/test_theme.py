@@ -28,12 +28,16 @@ class TestThemeColors:
             assert isinstance(value, str), f"{field} should be a string"
             assert len(value) > 0, f"{field} should not be empty"
 
-    def test_themes_have_same_fields(self):
-        """Both themes should define the same set of fields."""
-        dark_fields = set(ThemeColors.__dataclass_fields__.keys())
-        # Light theme is also a ThemeColors instance
-        light_fields = {f for f in ThemeColors.__dataclass_fields__ if hasattr(LIGHT_THEME, f)}
-        assert dark_fields == light_fields
+    def test_themes_have_different_values(self):
+        """Both themes should have distinct values for key UI colors."""
+        # Both are ThemeColors instances so they share the same fields by definition.
+        # Verify they actually differ in more than just primary colors.
+        differing = [
+            f
+            for f in ThemeColors.__dataclass_fields__
+            if getattr(DARK_THEME, f) != getattr(LIGHT_THEME, f)
+        ]
+        assert len(differing) > 5, "Themes should differ in many fields"
 
     def test_dark_and_light_differ(self):
         """Dark and light themes should have different primary colors."""
