@@ -68,7 +68,8 @@ def extract_dominant_colors(image_bytes: bytes, max_colors: int = 5) -> list[tup
 
         # Build (count, color) pairs from palette
         color_counts: list[tuple[int, tuple[int, int, int]]] = []
-        for i in range(min(palette_size, len(histogram))):
+        max_entries = min(palette_size, len(histogram), len(palette_data) // 3)
+        for i in range(max_entries):
             count = histogram[i]
             if count == 0:
                 continue

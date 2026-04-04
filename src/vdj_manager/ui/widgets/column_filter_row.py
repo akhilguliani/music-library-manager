@@ -33,7 +33,7 @@ class ColumnFilterRow(QWidget):
         super().__init__(parent)
         self._header = header
         self._skip_columns = skip_columns or set()
-        self._inputs: dict[int, QLineEdit] = {}
+        self._inputs: dict[int, QLineEdit | None] = {}
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.setInterval(200)
@@ -50,7 +50,7 @@ class ColumnFilterRow(QWidget):
                 spacer = QWidget()
                 spacer.setFixedWidth(header.sectionSize(col))
                 layout.addWidget(spacer)
-                self._inputs[col] = None  # type: ignore[assignment]
+                self._inputs[col] = None
             else:
                 line_edit = QLineEdit()
                 line_edit.setPlaceholderText("Filter...")

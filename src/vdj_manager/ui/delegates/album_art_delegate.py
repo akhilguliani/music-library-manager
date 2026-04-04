@@ -76,6 +76,7 @@ class AlbumArtCache(QObject):
         self._max_size = max_size
         self._pool = QThreadPool.globalInstance()
         self._placeholder: QPixmap | None = None
+        self._generation = 0
 
     def get(self, file_path: str) -> QPixmap | None:
         """Get cached pixmap for file_path, or None if not yet loaded.
@@ -90,7 +91,10 @@ class AlbumArtCache(QObject):
         if file_path not in self._pending:
             self._pending.add(file_path)
             runnable = _ArtLoadRunnable(file_path)
-            runnable.signals.art_loaded.connect(self._on_art_loaded)
+            gen = self._generation
+            runnable.signals.art_loaded.connect(
+                lambda fp, img, g=gen: self._on_art_loaded(fp, img, g)
+            )
             # Hold reference to prevent signal object deletion before slot fires
             self._active_runnables[file_path] = runnable
             self._pool.start(runnable)
@@ -104,13 +108,16 @@ class AlbumArtCache(QObject):
         return self._placeholder
 
     def clear(self) -> None:
-        """Clear the cache."""
+        """Clear the cache and invalidate in-flight loads."""
+        self._generation += 1
         self._cache.clear()
         self._pending.clear()
         self._active_runnables.clear()
 
-    def _on_art_loaded(self, file_path: str, image: QImage) -> None:
+    def _on_art_loaded(self, file_path: str, image: QImage, generation: int = 0) -> None:
         """Handle completed art load. Converts QImage to QPixmap on main thread."""
+        if generation != self._generation:
+            return  # Stale callback from before clear()
         self._pending.discard(file_path)
         self._active_runnables.pop(file_path, None)
 

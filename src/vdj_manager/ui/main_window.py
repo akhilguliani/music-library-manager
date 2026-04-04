@@ -162,6 +162,17 @@ class MainWindow(QMainWindow):
         )
         self._navigation.navigate_to("Database")
 
+    def navigate_to(self, panel_name: str) -> bool:
+        """Navigate to a panel by name.
+
+        Args:
+            panel_name: Name of the panel to navigate to.
+
+        Returns:
+            True if navigation succeeded.
+        """
+        return self._navigation.navigate_to(panel_name)
+
     def _setup_command_palette(self) -> None:
         """Set up the command palette with all available commands."""
         self._command_palette = CommandPalette(self)
@@ -245,6 +256,14 @@ class MainWindow(QMainWindow):
         search_shortcut = QShortcut(QKeySequence("Ctrl+L"), self)
         search_shortcut.activated.connect(self._focus_search)
 
+        # Ctrl+F: toggle per-column filter row in database panel
+        filter_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        filter_shortcut.activated.connect(self.database_panel.toggle_filter_row)
+
+        # Ctrl+B: toggle column browser in database panel
+        browser_shortcut = QShortcut(QKeySequence("Ctrl+B"), self)
+        browser_shortcut.activated.connect(self.database_panel.toggle_column_browser)
+
         # Ctrl+Enter: play selected track
         play_selected = QShortcut(QKeySequence("Ctrl+Return"), self)
         play_selected.activated.connect(self._play_selected_track)
@@ -262,10 +281,10 @@ class MainWindow(QMainWindow):
 
     def _is_text_input_focused(self) -> bool:
         """Check if a text input widget currently has focus."""
-        from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QSpinBox, QTextEdit
+        from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QTextEdit
 
         widget = QApplication.focusWidget()
-        return isinstance(widget, (QLineEdit, QTextEdit, QSpinBox, QComboBox))
+        return isinstance(widget, (QLineEdit, QTextEdit, QAbstractSpinBox, QComboBox))
 
     def _on_play_pause_shortcut(self) -> None:
         """Handle Space shortcut — only toggle play/pause when not typing."""

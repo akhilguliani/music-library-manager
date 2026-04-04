@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any, NamedTuple, cast
 
@@ -15,6 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class CommandItem(NamedTuple):
@@ -134,7 +138,10 @@ class CommandPalette(QDialog):
         cmd = self._item_commands.get(idx)
         if cmd:
             self.close()
-            cmd.callback()
+            try:
+                cmd.callback()
+            except Exception:
+                logger.exception("Command '%s' failed", cmd.name)
 
     def _execute_current(self) -> None:
         item = self._results.currentItem()

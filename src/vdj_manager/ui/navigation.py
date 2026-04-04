@@ -101,10 +101,12 @@ class SidebarItemButton(QPushButton):
         if icon:
             icon_label = QLabel(icon)
             icon_label.setFixedWidth(20)
+            icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             icon_label.setStyleSheet("font-size: 16px; background: transparent; border: none;")
             layout.addWidget(icon_label)
 
         name_label = QLabel(name)
+        name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         name_label.setStyleSheet("background: transparent; border: none;")
         layout.addWidget(name_label)
         layout.addStretch()
@@ -136,6 +138,10 @@ class SidebarWidget(QWidget):
 
     def add_item(self, item: NavigationItem) -> None:
         """Add a navigation item button to the sidebar."""
+        if item.name in self._buttons:
+            old_btn = self._buttons[item.name]
+            self._layout.removeWidget(old_btn)
+            old_btn.deleteLater()
         btn = SidebarItemButton(item.name, item.icon)
         if item.shortcut:
             btn.setToolTip(f"{item.name} ({item.shortcut})")
@@ -207,7 +213,11 @@ class SidebarNavigationProvider:
 
     def current_panel_name(self) -> str:
         """Get the name of the currently visible panel."""
-        return self._current
+        current_idx = self._stack.currentIndex()
+        for name, idx in self._panels.items():
+            if idx == current_idx:
+                return name
+        return ""
 
     def register_panel(self, item: NavigationItem) -> None:
         """Register a panel — adds to stack and sidebar."""

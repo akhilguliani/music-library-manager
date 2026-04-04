@@ -65,10 +65,11 @@ class MultiColumnFilterProxyModel(QSortFilterProxyModel):
         if self._inclusion_paths is not None:
             index = model.index(source_row, 0, source_parent)
             song = model.data(index, Qt.ItemDataRole.UserRole)
-            if song is not None:
-                file_path = getattr(song, "file_path", None)
-                if file_path is not None and file_path not in self._inclusion_paths:
-                    return False
+            if song is None:
+                return False
+            file_path = getattr(song, "file_path", None)
+            if file_path is None or file_path not in self._inclusion_paths:
+                return False
 
         # Per-column regex filters
         for col, pattern in self._column_filters.items():
