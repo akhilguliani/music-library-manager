@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QPoint, QSortFilterProxyModel, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QKeySequence, QShortcut
+
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -96,14 +96,6 @@ class DatabasePanel(QWidget):
         self._editing_track: Song | None = None
 
         self._setup_ui()
-
-        # Ctrl+F toggles per-column filter row
-        shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
-        shortcut.activated.connect(self.toggle_filter_row)
-
-        # Ctrl+B toggles column browser
-        browser_shortcut = QShortcut(QKeySequence("Ctrl+B"), self)
-        browser_shortcut.activated.connect(self.toggle_column_browser)
 
     @property
     def database(self) -> VDJDatabase | None:
@@ -510,9 +502,7 @@ class DatabasePanel(QWidget):
             i = self.track_model.find_track_row(file_path)
             if i >= 0:
                 self._tracks[i] = updated_song
-                left = self.track_model.index(i, 0)
-                right = self.track_model.index(i, self.track_model.columnCount() - 1)
-                self.track_model.dataChanged.emit(left, right)
+                self.track_model.update_track(i, updated_song)
 
     def _on_tag_edit_requested(self, file_path: str, field: str, value: str) -> None:
         """Handle inline tag edit from the track table."""

@@ -75,6 +75,19 @@ class TrackTableModel(QAbstractTableModel):
         self._filepath_to_row = {t.file_path: i for i, t in enumerate(self._tracks)}
         self.endResetModel()
 
+    def update_track(self, row: int, song: Song) -> None:
+        """Update a single track in the model and emit dataChanged.
+
+        Args:
+            row: Row index to update.
+            song: Updated Song object.
+        """
+        if 0 <= row < len(self._tracks):
+            self._tracks[row] = song
+            left = self.index(row, 0)
+            right = self.index(row, self.columnCount() - 1)
+            self.dataChanged.emit(left, right)
+
     def clear(self) -> None:
         """Clear all tracks from the model."""
         self.beginResetModel()
@@ -173,6 +186,8 @@ class TrackTableModel(QAbstractTableModel):
         if role != Qt.ItemDataRole.EditRole:
             return False
         if not index.isValid() or index.column() not in self.EDITABLE_COLUMNS:
+            return False
+        if index.row() >= len(self._tracks):
             return False
 
         track = self._tracks[index.row()]
