@@ -11,7 +11,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | 0 | Baseline: tests, library stats, tag provenance | Done |
 | 1 | Shared feature layer `features:v2` (`analyze features`) | Done, `3cc0094` |
 | 1b | Online metadata layer `metadata:v1` (`analyze metadata`) | Done, `8e79fa6` |
-| — | Long-run guards + `/simplify` pass over Phases 1-1b | Done (see commits) |
+| — | Long-run guards + `/simplify` pass over Phases 1-1b | Done, `5cfeed9` |
 | — | Mixed In Key 11 on untagged tracks | In progress |
 | 2 | Energy learned from MIK, two calibrations, compare mode | Next |
 | 3 | Dance mood vocabulary, per-class thresholds | Planned |
@@ -105,3 +105,4 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 |--------|---------|
 | `3cc0094` | Phase 1: shared audio feature layer (`features:v2`) |
 | `8e79fa6` | Phase 1b: online metadata layer (`metadata:v1`) |
+| `5cfeed9` | Long-run guards + `/simplify` pass (runner, cache, loudness, metadata batching) |
