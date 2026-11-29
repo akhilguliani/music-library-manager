@@ -367,6 +367,52 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   Type: Genre field / path first, then the top Discogs house style. A
   one-off script; Phase 5's exporter will replace it.
 
+## Resume checkpoint (2026-11-29 14:00)
+
+**State:**
+- Branch `feature/dance-tagging-elements`, all work pushed. 1,470 tests
+  pass.
+- Done: Phase 0, 1, 1b (fast pass); MIK (97%); Phase 3 applied (run #1);
+  Phase 2 applied (spread + overwrite, run #2).
+- MyNVMe database checked: VDJ re-saved our output byte-identically.
+- Starter folders on the drive (`/Volumes/MyNVMe/VirtualDJ/Folders`):
+  `VDJ Manager` (7 lists), `House` (9 lists), `UrbanKiz` (11 UK lists
+  moved). Elements titles repaired.
+- Backups: `~/.vdj_manager/backups/` (database `*_pre_*`, folders
+  `folders_mynvme_*`).
+
+**Next, in order:**
+1. Ask the user how the gig-day lists and the House folder worked; fix
+   misfiles.
+2. **Phase 4 Elements**:
+   - Explicit axes: Earth = rhythm/grounding, Fire = heat/peak, Water =
+     vocal emotion, Wind = space AND lightness.
+   - A "no clear element" outcome; secondary element when close.
+   - Tiers by energy plus feel (Embers needs warmth, not only low
+     energy).
+   - Seed and check with the strong lists (Breath, Still Water, Wildfire,
+     Soil).
+   - Reuse `Vocabulary`/`prepare_run`/`apply_run`; `analyze elements`
+     with preview, `--untagged`, `--apply`.
+   - Checkpoint: 15 tracks per element, then apply, then rebuild the
+     Elements folder (path+idx only, with a list of moves for approval).
+     The GUI sub-tab comes after.
+   - Prototype and timing: `docs/development/session-scripts/elements_proto.py`
+     (1,000 tracks in 5 s).
+3. Resume the slow metadata run (MusicBrainz/AcoustID/Last.fm):
+   `vdj-manager analyze metadata`, only while the user isn't playing.
+   MusicBrainz often returns 503.
+4. **Phase 6**: style classifier (Genre field, folders, #Kiz), then set
+   moment from VDJ History, then valence/speechiness from tempo-verified
+   ReccoBeats; plus `analyze validate` as a repeatable report.
+5. **Phase 5** exporter: filter folders (verify the `User 2` field name
+   with one test filter first) plus static ordered lists. It replaces
+   `session-scripts/build_*.py`.
+
+**Rules:** VDJ closed for every database or folder write; back up first;
+stage explicit file paths only (the user has untracked drafts in docs/,
+wiki/ and the repo root); `/simplify` + dev log + push per piece.
+
 ## Commits
 
 | Commit | Summary |
