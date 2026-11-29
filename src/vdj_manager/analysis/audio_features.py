@@ -456,6 +456,10 @@ class AudioFeatureExtractor:
         segs = [seg for seg in segs if len(seg)]
         if not segs:
             raise ValueError(f"No decodable audio in {file_path}")
+        if not any(np.any(seg) for seg in segs):
+            # Damaged rips decode as digital silence (ffmpeg agrees); fail
+            # with a clear reason instead of a log-of-zero error later.
+            raise ValueError(f"Silent audio at every sampled window (damaged file?): {file_path}")
         # K-weight each window once; reused for window, integrated and range
         # loudness (integrated is gated over the windows' 400 ms blocks, so
         # no block straddles the joins between windows).

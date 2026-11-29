@@ -153,6 +153,53 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   and the single-process test suite aborts randomly; chunked runs pass.
 - Flamingo follow-up experiment deferred by the user.
 
+### Phase 5 design decision (VDJ folders)
+- User chose **parallel views + filter folders**: three top-level views
+  over the same tags (Elements / Feelings / Set Moments, each split by
+  Zouk / Kizomba family / Fusion & other) plus a small curated Combos/
+  folder from config, instead of one combinatorial nested tree.
+- Filter folders (dynamic, self-updating) for browsing and combos; static
+  ordered lists (felt BPM, then Camelot) for ready-to-play paths.
+- Format confirmed from the user's own files: filter folder =
+  `<FilterFolder filter="..." scope="database" />`; static list =
+  `<VirtualFolder><song path=... /></VirtualFolder>`; nesting =
+  `Name.subfolders/` with child `.vdjfolder` files and an `order` file.
+  User filters already use contains / or / and / parentheses.
+- To verify first (VDJ closed, backups taken): the exact User 2 field name
+  (`User 2 contains '#tag'` per forum examples) with one test filter.
+- Flamingo role: tie-break feeling and set moment only.
+
+### Flamingo 20-track fixed-choice test (both models)
+- 20 tracks (7 zouk, 5 kizomba family, 8 other) x 4 fixed-choice questions
+  (style / vocals+language / feeling / set moment), one session per model.
+- Format: 100% of answers used an allowed word for both models, so the
+  fixed-choice approach does fix parsing.
+- Content:
+  - Zouk: Next 0/7 (calls it tarraxinha/bachata); Music Flamingo 1/7.
+  - Kizomba family: 4/5 for both, almost always "tarraxinha".
+  - Other styles: Music Flamingo good (country, R&B, reggaeton, Bollywood,
+    afrobeats); Next weaker.
+  - Feeling mostly "romantic"/"joyful"; moment "peak" for 17-20 of 20.
+  - Vocals "none" on sung tracks; languages invented (Norwegian, Cebuano).
+- Cost: Next ~13.4 s/request at 9.5 GB RSS; Music Flamingo ~12.1 s at
+  12.6 GB. The q4 model is neither faster nor half the memory in practice.
+- Verdict: **parked**. Neither fills gaps or breaks ties. Feeling folders
+  come from the audio dance tags. Zouk vs kizomba is planned as a personal
+  classifier on cached EffNet embeddings trained on the user's own folders
+  and genres.
+- audio.cpp binaries and models moved to `~/.vdj_manager/audiocpp/`.
+
+### Full feature run (complete)
+- 13,466 computed + 1,729 cached in 6 h 03 m (4 workers, 44 cool-downs of
+  180 s every 300 tracks); one drive blip (01:21, 10 s), survived.
+- 9 failures:
+  - 4 damaged WAV rips that decode as digital silence after the intro
+    (ffmpeg agrees). These now fail with a clear "Silent audio" error
+    instead of a log10(0) "math domain error".
+  - 3 MP3s with no decodable audio, 1 empty error, and 1 transient decode
+    error ("list has no mean") that succeeds on re-run.
+- Full single-process test suite: 1442 passed once the run finished.
+
 ## Commits
 
 | Commit | Summary |
@@ -162,3 +209,5 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | `5cfeed9` | Long-run guards + `/simplify` pass (runner, cache, loudness, metadata batching) |
 | `8140994` | Voice/instrumental and vocal-gender heads |
 | `e69debc` | Phase 3: threshold-based dance tags + tag version history |
+| `fadbda1` | MIK import v2 (tags cached, collection merged live) |
+| `52267f8` | Docs: Audio/Music Flamingo experiment setup |

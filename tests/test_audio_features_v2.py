@@ -211,3 +211,10 @@ class TestFeatureVector:
         empty = ([np.zeros(0, dtype=np.float32)], SR, 0.0, [(0.0, 0.0)])
         with pytest.raises(ValueError):
             AudioFeatureExtractor().extract_feature_vector("x.wav", segments=empty)
+
+    def test_all_silent_windows_raise_clear_error(self):
+        # Regression: damaged WAV rips decode as digital silence and used to
+        # fail with "math domain error" from log10(0) in crest_db.
+        silent = ([np.zeros(SR, dtype=np.float32)] * 3, SR, 180.0, [(0.0, 1.0)] * 3)
+        with pytest.raises(ValueError, match="Silent audio"):
+            AudioFeatureExtractor().extract_feature_vector("x.wav", segments=silent)
