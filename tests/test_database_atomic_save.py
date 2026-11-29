@@ -78,3 +78,49 @@ class TestAtomicSave:
         db_with_song.save()
         tmp_file = db_with_song.db_path.with_suffix(".xml.tmp")
         assert not tmp_file.exists()
+
+
+class TestSaveVerification:
+    """The new file must parse back to the same songs before it replaces the old."""
+
+    def test_unparseable_output_leaves_original_untouched(self, db_with_song):
+        original = db_with_song.db_path.read_bytes()
+        db_with_song.update_song_tags("/test/song.mp3", User2="#new")
+        with patch("vdj_manager.core.database.etree.fromstring", side_effect=_syntax_error()):
+            with pytest.raises(RuntimeError, match="not valid XML"):
+                db_with_song.save()
+        assert db_with_song.db_path.read_bytes() == original
+        assert not db_with_song.db_path.with_suffix(".xml.tmp").exists()
+
+    def test_song_count_mismatch_refused(self, db_with_song):
+        with pytest.raises(RuntimeError, match="0 songs in output, expected 1"):
+            db_with_song._verify_output(
+                b'<?xml version="1.0" encoding="UTF-8"?><VirtualDJ_Database />'
+            )
+
+
+def _syntax_error():
+    from lxml import etree
+
+    try:
+        etree.fromstring(b"<broken")
+    except etree.XMLSyntaxError as e:
+        return e
+    raise AssertionError("expected a syntax error")
+
+
+class TestVirtualDJRunning:
+    def test_detects_process(self):
+        from vdj_manager.core.database import virtualdj_running
+
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            assert virtualdj_running()
+            run.return_value.returncode = 1
+            assert not virtualdj_running()
+
+    def test_no_pgrep_means_not_running(self):
+        from vdj_manager.core.database import virtualdj_running
+
+        with patch("subprocess.run", side_effect=FileNotFoundError):
+            assert not virtualdj_running()

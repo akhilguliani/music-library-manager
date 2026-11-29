@@ -1124,7 +1124,11 @@ def analyze_dance_tags(
         console.print("[yellow]Preview only - run with --apply to write tags[/yellow]")
         return
     path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-    run_id = apply_run(db, path, run, history)
+    try:
+        run_id = apply_run(db, path, run, history)
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
     console.print(f"[green]✓[/green] Wrote dance tags to {len(changed)} tracks (run #{run_id})")
 
 

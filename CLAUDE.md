@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1441 tests)
+pytest tests/ -v                    # Run all tests (1451 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -108,6 +108,8 @@ vdj_manager/
 - Use lxml's default output format (single quotes in XML declaration, LF line endings)
 - `_filepath_to_elem` dict provides O(1) XML element lookups (built during `load()`)
 - Atomic save via temp file + `os.replace()` prevents database corruption on crash
+- `save()` re-parses its output and checks the song count before replacing the file (`_verify_output`); tag `--apply` refuses while VirtualDJ is running (`virtualdj_running()`, pgrep), since VDJ rewrites database.xml on quit
+- The local VDJ database can carry trailing bytes after `</VirtualDJ_Database>` written by VirtualDJ itself (seen 2026-11-28); never "repair" it without the user
 
 **Shared Feature Layer (`features:v2`):**
 - `vdj-manager analyze features` caches one JSON vector per track in AnalysisCache (`analysis_type="features:v2"`): `{"features": {...}, "models": {...}|null}`; never writes database.xml

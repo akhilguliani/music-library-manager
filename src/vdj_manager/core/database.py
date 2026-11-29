@@ -514,13 +514,26 @@ class VDJDatabase:
         # Atomic write: write to temp file, then rename.
         # os.replace() is atomic on POSIX when src/dst are on the same
         # filesystem, so the database is never left partially written.
+        data = xml_str.encode("utf-8")
+        self._verify_output(data)
         tmp_path = path.with_suffix(".xml.tmp")
         try:
-            tmp_path.write_bytes(xml_str.encode("utf-8"))
+            tmp_path.write_bytes(data)
             os.replace(str(tmp_path), str(path))
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
+
+    def _verify_output(self, data: bytes) -> None:
+        """Refuse to replace the database with output that does not parse
+        back to the same number of songs (the old file is left untouched)."""
+        expected = len(self._tree.getroot().findall("Song"))  # type: ignore[union-attr]
+        try:
+            written = len(etree.fromstring(data).findall("Song"))
+        except etree.XMLSyntaxError as e:
+            raise RuntimeError(f"Refusing to save: output is not valid XML ({e})") from e
+        if written != expected:
+            raise RuntimeError(f"Refusing to save: {written} songs in output, expected {expected}")
 
     def merge_from(self, other: "VDJDatabase", prefer_other: bool = True) -> dict:
         """Merge songs from another database into this one.
@@ -581,3 +594,19 @@ class VDJDatabase:
                     stats["added"] += 1
 
         return stats
+
+
+def virtualdj_running() -> bool:
+    """True when VirtualDJ is open (it rewrites database.xml on quit, which
+    would discard our changes). macOS/Linux via pgrep; False if unavailable."""
+    import subprocess
+
+    try:
+        return (
+            subprocess.run(
+                ["pgrep", "-x", "VirtualDJ"], capture_output=True, check=False
+            ).returncode
+            == 0
+        )
+    except OSError:
+        return False

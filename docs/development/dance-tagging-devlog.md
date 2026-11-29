@@ -207,6 +207,24 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   `NoBackendError` instead of a blank message). Final: 15,195 tracks with
   complete features, 9 damaged files listed for replacement.
 
+### Phase 3 checkpoint and database safety
+- Full recalibration (15,195 tracks, calibration #2). 30-track sample
+  (zouk / kizomba family / other) reviewed with the user. Hand tags kept,
+  legacy tool tags removed. `#female-vocal` (Bruno Mars) and
+  `#instrumental` (vocal remix) misfired, so both were tightened to 6%.
+- The local database.xml (written by VirtualDJ on 2026-11-28) has ~144
+  lines of an older file after `</VirtualDJ_Database>`. Our save is atomic
+  (temp file + `os.replace`) and the last local backup we made is from Feb,
+  so the tool did not write it. Left untouched at the user's request; the
+  user may validate VDJ's own behaviour later.
+- MyNVMe database: load + save is byte-identical (22.9 MB, 16,191 songs).
+  A rehearsal apply on a copy changed only `User2` attributes (15,195
+  lines, zero other differences), and the result kept CRLF line endings,
+  the declaration and the ending.
+- New safeguards: `save()` verifies its output parses with the same song
+  count before replacing the file, and `--apply` refuses while VirtualDJ
+  is running.
+
 ## Commits
 
 | Commit | Summary |

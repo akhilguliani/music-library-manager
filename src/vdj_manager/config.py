@@ -148,12 +148,12 @@ DANCE_VOCAB: dict[str, dict] = {
     },
     # Vocals (experimental: the gender head misreads high male voices).
     "instrumental": {
-        "share": 0.10,
+        "share": 0.06,
         "signals": {"-voice_instrumental": 1.0},
         "requires": ["voice_instrumental"],
     },
     "female-vocal": {
-        "share": 0.12,
+        "share": 0.06,
         "signals": {"+gender": 1.0, "+voice_instrumental": 1.0},
         "requires": ["voice_instrumental", "gender"],
     },

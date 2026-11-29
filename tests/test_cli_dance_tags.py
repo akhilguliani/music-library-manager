@@ -39,6 +39,7 @@ def setup(tmp_path):
             "vdj_manager.analysis.analysis_cache.AnalysisCache.get_batch", return_value=cache_rows
         ),
         patch("vdj_manager.analysis.tag_history.TAG_HISTORY_DB", tmp_path / "tags.db"),
+        patch("vdj_manager.core.database.virtualdj_running", return_value=False),
         patch(
             "vdj_manager.analysis.model_suite.ModelSuite.required_models", return_value=["effnet"]
         ),
@@ -160,3 +161,13 @@ def test_sample_with_stored_calibration_loads_only_scope(setup):
     with patch.object(vocab_tagging, "load_cached_batch", side_effect=spy):
         _run("--sample", "5", "--show", "0")
     assert seen == [5]
+
+
+def test_apply_refuses_while_virtualdj_is_running(setup):
+    db, backup, _ = setup
+    with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+        result = _run("--apply", "--recalibrate")
+    assert result.exit_code == 1
+    assert "VirtualDJ is running" in result.output
+    backup.create_backup.assert_not_called()
+    db.save.assert_not_called()

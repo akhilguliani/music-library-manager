@@ -107,7 +107,12 @@ def prepare_run(
 def apply_run(db, db_path: Path, run: VocabRun, history: TagHistory) -> int:
     """Back up, record history, write the changed tracks and save. Returns run id."""
     from ..core.backup import BackupManager
+    from ..core.database import virtualdj_running
 
+    if virtualdj_running():
+        raise RuntimeError(
+            "VirtualDJ is running: close it first (it overwrites database.xml on quit)"
+        )
     BackupManager().create_backup(db_path, label=f"pre_{run.vocab.name}_tags")
     run_id = history.start_run(
         vocab=run.vocab.name,
