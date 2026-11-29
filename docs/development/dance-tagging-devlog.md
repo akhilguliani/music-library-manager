@@ -13,10 +13,11 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | 1b | Online metadata layer `metadata:v1` (`analyze metadata`) | Done, `8e79fa6` |
 | — | Long-run guards + `/simplify` pass over Phases 1-1b | Done, `5cfeed9` |
 | — | Mixed In Key 11 on untagged tracks | In progress |
-| 2 | Energy learned from MIK, two calibrations, compare mode | Built (preview); checkpoint |
-| 3 | Dance mood vocabulary, per-class thresholds | Built (preview); awaiting full-library calibration |
+| 2 | Energy learned from MIK, two calibrations, compare mode | Built; user chose spread + overwrite |
+| 3 | Dance mood vocabulary, per-class thresholds | Applied (run #1) |
 | 4 | Elements (`analyze elements`) + GUI sub-tab | Planned |
 | 5 | VirtualDJ nested folder export | Planned |
+| 6 | Label-trained classifiers on cached EffNet embeddings (style, set moment, valence/speech, personal tags) | Planned (user-approved 2026-11-29) |
 
 ## Decisions
 
@@ -271,6 +272,28 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   `#instrumental` x11.9, `#female-vocal` x4.1 (recall ~33%), `#acoustic`
   x2.5, `#drive` x1.6, `#chill` x1.5. Too few Last.fm mood tags to check
   the feel tags.
+
+### Phase 6 plan: classifiers trained on labels we already have
+Same recipe as energy: labels from a trusted source, a small model on the
+cached EffNet embedding plus features (no audio decoding), 5-fold CV and a
+checkpoint before any tags change, history recorded per family. Every
+track has an embedding, so each classifier covers the whole library, not
+just the labelled part.
+
+Label inventory (15,204 eligible tracks):
+
+| Label source | Size | Classifier it enables | Priority |
+|---|---|---|---|
+| VDJ Genre field (Zouk 1,057, Zouk Remix 208, Zoukable Chill 262, African Music 358, ...), path keywords (kiz 582, kizomba 178, urban 349, ghetto 29, tarraxa 25), remixer folders (DJ Alexy, Dj Bandido, Allan Z), hand tags (#Kiz 11, #Tribal 23) | ~3,000 style labels, noisy | **Style**: zouk / kizomba family (kizomba, urbankiz, tarraxinha) / zoukable fusion / other; feeds the Phase 5 split | 1 |
+| VDJ play history: 243 sessions, 5,471 plays, 149 sessions with 15+ tracks (2022-2026) | ~5,000 positioned plays | **Set moment** from position in real sets (warm-up / build / peak / closing), plus "plays well after" pairs to order static lists | 2 |
+| ReccoBeats, tempo-verified (1,613 now, ~4,000 after the fast pass) | 1.6k-4k | **Valence** (ours agrees only 0.46 with ReccoBeats; happy mood 0.59) for `#uplifting`/`#melancholic`; **speechiness**, a new `#rap-vocal` (~9%) | 3 |
+| Hand tags: #ClearBeat 100, #Emotional 83, #Mellow 43, #HighEnergy 34, #neo 34, #rnb 29, #experimental 25 | 25-100 each | **Personal tags**: suggest the user's own tags on similar tracks (review list, never auto-written) | 4 |
+| Genre Bhangra / Punjabi / Bollywood / songs.pk (~1,100) | ~1,100 | **#desi** / regional | 5 |
+| Last.fm "female vocalists" (127, growing) | small | Better `#female-vocal` recall (now ~33%) | 5 |
+| PlayCount > 0 (2,475) | 2,475 | "proven" / crowd-tested flag for playlists | 5 |
+
+Not usable: ratings, colours and comments are empty in this library. The
+Remix field is filled on 1,549 tracks: useful metadata, not a label.
 
 ## Commits
 
