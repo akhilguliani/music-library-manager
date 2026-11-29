@@ -255,6 +255,23 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   `prepare_run`), CLI path duplication (predates this work), double
   predict (under 1 s). Preview now runs in 6 s.
 
+### External validation (Last.fm + ReccoBeats)
+- ReccoBeats was filled early by calling `fill_reccobeats` on the cached
+  confirmed identities while the metadata run continued (690 ISRCs, 12 s):
+  625 tracks with features (71 unknown to ReccoBeats).
+- Energy rank correlation with ReccoBeats energy (n=625): model prediction
+  0.71, spread 0.67, MIK scale 0.63, **current Grouping 0.38**.
+- Dance tags vs ReccoBeats (median with the tag vs without):
+  - `#acoustic`: acousticness 0.65 vs 0.13
+  - `#instrumental`: instrumentalness 0.81 vs 0.00
+  - `#uplifting`: valence 0.75 vs 0.48
+  - `#melancholic`: valence 0.26 vs 0.57
+  - `#drive`: danceability 0.73 vs 0.61
+- Dance tags vs Last.fm (835 tracks), lift over the base rate:
+  `#instrumental` x11.9, `#female-vocal` x4.1 (recall ~33%), `#acoustic`
+  x2.5, `#drive` x1.6, `#chill` x1.5. Too few Last.fm mood tags to check
+  the feel tags.
+
 ## Commits
 
 | Commit | Summary |
