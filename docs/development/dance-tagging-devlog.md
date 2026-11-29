@@ -355,6 +355,18 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   vocal emotion, space/air) scored from features, with the user's strong
   lists as seeds and checks; tiers by energy within each element.
 
+### House folder (2026-11-29, user request)
+- `Folders/House.subfolders/`: 820 tracks in 9 type lists (Afro House
+  103, Amapiano 43, Deep 116, Tech 19, Progressive/Melodic 71,
+  Electro/EDM 41, Tropical 70, UK Garage & Bass 34, classic/vocal 323),
+  sorted by BPM then Camelot.
+- A track counts as house when its Genre field says so, it sits in a
+  house/amapiano folder, or its top Discogs style is house (p >= 0.35) at
+  a house tempo (108-135 BPM). Anything with zouk/kiz in the file name or
+  folder is excluded (Discogs "Tropical House" catches smooth zouk).
+  Type: Genre field / path first, then the top Discogs house style. A
+  one-off script; Phase 5's exporter will replace it.
+
 ## Commits
 
 | Commit | Summary |
