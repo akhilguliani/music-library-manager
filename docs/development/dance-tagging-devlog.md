@@ -224,6 +224,13 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 - New safeguards: `save()` verifies its output parses with the same song
   count before replacing the file, and `--apply` refuses while VirtualDJ
   is running.
+- Applied (run #1, calibration #3): 41,829 tags added, 21,925 legacy tags
+  removed, no hand tags removed; written file checked against the
+  automatic backup (only `User2` differs).
+- The user opened and closed VirtualDJ: no repair prompt, and the tags
+  are visible. VDJ's save on quit was **byte-identical** to our output.
+  VDJ also re-saved the local database unchanged, tail included, which
+  doesn't settle whether the tail is intentional.
 
 ## Commits
 
