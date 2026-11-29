@@ -331,6 +331,30 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   ordered by rising energy, then the nearest Camelot step. A one-off
   script; Phase 5 replaces it.
 
+### Pre-Phase 4: what the user's Elements lists say (2026-11-29)
+- Metadata for the 907 Elements tracks: the full-source run stalled on
+  MusicBrainz 503s (19 tracks in 11 min), so it was rerun with Last.fm,
+  Deezer and ReccoBeats in 6 min; 439 confirmed identities.
+- Profiles from the 12 tier lists (600 tracks):
+  - **Earth**: median spread energy 6, felt 87 BPM, groove/deep-cut,
+    percussive; Last.fm kizomba, zouk, dancehall, reggae, cabo verde,
+    angola.
+  - **Fire**: energy 8, 94 BPM, groove/crowd-pleaser/drive; dance,
+    latin, reggaeton, house; ReccoBeats energy 0.74, acousticness 0.09.
+  - **Water**: energy 3, 72 BPM, chill/melancholic/sensual/romantic,
+    vocal (voice 0.90); soul, singer-songwriter, rnb; valence 0.32.
+  - **Wind**: energy 3, 70 BPM, chill/dreamy/acoustic, less vocal (0.80),
+    more MTG space/soundscape/dream/travel/inspiring/epic; folk,
+    ambient, chillout; acousticness 0.72, lowest danceability.
+- Separability (embedding + features, logistic regression, 5-fold CV):
+  65% on all tier lists, 74% on the strong lists (chance 25%). Earth and
+  Fire separate well. Water and Wind are the main confusion (45 + 50
+  swaps), split mostly by vocal intimacy (Water) vs space and atmosphere
+  (Wind).
+- Phase 4 direction: explicit element axes (rhythm/grounding, heat/peak,
+  vocal emotion, space/air) scored from features, with the user's strong
+  lists as seeds and checks; tiers by energy within each element.
+
 ## Commits
 
 | Commit | Summary |
