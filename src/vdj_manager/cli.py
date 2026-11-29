@@ -873,6 +873,139 @@ def analyze_features(
         console.print(f"Report written to {report_path}")
 
 
+@analyze.command("metadata")
+@click.option("--sample", type=int, help="Look up N tracks spread across top-level folders")
+@click.option("--seed", type=int, default=0, show_default=True, help="Random seed for --sample")
+@click.option("--limit", type=int, help="Look up at most N tracks")
+@click.option(
+    "--sources",
+    default="musicbrainz,deezer,reccobeats,acoustid,lastfm,sonovault",
+    show_default=True,
+    help="Comma-separated sources to use (keyed sources are skipped without a key)",
+)
+@click.option("--force", is_flag=True, help="Ignore cached identities and source records")
+@click.option("--workers", type=int, default=4, show_default=True, help="Concurrent lookups")
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track identity and enrichment to this JSON file",
+)
+@click.option("--dry-run", is_flag=True, help="Show eligible tracks and configured sources only")
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_metadata(
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    sources: str,
+    force: bool,
+    workers: int,
+    report_path: Path | None,
+    dry_run: bool,
+    db_choice: str,
+):
+    """Resolve track identity and fetch open metadata (metadata:v1 cache).
+
+    Identity: file ISRC/MBID tags, then AcoustID fingerprint, then fuzzy
+    text search with a duration check. Enrichment: ReccoBeats audio
+    features, MusicBrainz genres/tags, Last.fm tags, Sonovault (opt-in).
+    Results go to the analysis cache only; database.xml and audio files are
+    never modified. Re-running only fetches missing, failed or stale data.
+    """
+    import json
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.track_filter import select_tracks, stratified_sample, top_level_folder
+    from .core.models import Song
+    from .metadata.resolver import MetadataClients, resolve_and_cache
+
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    if not path.exists():
+        console.print(f"[red]Database not found: {path}[/red]")
+        return
+    db = get_database(path)
+
+    wanted = {s.strip() for s in sources.split(",") if s.strip()}
+    clients = MetadataClients.from_config(wanted)
+    active = sorted(name for name, client in vars(clients).items() if client is not None)
+    console.print(f"Sources: [bold]{', '.join(active) or 'none'}[/bold]")
+    for name, hint in (
+        ("acoustid", "ACOUSTID_API_KEY or ~/.vdj_manager/acoustid_api_key"),
+        ("lastfm", "LASTFM_API_KEY or ~/.vdj_manager/lastfm_api_key"),
+        ("sonovault", "SONOVAULT_API_KEY or ~/.vdj_manager/sonovault_api_key"),
+    ):
+        if name in wanted and name not in active:
+            console.print(f"  [dim]{name} skipped: no API key ({hint})[/dim]")
+
+    candidates: list[tuple[Song, str]] = []
+    skipped: Counter[str] = Counter()
+    for song, local, reason in select_tracks(db.songs.values()):
+        if reason or local is None:
+            reason = reason or "file missing"
+            skipped["folder (excluded)" if reason.startswith("folder:") else reason] += 1
+        else:
+            candidates.append((song, local))
+    console.print(f"Eligible: [bold]{len(candidates)}[/bold] tracks")
+    if sample:
+        candidates = stratified_sample(
+            candidates, key=lambda c: top_level_folder(c[0].file_path), n=sample, seed=seed
+        )
+    if limit:
+        candidates = candidates[:limit]
+    console.print(f"Looking up [bold]{len(candidates)}[/bold] tracks")
+    if dry_run or not candidates:
+        if dry_run:
+            console.print("[yellow]Dry run - no lookups performed[/yellow]")
+        return
+
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    methods: Counter[str] = Counter()
+    statuses: Counter[str] = Counter()
+    results: list[dict] = []
+
+    def work(song: Song, local: str) -> dict:
+        try:
+            entry = resolve_and_cache(song, local, cache, clients, force=force)
+        except Exception as e:  # one bad track must not stop the run
+            entry = {"identity": {"method": "error", "error": str(e)}, "sources": {}}
+        return {"db_path": song.file_path, "file_path": local, **entry}
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Looking up metadata...", total=len(candidates))
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = [pool.submit(work, song, local) for song, local in candidates]
+            for future in as_completed(futures):
+                res = future.result()
+                methods[res["identity"].get("method", "none")] += 1
+                for name, rec in res["sources"].items():
+                    statuses[f"{name}:{rec.get('status')}"] += 1
+                results.append(res)
+                progress.advance(task)
+
+    table = Table(title="Identity")
+    table.add_column("Method")
+    table.add_column("Tracks", justify="right")
+    for method, count in methods.most_common():
+        table.add_row(method, str(count))
+    console.print(table)
+    for key, count in sorted(statuses.items()):
+        console.print(f"  {key:24s} {count}")
+    if report_path:
+        report_path.write_text(json.dumps({"results": results}, indent=1))
+        console.print(f"Report written to {report_path}")
+
+
 @analyze.command("energy")
 @click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without energy")

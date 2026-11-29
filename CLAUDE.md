@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1273 tests)
+pytest tests/ -v                    # Run all tests (1348 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -54,6 +54,11 @@ vdj_manager/
 │   ├── feature_store.py   # analyze_features_single(): compute/cache features:v2 (picklable worker fn)
 │   ├── track_filter.py    # Shared skip rules, D:/ path resolution, stratified sampling
 │   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
+├── metadata/           # Online metadata layer (metadata:v1): identity + enrichment
+│   ├── matching.py     # TrackQuery, search variants (remix-aware), fuzzy score w/ duration, ISRC validation
+│   ├── sources.py      # AcoustID, MusicBrainz, ReccoBeats, Deezer, Last.fm, Sonovault clients
+│   ├── http.py         # Stdlib JsonClient: per-service rate limit, 429/5xx backoff w/ Retry-After
+│   └── resolver.py     # resolve_identity → enrich → resolve_and_cache (per-source freshness)
 ├── normalize/          # LUFS loudness normalization via ffmpeg
 ├── export/             # Serato format conversion
 ├── player/             # Audio playback (API-ready architecture)
@@ -104,6 +109,14 @@ vdj_manager/
 - No valence/arousal head exists for Discogs-EffNet; V/A uses MSD-MusiCNN + emoMusic
 - `track_filter.skip_reason()` is the single source of skip rules (folders, 2-8 min, non-audio, netsearch)
 - CLI pre-downloads models in the main process (workers would race on temp files); default 4 workers (TF already multithreads); workers recycled every 200 tasks (3.11+); a worker crash re-runs the unfinished batch one file at a time so only the culprit fails
+
+**Online Metadata Layer (`metadata:v1`):**
+- `vdj-manager analyze metadata` caches `{"query","identity","sources","updated_at"}` per local path; never writes database.xml or audio files
+- Identity trust order: file ISRC → file MBID → AcoustID (≥0.85) → text (Deezer first, MusicBrainz only when artist known and Deezer not confident); only CONFIRMED_METHODS (`file_isrc`,`file_mbid`,`acoustid`,`text`) feed ISRC/MBID enrichment
+- `candidate`/`none`/`retry` identities are re-resolved on the next run; a failing source marks `retry` without sinking the track
+- Unconfirmed candidates never leak their names into Last.fm lookups; unconfirmed DJ-artist tracks skip Last.fm
+- ReccoBeats accepts ISRCs directly (no key) and returns many re-releases per ISRC → aggregate by median
+- MusicBrainz returns 503 when overloaded even for single requests; that is server-side, not our rate limit
 
 **Pydantic Models:**
 - Use `alias` for XML attribute names, `populate_by_name=True`

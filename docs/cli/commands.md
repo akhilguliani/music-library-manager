@@ -195,6 +195,25 @@ Options:
   --mynvme              Use MyNVMe database (default)
 ```
 
+### `analyze metadata`
+
+Resolve each track's identity (file ISRC/MBID, AcoustID fingerprint, fuzzy text search with duration check) and fetch open metadata (ReccoBeats, MusicBrainz, Last.fm, Sonovault) into the analysis cache. Never modifies `database.xml` or audio files; re-running only fetches missing, failed or stale data.
+
+```bash
+vdj-manager analyze metadata [OPTIONS]
+
+Options:
+  --sample N        Look up N tracks spread across top-level folders
+  --seed N          Random seed for --sample (default 0)
+  --limit N         Look up at most N tracks
+  --sources LIST    Comma-separated: musicbrainz,deezer,reccobeats,acoustid,lastfm,sonovault
+  --force           Ignore cached identities and source records
+  --workers N       Concurrent lookups (default 4)
+  --report PATH     Write per-track identity and enrichment as JSON
+  --dry-run         Show eligible tracks and configured sources only
+  --local / --mynvme
+```
+
 ### `analyze energy`
 
 Analyze tracks for energy levels.

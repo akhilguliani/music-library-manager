@@ -37,6 +37,43 @@ def get_lastfm_api_key() -> str | None:
     return None
 
 
+def _read_api_key(env_var: str, key_file: Path) -> str | None:
+    """Return an API key from ``env_var`` or ``key_file`` (first wins)."""
+    import os
+
+    key = os.environ.get(env_var)
+    if key:
+        return key.strip()
+    if key_file.exists():
+        return key_file.read_text().strip() or None
+    return None
+
+
+def get_acoustid_api_key() -> str | None:
+    """AcoustID application key (ACOUSTID_API_KEY or ~/.vdj_manager/acoustid_api_key)."""
+    return _read_api_key("ACOUSTID_API_KEY", Path.home() / ".vdj_manager/acoustid_api_key")
+
+
+def get_sonovault_api_key() -> str | None:
+    """Sonovault key (SONOVAULT_API_KEY or ~/.vdj_manager/sonovault_api_key)."""
+    return _read_api_key("SONOVAULT_API_KEY", Path.home() / ".vdj_manager/sonovault_api_key")
+
+
+# Online metadata layer ("metadata:v1")
+METADATA_CONFIG: dict = {
+    # Text matches must reach this score (artist/title similarity x duration
+    # agreement) before their ISRC/MBID is trusted for enrichment.
+    "text_accept_score": 0.85,
+    # Below accept but above this: stored as a "candidate" for review only.
+    "text_review_score": 0.6,
+    "acoustid_min_score": 0.85,
+    # Re-fetch a source after this many days (errors are always retried).
+    "refresh_days": 90,
+    # Sonovault's free tier is 1,000 requests/month: off unless enabled.
+    "use_sonovault": False,
+}
+
+
 # Audio file extensions
 AUDIO_EXTENSIONS = {
     ".mp3",

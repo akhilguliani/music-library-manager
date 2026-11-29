@@ -75,3 +75,23 @@
         - LastFmLookup
         - MusicBrainzLookup
         - TagToMoodMapper
+
+## Online Metadata
+
+::: vdj_manager.metadata.resolver
+    options:
+      show_source: true
+      members:
+        - resolve_identity
+        - enrich
+        - resolve_and_cache
+        - MetadataClients
+
+::: vdj_manager.metadata.matching
+    options:
+      show_source: true
+      members:
+        - TrackQuery
+        - query_from_song
+        - score_candidate
+        - valid_isrc

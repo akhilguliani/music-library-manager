@@ -58,6 +58,58 @@ already uses every core, so more workers add memory (~1-1.7 GB each) without
 adding throughput. Workers that crash on an undecodable file are isolated and
 the run continues.
 
+## Online Metadata (`metadata:v1`)
+
+`analyze metadata` works out *which recording* each track is, then pulls
+open metadata about it into the analysis cache (`analysis_type =
+"metadata:v1"`). It never modifies `database.xml` or audio files, and
+re-running only fetches what is missing, failed or older than 90 days.
+
+```bash
+vdj-manager analyze metadata --sample 200 --report meta.json   # pilot
+vdj-manager analyze metadata                                    # whole library (resumable)
+vdj-manager analyze metadata --sources deezer,reccobeats        # limit sources
+```
+
+**Identity** is established in order of trust:
+
+| Method | How | Trusted for enrichment |
+|--------|-----|------------------------|
+| `file_isrc` | ISRC embedded in the file's tags (validated format; junk like `WWW.DJMAZA.COM` ignored) | yes |
+| `file_mbid` | MusicBrainz recording ID in the file's tags | yes |
+| `acoustid` | Chromaprint fingerprint (`fpcalc`) matched on AcoustID, score >= 0.85 | yes |
+| `text` | Fuzzy search on Deezer, then MusicBrainz: artist + title similarity x duration agreement >= 0.85 | yes |
+| `candidate` | Best text match scored 0.6-0.85, or a title-only match | no (review only) |
+| `retry` | A service failed (e.g. MusicBrainz "busy"); tried again next run | no |
+| `none` | Nothing found | no |
+
+Search tries several variants: tag artist + cleaned title (version suffixes
+like " - Zouk Remix" removed), an original artist embedded in the title
+("The Mack - Nevada - Zouk Remix"), swapped artist/title tags, and title
+only for DJ edits. Title-only matches never pass the accept threshold. A DJ
+edit's audio differs from the original, so many zouk remixes stay
+unresolved; that is expected.
+
+**Enrichment sources:**
+
+| Source | Data | Needs |
+|--------|------|-------|
+| ReccoBeats | Spotify-style audio features by ISRC (energy, valence, danceability, acousticness, instrumentalness, speechiness, liveness, loudness, tempo, key, mode); medians across re-releases | nothing |
+| MusicBrainz | Genres, tags, ISRCs | nothing (1 request/s) |
+| Last.fm | Listener tags; artist tags (marked `level: artist`) when the track has none | `LASTFM_API_KEY` |
+| AcoustID | Fingerprint identity | `ACOUSTID_API_KEY` + `brew install chromaprint` |
+| Sonovault | ISRC lookup, genre, BPM, key | `SONOVAULT_API_KEY`; off by default (`METADATA_CONFIG["use_sonovault"]`) because the free tier is 1,000 requests/month |
+| Deezer | Search, ISRC, release date | nothing |
+
+Online metadata is secondary evidence: a remix usually matches its original
+recording, whose metadata describes the source song rather than the edit.
+
+**Pilot (200 tracks):** 49 file ISRC + 50 text matches confirmed (spot
+checks all correct), 15 review candidates, 60 not found (mostly DJ edits),
+26 retry while MusicBrainz was overloaded; ReccoBeats features for 74
+tracks, Last.fm tags for 127. About 1.5-2 s per track with 4 workers
+(MusicBrainz's 1 request/s limit dominates).
+
 ## Energy Analysis
 
 Calculate energy levels (1-10) for tracks using audio features:

@@ -170,6 +170,28 @@ FEATURE_CONFIG = {
 }
 ```
 
+## Online Metadata Settings
+
+```python
+METADATA_CONFIG = {
+    "text_accept_score": 0.85,   # artist/title similarity x duration agreement to accept a match
+    "text_review_score": 0.6,    # lower matches kept as review-only candidates
+    "acoustid_min_score": 0.85,
+    "refresh_days": 90,          # re-fetch sources after this long (errors always retried)
+    "use_sonovault": False,      # free tier is 1,000 requests/month
+}
+```
+
+API keys are read from an environment variable or a file:
+
+| Service | Environment variable | File |
+|---------|----------------------|------|
+| AcoustID | `ACOUSTID_API_KEY` | `~/.vdj_manager/acoustid_api_key` |
+| Last.fm | `LASTFM_API_KEY` | `~/.vdj_manager/lastfm_api_key` |
+| Sonovault | `SONOVAULT_API_KEY` | `~/.vdj_manager/sonovault_api_key` |
+
+AcoustID fingerprinting also needs Chromaprint: `brew install chromaprint`.
+
 ## Energy Analysis Weights
 
 Energy level calculation uses weighted audio features:
