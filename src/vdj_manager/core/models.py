@@ -79,9 +79,11 @@ class Tags(BaseModel):
             for i, part in enumerate(parts):
                 if part.lower() == "energy" and i + 1 < len(parts):
                     try:
-                        return int(parts[i + 1])
+                        val = int(parts[i + 1])
                     except ValueError:
-                        pass
+                        continue
+                    if 1 <= val <= 10:
+                        return val
         return None
 
 

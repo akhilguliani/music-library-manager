@@ -13,7 +13,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | 1b | Online metadata layer `metadata:v1` (`analyze metadata`) | Done, `8e79fa6` |
 | — | Long-run guards + `/simplify` pass over Phases 1-1b | Done, `5cfeed9` |
 | — | Mixed In Key 11 on untagged tracks | In progress |
-| 2 | Energy learned from MIK, two calibrations, compare mode | Next |
+| 2 | Energy learned from MIK, two calibrations, compare mode | Built (preview); checkpoint |
 | 3 | Dance mood vocabulary, per-class thresholds | Built (preview); awaiting full-library calibration |
 | 4 | Elements (`analyze elements`) + GUI sub-tab | Planned |
 | 5 | VirtualDJ nested folder export | Planned |
@@ -231,6 +231,29 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   are visible. VDJ's save on quit was **byte-identical** to our output.
   VDJ also re-saved the local database unchanged, tail included, which
   doesn't settle whether the tail is intentional.
+
+### Phase 2 build (energy)
+- Exploration on 14,793 tracks with MIK energy and features. Rank
+  correlation (5-fold): hand-crafted features 0.77, embedding 0.79, both
+  0.81. MIK segment mean vs track energy: 0.93. Current Grouping agrees
+  with MIK on only 3,682 of 12,148 tracks (it mostly comes from the old
+  energy tool).
+- `analyze energy-scale`: numpy ridge (no new dependency), CV alpha
+  (1000), stored as a calibration. First spread attempt clipped nudges at
+  ±0.49, so ties piled up and the deciles split unevenly (529 vs 2,511).
+  Smooth tanh nudges plus a small model term fixed it: 1,516-1,522 per
+  level, no MIK level violated.
+- User request: normalise legacy `Energy N` Grouping text to `N` (119
+  eligible tracks; 7 more are in skipped folders). `Tags.energy_level` now
+  range-checks the legacy form too.
+- `/simplify` (4 reviewers): vectorised design matrix; fold Gram matrices
+  derived from the full one; scaling folded into the weights; dance_vocab
+  quantile helpers reused; guard and backup moved to
+  `core.database.prepare_write`; scale stored in a new `runs.params`
+  column (migrated automatically) instead of the version string; simpler
+  `plan_energy`. Skipped: a generic load-or-fit helper (Phase 4 reuses
+  `prepare_run`), CLI path duplication (predates this work), double
+  predict (under 1 s). Preview now runs in 6 s.
 
 ## Commits
 

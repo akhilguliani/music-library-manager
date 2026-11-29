@@ -242,6 +242,23 @@ Options:
   --local / --mynvme
 ```
 
+### `analyze energy-scale`
+
+Energy 1-10 learned from Mixed In Key (Phase 2). Previews model accuracy, current-vs-new histograms and the largest differences; `--apply` backs up and writes `Tags/@Grouping`.
+
+```bash
+vdj-manager analyze energy-scale [OPTIONS]
+
+Options:
+  --apply          Write Grouping (default: preview)
+  --scale S        spread (10% of the library per level, default) | mik
+  --overwrite      Also replace existing energy values (default: fill empty)
+  --recalibrate    Refit the model on all cached tracks
+  --show N         Largest differences to list (default 20)
+  --report PATH    Per-track current/new energy and scores as JSON
+  --local / --mynvme
+```
+
 ### `analyze tag-history`
 
 List tagging runs (vocabulary, features version, models, calibration, strictness, database), or every tag change for one track with `--track PATH`.

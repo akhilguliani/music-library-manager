@@ -26,6 +26,12 @@ class TestTags:
         tags = Tags(Grouping="energy 5")  # lowercase
         assert tags.energy_level == 5
 
+    def test_legacy_format_out_of_range_is_not_energy(self):
+        # Same 1-10 rule as plain numbers; otherwise "Energy 15" would be
+        # normalised to an out-of-range "15".
+        assert Tags(Grouping="Energy 15").energy_level is None
+        assert Tags(Grouping="Energy 0").energy_level is None
+
     def test_energy_extraction_no_energy(self):
         """Test when no energy in Grouping."""
         tags = Tags(Grouping="Some other value")

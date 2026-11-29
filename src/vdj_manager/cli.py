@@ -1132,6 +1132,159 @@ def analyze_dance_tags(
     console.print(f"[green]✓[/green] Wrote dance tags to {len(changed)} tracks (run #{run_id})")
 
 
+@analyze.command("energy-scale")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write energy to Tags/@Grouping")
+@click.option(
+    "--scale",
+    type=click.Choice(["spread", "mik"]),
+    default="spread",
+    show_default=True,
+    help="spread = 10% of the library per level; mik = Mixed In Key's own scale",
+)
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    help="Also replace existing Grouping energy values (default: fill empty only)",
+)
+@click.option("--recalibrate", is_flag=True, help="Refit the model on all cached tracks")
+@click.option("--show", type=int, default=20, show_default=True, help="Largest changes to list")
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track current/new energy and scores to this JSON file",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_energy_scale(
+    apply_changes: bool,
+    scale: str,
+    overwrite: bool,
+    recalibrate: bool,
+    show: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Energy 1-10 learned from Mixed In Key (compare, then optionally write).
+
+    Fits a model from the features:v2 cache to MIK energy (run `analyze
+    features` and `analyze mik` first), so tracks without MIK get a value.
+    Previews by default: model accuracy, current vs new histograms and the
+    largest changes. --apply backs up and writes Grouping: empty values are
+    filled; existing energy is replaced only with --overwrite; non-energy
+    Grouping text is never touched. Changes are recorded in tags.db.
+    """
+    import json
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.energy_scale import apply_energy, plan_energy, prepare_energy
+    from .analysis.model_suite import ModelSuite
+    from .analysis.tag_history import TagHistory
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    candidates, _ = _choose_and_report(db, None, 0, None)
+    history = TagHistory()
+    models = ModelSuite().required_models()
+    try:
+        run = prepare_energy(
+            candidates,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            models,
+            recalibrate=recalibrate,
+        )
+    except ValueError as e:
+        console.print(f"[yellow]{e}: run `analyze features` and `analyze mik` first.[/yellow]")
+        return
+    cv = run.model.cv
+    verb = "Fitted" if run.newly_fitted else "Using stored"
+    console.print(
+        f"[cyan]{verb} model #{run.model_id} on {run.model.n_train} MIK tracks:[/cyan] "
+        f"rank corr {cv.get('spearman')}, within ±1 {cv.get('within1', 0):.0%}, "
+        f"exact {cv.get('exact', 0):.0%} (cross-validated)"
+    )
+    scores = run.scores
+    from_model = sum(s.source == "model" for s in scores.values())
+    console.print(f"  {len(scores)} tracks scored ({from_model} without MIK, from audio only)")
+
+    current = Counter(song.energy for song, local in candidates if local in scores)
+    spread = Counter(s.spread for s in scores.values())
+    mik = Counter(s.mik_scale for s in scores.values())
+    hist = Table(title="Energy levels: current Grouping vs new")
+    for col in ("Level", "Current", "Spread", "MIK scale"):
+        hist.add_column(col, justify="right")
+    for level in range(1, 11):
+        hist.add_row(str(level), str(current[level]), str(spread[level]), str(mik[level]))
+    hist.add_row("none", str(current[None]), "0", "0")
+    console.print(hist)
+
+    changes, stats = plan_energy(candidates, scores, scale, overwrite)
+    console.print(
+        f"\n[bold]{scale}[/bold] scale, {'overwrite' if overwrite else 'fill empty only'}:"
+    )
+    for outcome, count in stats.most_common():
+        console.print(f"  {outcome:45s} {count:6d}")
+
+    # Largest disagreements with the current value (whether or not written).
+    compared, _ = plan_energy(candidates, scores, scale, overwrite=True)
+    biggest = sorted(
+        (c for c in compared if c.current is not None),
+        key=lambda c: abs(c.new - c.current),  # type: ignore[operator]
+        reverse=True,
+    )[:show]
+    if biggest:
+        table = Table(title=f"{len(biggest)} largest differences from current Grouping")
+        table.add_column("Track", max_width=48)
+        for col in ("Current", "New", "MIK", "Audio"):
+            table.add_column(col, justify="right")
+        for c in biggest:
+            mik_value = str(c.score.mik_scale) if c.score.source == "mik" else "-"
+            table.add_row(
+                c.song.display_name,
+                str(c.current),
+                str(c.new),
+                mik_value,
+                f"{c.score.predicted:.1f}",
+            )
+        console.print(table)
+
+    if report_path:
+        report_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "db_path": song.file_path,
+                        "current": song.energy,
+                        **vars(scores[local]),
+                    }
+                    for song, local in candidates
+                    if local in scores
+                ],
+                indent=1,
+            )
+        )
+        console.print(f"Report written to {report_path}")
+
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write Grouping[/yellow]")
+        return
+    if not changes:
+        console.print("Nothing to write.")
+        return
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    try:
+        run_id = apply_energy(db, path, run, changes, scale, history, models)
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    console.print(f"[green]✓[/green] Wrote {scale} energy to {len(changes)} tracks (run #{run_id})")
+
+
 @analyze.command("tag-history")
 @click.option("--track", "track_path", help="Show every tag change for this database path")
 @click.option("--limit", type=int, default=20, show_default=True, help="Runs to list")

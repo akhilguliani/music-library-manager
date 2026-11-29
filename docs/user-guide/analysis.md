@@ -119,6 +119,40 @@ checks all correct), 15 review candidates, 60 not found (mostly DJ edits),
 tracks, Last.fm tags for 127. About 1.5-2 s per track with 4 workers
 (MusicBrainz's 1 request/s limit dominates).
 
+## Energy 1-10 learned from Mixed In Key (`energy-v1`)
+
+`analyze energy-scale` learns Mixed In Key's energy from the `features:v2`
+cache (run `analyze features` and `analyze mik` first), so every track gets
+a value, including those MIK never analysed. It previews by default.
+
+```bash
+vdj-manager analyze energy-scale                       # preview: accuracy, histograms, biggest changes
+vdj-manager analyze energy-scale --scale mik           # MIK's own (clustered) scale
+vdj-manager analyze energy-scale --apply               # fill empty Grouping only
+vdj-manager analyze energy-scale --apply --overwrite   # also replace existing values
+vdj-manager analyze energy-scale --recalibrate         # refit the model
+```
+
+**Model.** A ridge regression from the named features plus the EffNet
+embedding to MIK energy, with its strength chosen by 5-fold cross-validation
+(about 0.79 rank correlation and 96% within ±1 on this library).
+
+**Scales.**
+
+| Scale | Meaning |
+|-------|---------|
+| `spread` (default) | Library deciles: 10% of tracks per level, so 1-3 and 8-10 are used |
+| `mik` | MIK's value where it exists; others mapped onto MIK's distribution |
+
+For `spread`, a MIK track keeps its MIK order: it moves within its MIK
+level by MIK's own energy segments, plus a small audio-model tie-break.
+
+**Writing.** Empty Grouping is filled. Existing energy is replaced only
+with `--overwrite`. Grouping text that is not an energy value is never
+touched. Legacy `Energy N` values are always rewritten as plain `N` (same
+value). Every write backs up first, refuses while VirtualDJ is running, and
+is recorded in `tags.db` (family `energy`, scale in the run's params).
+
 ## Dance Tags (`dance-v1`)
 
 `analyze dance-tags` writes a dance-oriented mood vocabulary to

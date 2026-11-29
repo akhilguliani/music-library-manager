@@ -610,3 +610,15 @@ def virtualdj_running() -> bool:
         )
     except OSError:
         return False
+
+
+def prepare_write(db_path: Path, label: str) -> None:
+    """Start of every database.xml write: refuse while VirtualDJ is open
+    (it overwrites the file on quit), then back the database up."""
+    from .backup import BackupManager
+
+    if virtualdj_running():
+        raise RuntimeError(
+            "VirtualDJ is running: close it first (it overwrites database.xml on quit)"
+        )
+    BackupManager().create_backup(db_path, label=label)

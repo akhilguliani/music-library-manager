@@ -100,3 +100,29 @@ def test_many_paths(history):
     assert all(v == {"#x"} for v in history.owned_tags("dance", paths).values())
     assert len(history.tracks_with_history("dance", paths)) == 1200
     assert history.runs()[0]["vocab"] == "dance"
+
+
+def test_old_database_gains_params_column(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "tags.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, "
+        "vocab TEXT NOT NULL, vocab_version TEXT NOT NULL, features_version TEXT NOT NULL, "
+        "models TEXT NOT NULL, calibration_id INTEGER, strictness REAL NOT NULL, db_path TEXT)"
+    )
+    conn.commit()
+    conn.close()
+    history = TagHistory(db)
+    history.start_run(
+        vocab="energy",
+        vocab_version="energy-v1",
+        features_version="features:v2",
+        models=[],
+        calibration_id=None,
+        strictness=1.0,
+        db_path=None,
+        params={"scale": "mik"},
+    )
+    assert history.runs()[0]["params"] == '{"scale": "mik"}'

@@ -65,6 +65,8 @@ def get_sonovault_api_key() -> str | None:
 # Bump when the vocabulary, mapping or scoring changes; recorded in the tag
 # history with every run so old and new tags can be told apart.
 DANCE_VOCAB_VERSION = "dance-v1"
+# Energy 1-10 learned from MIK (Phase 2); bump when the model inputs change.
+ENERGY_SCALE_VERSION = "energy-v1"
 
 # Tag history (separate from the analysis cache so clearing caches never
 # loses it).

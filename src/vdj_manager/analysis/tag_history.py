@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS runs (
     models           TEXT NOT NULL,
     calibration_id   INTEGER REFERENCES calibrations(id),
     strictness       REAL NOT NULL,
-    db_path          TEXT
+    db_path          TEXT,
+    params           TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     run_id    INTEGER NOT NULL REFERENCES runs(id),
@@ -86,6 +87,9 @@ class TagHistory:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+            if "params" not in columns:  # databases created before run params
+                conn.execute("ALTER TABLE runs ADD COLUMN params TEXT")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -135,11 +139,13 @@ class TagHistory:
         calibration_id: int | None,
         strictness: float,
         db_path: str | None,
+        params: dict[str, Any] | None = None,
     ) -> int:
+        """Open a run; ``params`` holds family-specific settings (JSON)."""
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO runs (started_at, vocab, vocab_version, features_version, models, "
-                "calibration_id, strictness, db_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "calibration_id, strictness, db_path, params) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     _now(),
                     vocab,
@@ -149,6 +155,7 @@ class TagHistory:
                     calibration_id,
                     strictness,
                     db_path,
+                    json.dumps(params) if params else None,
                 ),
             )
             return int(cur.lastrowid or 0)

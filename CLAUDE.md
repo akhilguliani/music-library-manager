@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1451 tests)
+pytest tests/ -v                    # Run all tests (1470 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -60,6 +60,7 @@ vdj_manager/
 │   ├── dance_vocab.py     # Vocabulary/Calibration/Scorer: percentile-calibrated tags (DANCE instance)
 │   ├── vocab_tagging.py   # prepare_run/apply_run: shared preview+apply workflow for tag vocabularies
 │   ├── user2_tags.py      # plan_user2(): hand-tag-safe User2 merge (owned + first-run legacy)
+│   ├── energy_scale.py    # Phase 2: ridge model features→MIK energy; spread/mik 1-10 scales; plan/apply Grouping
 │   └── tag_history.py     # TagHistory: ~/.vdj_manager/tags.db (calibrations, runs, events, owned)
 │   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
 ├── metadata/           # Online metadata layer (metadata:v1): identity + enrichment
@@ -143,6 +144,12 @@ vdj_manager/
 - Ownership is per vocabulary family in `tags.db`: a family only removes tags it wrote; `MOOD_TOOL_HASHTAGS` (legacy MTG + #bright/#unknown) are stripped only on a track's first run for the family; hand tags never removed
 - Phase 4 elements should be another `Vocabulary` and reuse `prepare_run`/`apply_run`
 - `files remap` calls `TagHistory.remap_path`; old `analyze mood` uses `MOOD_TOOL_HASHTAGS` and prints a supersession note
+
+**Energy 1-10 (Phase 2):**
+- `analyze energy-scale` previews by default: ridge regression from features:v2 (named features + EffNet embedding) to MIK energy, cross-validated alpha; stored as a calibration keyed (`ENERGY_SCALE_VERSION`, features, models)
+- Combined score = MIK level + bounded nudges (segments mean, small model tie-break; total < 0.5) so MIK order is preserved; `spread` = library deciles, `mik` = MIK value or model mapped onto MIK's distribution
+- `--apply` fills empty Grouping only; `--overwrite` replaces existing energy; non-energy Grouping text never touched; legacy `Energy N` always rewritten as `N`
+- `core.database.prepare_write()` (VDJ-running guard + backup) starts every tag/energy write; runs record family settings in `runs.params` (e.g. `{"scale": "spread"}`)
 
 **Mixed In Key data:**
 - `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)
