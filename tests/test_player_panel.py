@@ -222,3 +222,130 @@ class TestPlayerPanel:
         qapp.processEvents()
 
         assert received == []
+
+    def _load_track_with_cues(self, qapp, panel, bridge, **kwargs):
+        """Helper: emit a track (with cues) and pump the event loop."""
+        track = TrackInfo(**kwargs)
+        with patch.object(panel, "_load_album_art"), patch.object(panel, "_load_waveform"):
+            bridge._emit_track(track)
+            qapp.processEvents()
+        return track
+
+    def test_export_cues_writes_file(self, qapp, player_panel, tmp_path):
+        """Exporting writes the current track's cues to the chosen file."""
+        panel, bridge = player_panel
+        self._load_track_with_cues(
+            qapp,
+            panel,
+            bridge,
+            file_path="/music/song.mp3",
+            title="Song",
+            artist="Artist",
+            cue_points=[{"pos": 10.5, "name": "Intro", "num": 1}],
+        )
+
+        out = tmp_path / "song_cues.csv"
+        with (
+            patch(
+                "vdj_manager.ui.widgets.player_panel.QFileDialog.getSaveFileName",
+                return_value=(str(out), "CSV Files (*.csv)"),
+            ),
+            patch("vdj_manager.ui.widgets.player_panel.QMessageBox.information") as info,
+        ):
+            panel._on_export_cues()
+
+        assert out.exists()
+        assert "Intro" in out.read_text()
+        info.assert_called_once()
+
+    def test_export_cues_no_cues_shows_info(self, qapp, player_panel):
+        """Export with no cues shows an info dialog and skips the file dialog."""
+        panel, _ = player_panel
+        panel.cue_table.set_cue_points([])
+
+        with (
+            patch("vdj_manager.ui.widgets.player_panel.QFileDialog.getSaveFileName") as dlg,
+            patch("vdj_manager.ui.widgets.player_panel.QMessageBox.information") as info,
+        ):
+            panel._on_export_cues()
+
+        dlg.assert_not_called()
+        info.assert_called_once()
+
+    def test_export_cues_cancel_is_noop(self, qapp, player_panel):
+        """Cancelling the save dialog writes nothing."""
+        panel, bridge = player_panel
+        self._load_track_with_cues(
+            qapp,
+            panel,
+            bridge,
+            file_path="/s.mp3",
+            cue_points=[{"pos": 1.0, "name": "A", "num": 1}],
+        )
+
+        with (
+            patch(
+                "vdj_manager.ui.widgets.player_panel.QFileDialog.getSaveFileName",
+                return_value=("", ""),
+            ),
+            patch("vdj_manager.ui.widgets.player_panel.QMessageBox.information") as info,
+        ):
+            panel._on_export_cues()
+
+        info.assert_not_called()
+
+    def test_export_appends_extension_from_filter(self, qapp, player_panel, tmp_path):
+        """A path without an extension gets one from the selected filter."""
+        panel, bridge = player_panel
+        self._load_track_with_cues(
+            qapp,
+            panel,
+            bridge,
+            file_path="/s.mp3",
+            title="S",
+            cue_points=[{"pos": 1.0, "name": "A", "num": 1}],
+        )
+
+        out_base = tmp_path / "mycues"  # no extension
+        with (
+            patch(
+                "vdj_manager.ui.widgets.player_panel.QFileDialog.getSaveFileName",
+                return_value=(str(out_base), "JSON Files (*.json)"),
+            ),
+            patch("vdj_manager.ui.widgets.player_panel.QMessageBox.information"),
+        ):
+            panel._on_export_cues()
+
+        assert (tmp_path / "mycues.json").exists()
+
+    def test_default_cue_filename(self, qapp, player_panel):
+        """Default filename is derived from the current track's file stem."""
+        panel, bridge = player_panel
+        self._load_track_with_cues(
+            qapp,
+            panel,
+            bridge,
+            file_path="/music/My Track.mp3",
+            title="X",
+            cue_points=[{"pos": 1.0, "name": "A", "num": 1}],
+        )
+        assert panel._default_cue_filename() == "My Track_cues.csv"
+
+    def test_default_cue_filename_no_track(self, player_panel):
+        """Default filename falls back to 'cues.csv' when no track is loaded."""
+        panel, _ = player_panel
+        panel._current_track = None
+        assert panel._default_cue_filename() == "cues.csv"
+
+    def test_default_cue_filename_windows_path(self, qapp, player_panel):
+        """Default filename handles Windows-style track paths on any OS."""
+        panel, bridge = player_panel
+        self._load_track_with_cues(
+            qapp,
+            panel,
+            bridge,
+            file_path="D:\\Music\\My Song.mp3",
+            title="X",
+            cue_points=[{"pos": 1.0, "name": "A", "num": 1}],
+        )
+        assert panel._default_cue_filename() == "My Song_cues.csv"

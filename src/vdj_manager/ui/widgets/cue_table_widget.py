@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vdj_manager.player.cue_export import format_cue_position
 from vdj_manager.ui.theme import ThemeManager
 
 MAX_CUES = 8
@@ -26,9 +27,13 @@ class CueTableWidget(QWidget):
     Signals:
         cues_changed(list): Emitted when any cue is added, edited, or deleted.
             Payload is a list of dicts: [{"pos": float, "name": str, "num": int}, ...]
+        export_requested(): Emitted when the user clicks the Export button.
+            The owner is responsible for choosing a destination and writing
+            the cues (available via :meth:`get_cues`).
     """
 
     cues_changed = Signal(list)
+    export_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -63,12 +68,23 @@ class CueTableWidget(QWidget):
         self.add_btn.clicked.connect(self._on_add_clicked)
         btn_layout.addWidget(self.add_btn)
         btn_layout.addStretch()
+
+        self.export_btn = QPushButton("Export…")
+        self.export_btn.setToolTip("Export cue points to CSV, JSON, or text")
+        self.export_btn.setEnabled(False)
+        self.export_btn.clicked.connect(self.export_requested)
+        btn_layout.addWidget(self.export_btn)
+
         layout.addLayout(btn_layout)
 
     def set_cue_points(self, cues: list[dict]) -> None:
         """Populate the table from a list of cue dicts."""
         self._cues = [dict(c) for c in cues]
         self._refresh_table()
+
+    def get_cues(self) -> list[dict]:
+        """Return a copy of the current cue list."""
+        return [dict(c) for c in self._cues]
 
     def _refresh_table(self) -> None:
         """Rebuild table rows from self._cues."""
@@ -88,7 +104,7 @@ class CueTableWidget(QWidget):
             self.table.setItem(row, 1, QTableWidgetItem(cue.get("name", "")))
 
             # Column 2: position (editable, displayed as M:SS.mmm)
-            pos_item = QTableWidgetItem(self._format_position(cue.get("pos", 0.0)))
+            pos_item = QTableWidgetItem(format_cue_position(cue.get("pos", 0.0)))
             self.table.setItem(row, 2, pos_item)
 
             # Column 3: delete button
@@ -103,6 +119,7 @@ class CueTableWidget(QWidget):
             self.table.setCellWidget(row, 3, del_btn)
 
         self.add_btn.setEnabled(len(self._cues) < MAX_CUES)
+        self.export_btn.setEnabled(len(self._cues) > 0)
         self._updating = False
 
     def _on_cell_changed(self, row: int, col: int) -> None:
@@ -126,7 +143,7 @@ class CueTableWidget(QWidget):
                 else:
                     # Revert to previous value on invalid input
                     self._updating = True
-                    item.setText(self._format_position(self._cues[row]["pos"]))
+                    item.setText(format_cue_position(self._cues[row]["pos"]))
                     self._updating = False
 
     def _on_delete_by_num(self, cue_num: int) -> None:
@@ -158,16 +175,6 @@ class CueTableWidget(QWidget):
     def _emit_cues_changed(self) -> None:
         """Emit cues_changed with a copy of the current cue list."""
         self.cues_changed.emit([dict(c) for c in self._cues])
-
-    @staticmethod
-    def _format_position(seconds: float) -> str:
-        """Format seconds as M:SS.mmm."""
-        total_ms = int(round(seconds * 1000))
-        minutes = total_ms // 60000
-        remainder_ms = total_ms % 60000
-        secs = remainder_ms // 1000
-        ms = remainder_ms % 1000
-        return f"{minutes}:{secs:02d}.{ms:03d}"
 
     @staticmethod
     def _parse_position(text: str) -> float | None:
