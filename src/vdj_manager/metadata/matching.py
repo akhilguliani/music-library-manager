@@ -149,40 +149,25 @@ def _from_filename(file_path: str) -> tuple[str, str]:
 
 def read_file_ids(local_path: str) -> dict[str, str]:
     """Read ISRC and MusicBrainz recording ID from file tags (read-only)."""
+    from ..files.tag_io import frame_text, open_tags
+
     ids: dict[str, str] = {}
-    tags = None
-    try:
-        from mutagen import File as MutagenFile
-
-        audio = MutagenFile(local_path)
-        tags = audio.tags if audio is not None else None
-    except Exception:
-        tags = None
-    if not tags and local_path.lower().endswith(".mp3"):
-        # mutagen.File gives up when it cannot parse the MPEG stream even if
-        # the ID3 header is intact; read the tags directly.
-        try:
-            from mutagen.id3 import ID3
-
-            tags = ID3(local_path)
-        except Exception:
-            tags = None
-    if not tags:
+    tags = open_tags(local_path)
+    if tags is None:
         return ids
     for key, value in tags.items():
         k = str(key).upper()
-        text = value.text[0] if hasattr(value, "text") and value.text else value
-        if isinstance(text, list):
-            text = text[0] if text else ""
-        text = str(text).strip()
+        if k.startswith("UFID") and "musicbrainz" in k.lower() and hasattr(value, "data"):
+            ids.setdefault("mbid", value.data.decode("ascii", "ignore"))
+            continue
+        text = frame_text(value)
         if not text:
             continue
-        if (k in ("TSRC", "ISRC") or k.endswith(":ISRC")) and valid_isrc(text):
-            ids.setdefault("isrc", valid_isrc(text))  # type: ignore[arg-type]
+        isrc = valid_isrc(text) if (k in ("TSRC", "ISRC") or k.endswith(":ISRC")) else None
+        if isrc:
+            ids.setdefault("isrc", isrc)
         elif "MUSICBRAINZ_TRACKID" in k or "MUSICBRAINZ TRACK ID" in k:
             ids.setdefault("mbid", text)
-        elif k.startswith("UFID") and hasattr(value, "data") and "musicbrainz" in k.lower():
-            ids.setdefault("mbid", value.data.decode("ascii", "ignore"))
     return ids
 
 

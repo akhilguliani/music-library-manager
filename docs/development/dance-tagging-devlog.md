@@ -140,6 +140,19 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   vocals, language, instruments and mood. Next: 10-20 zouk/kizomba tracks
   with a fixed label list, and Audio Flamingo Next q4_k (half the memory).
 
+### MIK import v2
+- `analyze mik`: MIK file tags (cached) + MIK collection (live) incl.
+  energy segments; Camelot/standard keys. 300-track check: 98% have MIK
+  energy, 181 with segments; collection grew to 10,197 entries.
+- `/simplify`: old `MixedInKeyReader` now wraps the new reader (fixes WAV/
+  AIFF for `import-mik` and the GUI); shared `files/tag_io`; only tag reads
+  cached so collection updates are never stale; NFC path matching with a
+  match-rate report; 4 readers and batched cache writes (drive-friendly).
+- Full feature run started 01:17 with cool-downs; survived the First Aid
+  unmount (waited 30 s, resumed). Under the run's memory load, swap fills
+  and the single-process test suite aborts randomly; chunked runs pass.
+- Flamingo follow-up experiment deferred by the user.
+
 ## Commits
 
 | Commit | Summary |
@@ -148,3 +161,4 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | `8e79fa6` | Phase 1b: online metadata layer (`metadata:v1`) |
 | `5cfeed9` | Long-run guards + `/simplify` pass (runner, cache, loudness, metadata batching) |
 | `8140994` | Voice/instrumental and vocal-gender heads |
+| `e69debc` | Phase 3: threshold-based dance tags + tag version history |

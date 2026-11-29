@@ -294,6 +294,14 @@ vdj-manager analyze mood --all --model heuristic --threshold 0.05
 vdj-manager analyze mood --update-unknown --online
 ```
 
+### `analyze mik`
+
+Cache Mixed In Key data for energy calibration: reads MIK's file tags (cached per file) and merges MIK's own collection database (`~/Library/Application Support/Mixedinkey/Collection*.mikdb`, read-only, fresh every run) including MIK's energy-over-time segments. Keys are normalised to Camelot and standard notation. Never modifies `database.xml` or audio files (use `analyze import-mik` to copy MIK values into the database).
+
+```bash
+vdj-manager analyze mik [--sample N] [--limit N] [--force] [--workers 4] [--local|--mynvme]
+```
+
 ### `analyze import-mik`
 
 Import existing Mixed In Key tags from audio files.

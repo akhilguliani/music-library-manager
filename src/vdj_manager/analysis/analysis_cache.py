@@ -154,6 +154,33 @@ class AnalysisCache:
                 ),
             )
 
+    def put_batch(self, rows: list[tuple[str, str, str]]) -> int:
+        """Store many ``(file_path, analysis_type, result_value)`` rows in one
+        transaction. Files that no longer exist are skipped. Returns rows stored.
+        """
+        now = datetime.now().isoformat()
+        values = []
+        for file_path, analysis_type, result_value in rows:
+            try:
+                stat = os.stat(file_path)
+            except OSError:
+                continue
+            values.append(
+                (file_path, analysis_type, stat.st_mtime, stat.st_size, result_value, now)
+            )
+        if values:
+            with self._connect() as conn:
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO analysis_results
+                        (file_path, analysis_type, mtime, file_size,
+                         result_value, analyzed_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    values,
+                )
+        return len(values)
+
     def get_batch(self, file_paths: list[str], analysis_type: str) -> dict[str, str]:
         """Look up cached results for multiple files.
 

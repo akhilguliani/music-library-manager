@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import logging
 import math
-from pathlib import Path
 from typing import Any
 
 from ..config import FEATURE_CONFIG
@@ -51,10 +50,7 @@ except ImportError:
     LIBROSA_AVAILABLE = False
 
 try:
-    from mutagen import File as MutagenFile
-    from mutagen.flac import FLAC
-    from mutagen.id3 import ID3
-    from mutagen.mp4 import MP4
+    import mutagen  # noqa: F401  (tag reading lives in mik_data / files.tag_io)
 
     MUTAGEN_AVAILABLE = True
 except ImportError:
@@ -534,183 +530,32 @@ class AudioFeatureExtractor:
 
 
 class MixedInKeyReader:
-    """Read Mixed In Key tags from audio files."""
+    """Read Mixed In Key tags from audio files.
 
-    # Mixed In Key tag names
-    MIK_TAGS = {
-        "energy": ["ENERGYLEVEL", "ENERGY LEVEL", "MIK_ENERGY", "TRAKTOR4.ENERGY"],
-        "key": ["INITIALKEY", "KEY", "MIK_KEY"],
-        "bpm": ["BPM", "TBPM"],
-    }
+    Thin wrapper over :func:`vdj_manager.analysis.mik_data.read_mik_tags`
+    (one reader for every format, including WAV/AIFF files carrying MIK's
+    GEOB frames), kept for the existing ``import-mik`` command and GUI worker.
+    """
 
     def __init__(self):
         if not MUTAGEN_AVAILABLE:
             raise ImportError("mutagen is required for reading audio tags")
 
     def read_tags(self, file_path: str) -> dict[str, Any]:
-        """Read Mixed In Key tags from an audio file.
+        """Return ``{"energy", "key", "bpm", "raw_tags"}`` (None when absent)."""
+        from .mik_data import read_mik_tags
 
-        Args:
-            file_path: Path to audio file
-
-        Returns:
-            Dict with MIK data (energy, key, bpm)
-        """
-        result: dict[str, Any] = {
-            "energy": None,
-            "key": None,
-            "bpm": None,
-            "raw_tags": {},
+        try:
+            tags = read_mik_tags(file_path)
+        except Exception as e:
+            logger.warning("Failed to read tags from %s: %s", file_path, e)
+            tags = {}
+        return {
+            "energy": tags.get("energy"),
+            "key": tags.get("key"),
+            "bpm": tags.get("bpm"),
+            "raw_tags": tags,
         }
-
-        path = Path(file_path)
-        ext = path.suffix.lower()
-
-        try:
-            if ext == ".mp3":
-                result = self._read_mp3_tags(file_path)
-            elif ext in (".m4a", ".aac", ".mp4"):
-                result = self._read_mp4_tags(file_path)
-            elif ext == ".flac":
-                result = self._read_flac_tags(file_path)
-            else:
-                # Try generic mutagen
-                result = self._read_generic_tags(file_path)
-        except Exception as e:
-            logger.warning("Failed to read tags from %s: %s", file_path, e)
-
-        return result
-
-    def _read_mp3_tags(self, file_path: str) -> dict[str, Any]:
-        """Read tags from MP3 file."""
-        result: dict[str, Any] = {"energy": None, "key": None, "bpm": None, "raw_tags": {}}
-
-        try:
-            audio = ID3(file_path)
-
-            # Check TXXX frames (custom tags where MIK stores data)
-            for frame in audio.values():
-                frame_id = getattr(frame, "FrameID", "")
-
-                if frame_id == "TXXX":
-                    desc = getattr(frame, "desc", "").upper()
-                    text = str(frame.text[0]) if frame.text else ""
-
-                    result["raw_tags"][desc] = text
-
-                    # Check for energy
-                    for tag_name in self.MIK_TAGS["energy"]:
-                        if tag_name in desc:
-                            try:
-                                result["energy"] = int(text)
-                            except ValueError:
-                                pass
-
-                    # Check for key
-                    for tag_name in self.MIK_TAGS["key"]:
-                        if tag_name in desc:
-                            result["key"] = text
-
-                elif frame_id == "TKEY":
-                    result["key"] = str(frame.text[0]) if frame.text else None
-
-                elif frame_id == "TBPM":
-                    try:
-                        result["bpm"] = float(frame.text[0]) if frame.text else None
-                    except ValueError:
-                        pass
-
-        except Exception as e:
-            logger.warning("Failed to read MP3 tags from %s: %s", file_path, e)
-
-        return result
-
-    def _read_mp4_tags(self, file_path: str) -> dict[str, Any]:
-        """Read tags from M4A/AAC file."""
-        result: dict[str, Any] = {"energy": None, "key": None, "bpm": None, "raw_tags": {}}
-
-        try:
-            audio = MP4(file_path)
-
-            for key, value in audio.tags.items():  # type: ignore[attr-defined]
-                result["raw_tags"][key] = str(value[0]) if value else ""
-
-                key_upper = key.upper()
-
-                # Check for energy
-                for tag_name in self.MIK_TAGS["energy"]:
-                    if tag_name in key_upper:
-                        try:
-                            result["energy"] = int(value[0])
-                        except (ValueError, IndexError):
-                            pass
-
-                # Check for key (often stored as "----:com.apple.iTunes:initialkey")
-                if "INITIALKEY" in key_upper or "KEY" in key_upper:
-                    result["key"] = str(value[0]) if value else None
-
-                # BPM
-                if key == "tmpo":
-                    try:
-                        result["bpm"] = float(value[0])
-                    except (ValueError, IndexError):
-                        pass
-
-        except Exception as e:
-            logger.warning("Failed to read MP4 tags from %s: %s", file_path, e)
-
-        return result
-
-    def _read_flac_tags(self, file_path: str) -> dict[str, Any]:
-        """Read tags from FLAC file."""
-        result: dict[str, Any] = {"energy": None, "key": None, "bpm": None, "raw_tags": {}}
-
-        try:
-            audio = FLAC(file_path)
-
-            for key, value in audio.tags:  # type: ignore[union-attr]
-                result["raw_tags"][key.upper()] = value
-
-                key_upper = key.upper()
-
-                for tag_name in self.MIK_TAGS["energy"]:
-                    if tag_name in key_upper:
-                        try:
-                            result["energy"] = int(value)
-                        except ValueError:
-                            pass
-
-                for tag_name in self.MIK_TAGS["key"]:
-                    if tag_name in key_upper:
-                        result["key"] = value
-
-                if key_upper == "BPM":
-                    try:
-                        result["bpm"] = float(value)
-                    except ValueError:
-                        pass
-
-        except Exception as e:
-            logger.warning("Failed to read FLAC tags from %s: %s", file_path, e)
-
-        return result
-
-    def _read_generic_tags(self, file_path: str) -> dict[str, Any]:
-        """Read tags using generic mutagen interface."""
-        result: dict[str, Any] = {"energy": None, "key": None, "bpm": None, "raw_tags": {}}
-
-        try:
-            audio = MutagenFile(file_path, easy=True)
-            if audio is None:
-                return result
-
-            for key, value in audio.items():
-                result["raw_tags"][key] = str(value[0]) if value else ""
-
-        except Exception as e:
-            logger.warning("Failed to read tags from %s: %s", file_path, e)
-
-        return result
 
     def has_mik_data(self, file_path: str) -> bool:
         """Check if file has any Mixed In Key data."""

@@ -1172,6 +1172,90 @@ def analyze_tag_history(track_path: str | None, limit: int):
     console.print(table)
 
 
+@analyze.command("mik")
+@click.option("--sample", type=int, help="Read N tracks spread across top-level folders")
+@click.option("--seed", type=int, default=0, show_default=True)
+@click.option("--limit", type=int, help="Read at most N tracks")
+@click.option("--force", is_flag=True, help="Re-read even if cached")
+@click.option(
+    "--workers",
+    type=int,
+    default=4,
+    show_default=True,
+    help="Parallel tag readers (drive-friendly)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_mik(
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    force: bool,
+    workers: int,
+    db_choice: str,
+):
+    """Cache Mixed In Key energy, key and energy segments.
+
+    Reads MIK's file tags (cached per file) and merges MIK's own collection
+    database (read-only, fresh every run). Feeds energy calibration;
+    database.xml and audio files are never modified (use `analyze
+    import-mik` to copy MIK values into the database).
+    """
+    import json
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.mik_data import (
+        MIK_TAGS_ANALYSIS_TYPE,
+        load_collections,
+        load_mik_records,
+        path_key,
+        read_mik_tags,
+    )
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    candidates, _ = _choose_and_report(db, sample, seed, limit)
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    paths = [local for _, local in candidates]
+    todo = (
+        paths
+        if force
+        else [p for p in paths if p not in cache.get_batch(paths, MIK_TAGS_ANALYSIS_TYPE)]
+    )
+    console.print(
+        f"Reading MIK tags for [bold]{len(todo)}[/bold] tracks ({len(paths) - len(todo)} cached)"
+    )
+
+    pending: list[tuple[str, str, str]] = []
+    with _progress() as progress, ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        task = progress.add_task("Reading MIK tags...", total=len(todo))
+        for path, tags in zip(todo, pool.map(read_mik_tags, todo)):
+            pending.append((path, MIK_TAGS_ANALYSIS_TYPE, json.dumps(tags, separators=(",", ":"))))
+            if len(pending) >= 500:  # flush so an interrupted run keeps progress
+                cache.put_batch(pending)
+                pending.clear()
+            progress.advance(task)
+    cache.put_batch(pending)
+
+    collection = load_collections()
+    matched = sum(1 for p in paths if path_key(p) in collection)
+    console.print(f"  MIK collection: {len(collection)} entries, {matched} match eligible tracks")
+    records = load_mik_records(cache, paths, collection)
+    found = [r for r in records.values() if r]
+    with_energy = [r for r in found if r["energy"] is not None]
+    console.print(
+        f"[green]✓[/green] MIK data for {len(found)} of {len(paths)} tracks "
+        f"({len(with_energy)} with energy, {sum(1 for r in found if r['segments'])} with energy segments)"
+    )
+    console.print(f"  energy: {dict(sorted(Counter(r['energy'] for r in with_energy).items()))}")
+    console.print(f"  mode: {dict(Counter((r['key'] or {}).get('mode') for r in found))}")
+
+
 @analyze.command("energy")
 @click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without energy")

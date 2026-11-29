@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1409 tests)
+pytest tests/ -v                    # Run all tests (1441 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -47,7 +47,7 @@ vdj_manager/
 │   ├── database.py     # VDJDatabase - lxml-based XML parser/writer
 │   ├── models.py       # Pydantic models (Song, Tags, Infos, Scan, Poi)
 │   └── backup.py       # Backup management
-├── files/              # File operations (scanner, validator, path_remapper, duplicates)
+├── files/              # File operations (scanner, validator, path_remapper, duplicates, tag_io)
 ├── analysis/           # Audio analysis (energy, mood models, online mood via Last.fm/MusicBrainz)
 │   ├── audio_features.py  # AudioFeatureExtractor incl. features:v2 vector (felt tempo, LUFS, HPSS, mode)
 │   ├── model_suite.py     # Essentia EffNet/MusiCNN embeddings + all heads, graphs loaded once per process
@@ -56,6 +56,7 @@ vdj_manager/
 │   ├── batch_runner.py    # run_tracks(): sliding-window pool, crash isolation, dropout retry, guards
 │   ├── run_guards.py      # Cool-down scheduler, macOS thermal pressure, wait-for-volume
 │   ├── stderr.py          # suppress_stderr() for C-level decoder noise (used by CLI + GUI workers)
+│   ├── mik_data.py        # MIK tags + MIK collection DB (bookmark paths, energy segments), Camelot keys
 │   ├── dance_vocab.py     # Vocabulary/Calibration/Scorer: percentile-calibrated tags (DANCE instance)
 │   ├── vocab_tagging.py   # prepare_run/apply_run: shared preview+apply workflow for tag vocabularies
 │   ├── user2_tags.py      # plan_user2(): hand-tag-safe User2 merge (owned + first-run legacy)
@@ -140,6 +141,14 @@ vdj_manager/
 - Ownership is per vocabulary family in `tags.db`: a family only removes tags it wrote; `MOOD_TOOL_HASHTAGS` (legacy MTG + #bright/#unknown) are stripped only on a track's first run for the family; hand tags never removed
 - Phase 4 elements should be another `Vocabulary` and reuse `prepare_run`/`apply_run`
 - `files remap` calls `TagHistory.remap_path`; old `analyze mood` uses `MOOD_TOOL_HASHTAGS` and prints a supersession note
+
+**Mixed In Key data:**
+- `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)
+- `read_mik_tags()` is the single MIK tag reader (skips GEOB/APIC/PRIV, so WAV/AIFF work); `MixedInKeyReader` is a thin wrapper kept for `import-mik` and the GUI worker
+- `files/tag_io.open_tags()` / `frame_text()` are the shared tag-opening helpers (MP3 falls back to ID3 when mutagen can't parse the stream)
+- Precedence for later phases: MIK key/mode/energy win over the audio estimates in features:v2
+- `AnalysisCache.put_batch()` for bulk writes (one transaction)
+- While a full `analyze features` run is going, swap fills up and the single-process test suite can abort at random points; run tests in chunks or after the run
 
 **Pydantic Models:**
 - Use `alias` for XML attribute names, `populate_by_name=True`
