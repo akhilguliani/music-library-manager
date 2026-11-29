@@ -95,3 +95,33 @@
         - query_from_song
         - score_candidate
         - valid_isrc
+
+## Tag Vocabularies
+
+::: vdj_manager.analysis.dance_vocab
+    options:
+      show_source: true
+      members:
+        - Vocabulary
+        - Calibration
+        - Scorer
+        - calibrate
+
+::: vdj_manager.analysis.vocab_tagging
+    options:
+      show_source: true
+      members:
+        - prepare_run
+        - apply_run
+
+::: vdj_manager.analysis.user2_tags
+    options:
+      show_source: true
+      members:
+        - plan_user2
+
+::: vdj_manager.analysis.tag_history
+    options:
+      show_source: true
+      members:
+        - TagHistory

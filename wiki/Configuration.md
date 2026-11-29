@@ -196,6 +196,15 @@ API keys are read from an environment variable or a file:
 
 AcoustID fingerprinting also needs Chromaprint: `brew install chromaprint`.
 
+## Dance Vocabulary
+
+`DANCE_VOCAB_VERSION`, `DANCE_PACE` and `DANCE_VOCAB` in `config.py` define
+the dance tags. Each tag has a target `share` of the library, the
+MTG-Jamendo classes it draws on (`mtg`), weighted signals (`+name` = higher
+is more, `-name` = lower is more) and optional `requires`. Bump
+`DANCE_VOCAB_VERSION` whenever the mapping changes: the version is stored
+with every run and tag in `~/.vdj_manager/tags.db` (`TAG_HISTORY_DB`).
+
 ## Energy Analysis Weights
 
 Energy level calculation uses weighted audio features:

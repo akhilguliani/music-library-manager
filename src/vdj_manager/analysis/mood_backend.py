@@ -185,3 +185,9 @@ def get_backend(model: MoodModel) -> MoodBackend:
         return MoodAnalyzer()
     else:
         raise ValueError(f"Unknown mood model: {model}")
+
+
+# Hashtags written by the earlier mood tooling (MTG-Jamendo classes plus the
+# heuristic backend's #bright and the #unknown fallback). Newer tagging may
+# replace these once per track; see analysis/user2_tags.py.
+MOOD_TOOL_HASHTAGS = frozenset({f"#{c}" for c in MOOD_CLASSES} | {"#bright", "#unknown"})

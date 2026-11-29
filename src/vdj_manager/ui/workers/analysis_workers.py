@@ -742,7 +742,7 @@ class MoodWorker(PausableAnalysisWorker):
         file_paths = [t.file_path for t in self._tracks]
 
         # Known mood class names for tag cleanup during re-analysis
-        from vdj_manager.analysis.mood_backend import MOOD_CLASSES_SET
+        from vdj_manager.analysis.mood_backend import MOOD_TOOL_HASHTAGS
 
         with ProcessPoolExecutor(max_workers=max_workers) as executor:
             for batch_start in range(0, len(file_paths), _SAVE_INTERVAL):
@@ -799,12 +799,7 @@ class MoodWorker(PausableAnalysisWorker):
 
                         if self._skip_cache:
                             # Re-analyzing: strip ALL known mood hashtags, then add new
-                            words = [
-                                w
-                                for w in existing.split()
-                                if not (w.startswith("#") and w[1:] in MOOD_CLASSES_SET)
-                                and w != "#unknown"
-                            ]
+                            words = [w for w in existing.split() if w not in MOOD_TOOL_HASHTAGS]
                         else:
                             words = existing.split()
 

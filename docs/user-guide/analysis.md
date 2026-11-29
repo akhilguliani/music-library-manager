@@ -119,6 +119,48 @@ checks all correct), 15 review candidates, 60 not found (mostly DJ edits),
 tracks, Last.fm tags for 127. About 1.5-2 s per track with 4 workers
 (MusicBrainz's 1 request/s limit dominates).
 
+## Dance Tags (`dance-v1`)
+
+`analyze dance-tags` writes a dance-oriented mood vocabulary to
+`Tags/@User2` as plain hashtags, scored from the `features:v2` cache.
+
+```bash
+vdj-manager analyze dance-tags                  # preview (never writes)
+vdj-manager analyze dance-tags --strictness 1.5 # fewer tags; <1 = more tags
+vdj-manager analyze dance-tags --recalibrate    # rebuild library calibration
+vdj-manager analyze dance-tags --apply          # back up, then write
+vdj-manager analyze tag-history                 # list runs
+vdj-manager analyze tag-history --track "D:/Main/x.mp3"
+```
+
+**Vocabulary.** Every track gets one pace tag (`#chill` / `#groove` /
+`#drive`, from a single drive score split 25/50/25). Any of these is added
+when its score clears its threshold, so the number of tags follows the
+evidence:
+
+| Tag | Meaning |
+|-----|---------|
+| `#crowd-pleaser` / `#deep-cut` | Most / least approachable 20% |
+| `#sensual`, `#romantic`, `#melancholic`, `#uplifting`, `#playful`, `#dark`, `#dreamy`, `#epic` | Feel |
+| `#acoustic`, `#percussive` | Texture |
+| `#instrumental`, `#female-vocal` | Vocals (experimental) |
+
+**Scoring.** Every input (MTG-Jamendo classes, the Essentia mood heads,
+valence/arousal, signal features) is converted to its percentile within
+the library; a tag score is a weighted mean of those percentiles; a tag is
+written when its score reaches the level of the top `share` of the library
+(`DANCE_VOCAB` in `config.py`). `--strictness` scales every share. The
+calibration is stored and reused until the vocabulary version, the
+features version or the model set changes (then it is rebuilt).
+
+**Ownership and history.** `~/.vdj_manager/tags.db` records every run
+(vocabulary, features version, models, calibration, strictness) and every
+tag added or removed per track with its score. The tool only removes tags
+its history says the same vocabulary family wrote; the old mood tooling's
+tags (`#energetic`, `#bright`, ... ) are replaced once, on a track's first
+run. Hand tags, including hand-typed `#chill`, are never removed.
+`files remap` keeps the history in step with renamed paths.
+
 ## Energy Analysis
 
 Calculate energy levels (1-10) for tracks using audio features:

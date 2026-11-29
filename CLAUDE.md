@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1381 tests)
+pytest tests/ -v                    # Run all tests (1409 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -56,6 +56,10 @@ vdj_manager/
 │   ├── batch_runner.py    # run_tracks(): sliding-window pool, crash isolation, dropout retry, guards
 │   ├── run_guards.py      # Cool-down scheduler, macOS thermal pressure, wait-for-volume
 │   ├── stderr.py          # suppress_stderr() for C-level decoder noise (used by CLI + GUI workers)
+│   ├── dance_vocab.py     # Vocabulary/Calibration/Scorer: percentile-calibrated tags (DANCE instance)
+│   ├── vocab_tagging.py   # prepare_run/apply_run: shared preview+apply workflow for tag vocabularies
+│   ├── user2_tags.py      # plan_user2(): hand-tag-safe User2 merge (owned + first-run legacy)
+│   └── tag_history.py     # TagHistory: ~/.vdj_manager/tags.db (calibrations, runs, events, owned)
 │   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
 ├── metadata/           # Online metadata layer (metadata:v1): identity + enrichment
 │   ├── matching.py     # TrackQuery, search variants (remix-aware), fuzzy score w/ duration, ISRC validation
@@ -129,6 +133,14 @@ vdj_manager/
 - `MusicBrainzClient.recording()` is memoised per client (identity and enrichment share the fetch); Sonovault is enabled only via `METADATA_CONFIG["use_sonovault"]` in `MetadataClients.from_config`
 - API keys: `config.API_KEY_SOURCES` / `get_api_key(service)` (env var, then ~/.vdj_manager file)
 
+**Dance Tags / Tag History (Phase 3):**
+- `analyze dance-tags` previews by default; `--apply` backs up, records history, writes User2, saves
+- Tags: one exclusive pace tag + threshold tags (no cap); thresholds = top `share` of the library (`DANCE_VOCAB`), scaled by `--strictness`
+- Calibrations keyed on (vocab version, features version, models fingerprint): a model change forces recalibration
+- Ownership is per vocabulary family in `tags.db`: a family only removes tags it wrote; `MOOD_TOOL_HASHTAGS` (legacy MTG + #bright/#unknown) are stripped only on a track's first run for the family; hand tags never removed
+- Phase 4 elements should be another `Vocabulary` and reuse `prepare_run`/`apply_run`
+- `files remap` calls `TagHistory.remap_path`; old `analyze mood` uses `MOOD_TOOL_HASHTAGS` and prints a supersession note
+
 **Pydantic Models:**
 - Use `alias` for XML attribute names, `populate_by_name=True`
 - `computed_field` for derived values like `energy_level`
@@ -165,6 +177,7 @@ vdj_manager/
 ├── models/             # Auto-downloaded Essentia models + metadata JSON (~32MB)
 ├── measurements.db     # SQLite cache for loudness measurements
 ├── analysis.db         # SQLite cache for energy/mood/MIK results + features:v2 vectors
+├── tags.db             # Tag version history (calibrations, runs, events, owned tags) — not a cache
 ├── waveforms.db        # SQLite cache for waveform peak data
 ├── logs/               # Rotating log files (vdj_manager.log, 5MB max, 3 backups)
 └── lastfm_api_key      # Optional: Last.fm API key (alternative to LASTFM_API_KEY env var)

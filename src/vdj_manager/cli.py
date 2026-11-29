@@ -569,6 +569,9 @@ def files_remap(
             backup_mgr = BackupManager()
             backup_mgr.create_backup(path, label="pre_remap")
 
+        from .analysis.tag_history import TagHistory
+
+        tag_history = TagHistory()  # tool-owned tags follow renamed paths
         remapped = 0
         failed = 0
 
@@ -582,6 +585,7 @@ def files_remap(
             else:
                 if db.remap_path(old_path, new_path):
                     remapped += 1
+                    tag_history.remap_path(old_path, new_path)
                 else:
                     failed += 1
 
@@ -986,6 +990,188 @@ def analyze_metadata(
         console.print(f"Report written to {report_path}")
 
 
+@analyze.command("dance-tags")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write tags to database.xml")
+@click.option(
+    "--recalibrate",
+    is_flag=True,
+    help="Rebuild the library calibration from all cached feature vectors",
+)
+@click.option(
+    "--strictness",
+    type=float,
+    default=1.0,
+    show_default=True,
+    help="Above 1 = fewer tags, below 1 = more tags (scales every tag's share)",
+)
+@click.option("--sample", type=int, help="Only consider N tracks spread across folders")
+@click.option("--seed", type=int, default=0, show_default=True)
+@click.option("--limit", type=int, help="Only consider the first N tracks")
+@click.option("--show", type=int, default=30, show_default=True, help="Preview rows to print")
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track before/after tags and scores to this JSON file",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_dance_tags(
+    apply_changes: bool,
+    recalibrate: bool,
+    strictness: float,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    show: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Tag tracks with the dance mood vocabulary (threshold-based).
+
+    Scores come from the features:v2 cache (run `analyze features` first).
+    Previews by default; --apply backs up and writes Tags/@User2. Hand tags
+    are never removed: the tool only replaces tags its history says it
+    wrote, plus the legacy MTG-Jamendo / heuristic mood tags. Every applied
+    change is recorded in ~/.vdj_manager/tags.db.
+    """
+    import json
+    import random
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.dance_vocab import DANCE
+    from .analysis.model_suite import ModelSuite
+    from .analysis.mood_backend import MOOD_TOOL_HASHTAGS
+    from .analysis.tag_history import TagHistory
+    from .analysis.track_filter import narrow_tracks
+    from .analysis.vocab_tagging import apply_run, prepare_run
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    # Calibration (when needed) uses every eligible track; --sample/--limit
+    # only narrow which tracks are previewed or written.
+    candidates, _ = _choose_and_report(db, None, 0, None)
+    scope = narrow_tracks(candidates, sample, seed, limit)
+    history = TagHistory()
+    run = prepare_run(
+        candidates,
+        scope,
+        DANCE,
+        history,
+        AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+        ModelSuite().required_models(),
+        strictness=strictness,
+        recalibrate=recalibrate,
+        legacy=MOOD_TOOL_HASHTAGS,
+    )
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Calibrated on {run.calibration.n_tracks} tracks "
+            f"(calibration #{run.calibration_id})[/cyan]"
+        )
+    if run.calibration.n_tracks < 0.8 * len(candidates):
+        console.print(
+            f"[yellow]Calibration covers {run.calibration.n_tracks} of {len(candidates)} tracks; "
+            "after the full features run, use --recalibrate.[/yellow]"
+        )
+    if not run.plans:
+        console.print(
+            "[yellow]No feature vectors in scope: run `vdj-manager analyze features` first.[/yellow]"
+        )
+        return
+
+    plans = run.plans
+    changed = run.changed
+    tag_counts = Counter(t for p in plans for t in p.tags.tags)
+    per_track = Counter(len(p.tags.tags) for p in plans)
+    console.print(f"\n[bold]Dance tags[/bold] ({DANCE.version}, strictness {strictness})")
+    for tag, count in tag_counts.most_common():
+        console.print(f"  #{tag:15s} {count:6d}  {count / len(plans):6.1%}")
+    console.print(f"  tags per track: {dict(sorted(per_track.items()))}")
+    console.print(f"  {len(changed)} of {len(plans)} tracks would change")
+
+    table = Table(title=f"Preview ({min(show, len(changed))} random changed tracks)")
+    table.add_column("Track", max_width=40)
+    table.add_column("Before", max_width=36)
+    table.add_column("After")
+    for p in random.Random(seed).sample(changed, min(show, len(changed))):
+        table.add_row(p.song.display_name, p.plan.before or "-", p.plan.after)
+    console.print(table)
+
+    if report_path:
+        report_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "db_path": p.song.file_path,
+                        "before": p.plan.before,
+                        "after": p.plan.after,
+                        "tags": p.tags.tags,
+                        "scores": p.tags.scores,
+                    }
+                    for p in plans
+                ],
+                indent=1,
+            )
+        )
+        console.print(f"Report written to {report_path}")
+
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write tags[/yellow]")
+        return
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    run_id = apply_run(db, path, run, history)
+    console.print(f"[green]✓[/green] Wrote dance tags to {len(changed)} tracks (run #{run_id})")
+
+
+@analyze.command("tag-history")
+@click.option("--track", "track_path", help="Show every tag change for this database path")
+@click.option("--limit", type=int, default=20, show_default=True, help="Runs to list")
+def analyze_tag_history(track_path: str | None, limit: int):
+    """Show tagging runs, or the tag history of one track."""
+    import json
+
+    from .analysis.tag_history import TagHistory
+
+    history = TagHistory()
+    if track_path:
+        table = Table(title=f"Tag history: {track_path}")
+        for col in ("Run", "When", "Vocab", "Action", "Tag", "Score", "Reason"):
+            table.add_column(col)
+        for e in history.track_history(track_path):
+            score = "" if e["score"] is None else f"{e['score']:.2f}"
+            table.add_row(
+                str(e["run_id"]),
+                e["started_at"],
+                e["vocab_version"],
+                e["action"],
+                e["tag"],
+                score,
+                e["reason"] or "",
+            )
+        console.print(table)
+        return
+    table = Table(title="Tagging runs")
+    for col in ("Run", "Started", "Vocab", "Features", "Models", "Calib", "Strict", "Database"):
+        table.add_column(col)
+    for r in history.runs(limit):
+        table.add_row(
+            str(r["id"]),
+            r["started_at"],
+            r["vocab_version"],
+            r["features_version"],
+            str(len(json.loads(r["models"]))),
+            str(r["calibration_id"]),
+            f"{r['strictness']:.2f}",
+            r["db_path"] or "",
+        )
+    console.print(table)
+
+
 @analyze.command("energy")
 @click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without energy")
@@ -1108,7 +1294,7 @@ def analyze_mood(
     heuristic backend. Assigns multiple mood tags per track based on
     confidence threshold.
     """
-    from .analysis.mood_backend import MOOD_CLASSES_SET, MoodModel, get_backend
+    from .analysis.mood_backend import MOOD_TOOL_HASHTAGS, MoodModel, get_backend
     from .config import get_lastfm_api_key
 
     path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
@@ -1143,7 +1329,11 @@ def analyze_mood(
         return
 
     # Known mood hashtags for cleanup during re-analysis
-    known_mood_hashtags = {f"#{m}" for m in MOOD_CLASSES_SET} | {"#unknown"}
+    known_mood_hashtags = MOOD_TOOL_HASHTAGS
+    console.print(
+        "[dim]Note: `vdj-manager analyze dance-tags` supersedes this command "
+        "(dance vocabulary, calibrated thresholds, tag history).[/dim]"
+    )
 
     # Find tracks to analyze
     to_analyze = []

@@ -14,7 +14,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | — | Long-run guards + `/simplify` pass over Phases 1-1b | Done, `5cfeed9` |
 | — | Mixed In Key 11 on untagged tracks | In progress |
 | 2 | Energy learned from MIK, two calibrations, compare mode | Next |
-| 3 | Dance mood vocabulary, per-class thresholds | Planned |
+| 3 | Dance mood vocabulary, per-class thresholds | Built (preview); awaiting full-library calibration |
 | 4 | Elements (`analyze elements`) + GUI sub-tab | Planned |
 | 5 | VirtualDJ nested folder export | Planned |
 
@@ -109,6 +109,37 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   vocal-gender heads before the full run (gender is unreliable on high
   male voices: experimental, strong thresholds only).
 
+### Phase 3 build
+- Approved: threshold-based tag counts, plain hashtags, suggested names,
+  and a local tag version history.
+- `analyze dance-tags` (preview default, `--apply`), `analyze tag-history`,
+  `~/.vdj_manager/tags.db`.
+- `/simplify` (4 reviewers) before commit: ownership per vocabulary family
+  (so elements and dance never delete each other's tags), calibration keyed
+  on vocab+features+models (the new vocal heads would otherwise never fire),
+  legacy mood tags stripped only on a track's first run (later hand-typed
+  `#happy` survives), shared `prepare_run`/`apply_run` service and generic
+  `Vocabulary` for Phase 4, scope-only loading for `--sample`, one
+  percentile pass per track, batched history writes, `files remap` keeps
+  history in step, one shared legacy tag set.
+- Preview on 226 cached tracks: shares on target, 1-7 tags per track.
+- MIK: second retry tagged only 35 of 350; 315 + 100 WMA remain without MIK
+  data (Phase 2 scores them from audio features).
+
+### Experiment: audio.cpp + Music Flamingo 2601 (q8_0, 9.3 GB)
+- Prebuilt audio.cpp v0.9.6 Metal release; model from
+  `audio-cpp/Audio-Flamingo-GGUF` (not gated; NVIDIA non-commercial).
+- Runs on Metal (M2 Pro), peak RSS ~11.3 GB; ~30 s model load, then
+  ~16 s per track for a short JSON answer, ~35 s for a description
+  (whole library ~65-70 h).
+- 3-track test: kizomba identified correctly and in detail; the zouk remix
+  was called "Melodic Trap" with invented lyrics; Hindi film song roughly
+  right. "JSON" answers are Python-style dicts, keys drift, one looped
+  until a repetition penalty was added.
+- Verdict so far: not reliable for zouk/kizomba sub-style; plausible for
+  vocals, language, instruments and mood. Next: 10-20 zouk/kizomba tracks
+  with a fixed label list, and Audio Flamingo Next q4_k (half the memory).
+
 ## Commits
 
 | Commit | Summary |
@@ -116,3 +147,4 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | `3cc0094` | Phase 1: shared audio feature layer (`features:v2`) |
 | `8e79fa6` | Phase 1b: online metadata layer (`metadata:v1`) |
 | `5cfeed9` | Long-run guards + `/simplify` pass (runner, cache, loudness, metadata batching) |
+| `8140994` | Voice/instrumental and vocal-gender heads |

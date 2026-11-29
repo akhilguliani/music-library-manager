@@ -224,6 +224,28 @@ Options:
   --local / --mynvme
 ```
 
+### `analyze dance-tags`
+
+Write the dance mood vocabulary (pace + threshold-based feel, crowd, texture and vocal tags) to `Tags/@User2` from the `features:v2` cache. Previews by default; `--apply` backs up and writes. Every applied change is recorded in `~/.vdj_manager/tags.db`; hand tags are never removed.
+
+```bash
+vdj-manager analyze dance-tags [OPTIONS]
+
+Options:
+  --apply             Write tags to database.xml (default: preview)
+  --recalibrate       Rebuild the calibration from all cached feature vectors
+  --strictness X      >1 fewer tags, <1 more tags (default 1.0)
+  --sample N / --seed N / --limit N
+                      Narrow which tracks are previewed/written
+  --show N            Preview rows to print (default 30)
+  --report PATH       Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
+### `analyze tag-history`
+
+List tagging runs (vocabulary, features version, models, calibration, strictness, database), or every tag change for one track with `--track PATH`.
+
 ### `analyze energy`
 
 Analyze tracks for energy levels.

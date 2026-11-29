@@ -65,10 +65,24 @@ def load_cached_features(cache, local_path: str) -> dict[str, Any] | None:
     return entry
 
 
+def load_cached_batch(
+    cache, local_paths: list[str], with_models: bool = True
+) -> dict[str, dict[str, Any]]:
+    """Complete cached entries for many tracks (one batched query); corrupt
+    or incomplete rows are skipped."""
+    hits = cache.get_batch(local_paths, FEATURES_ANALYSIS_TYPE)
+    out: dict[str, dict[str, Any]] = {}
+    for path, raw in hits.items():
+        entry = _parse(raw)
+        if entry is not None and _complete(entry, with_models):
+            out[path] = entry
+    return out
+
+
 def find_uncached(cache, local_paths: list[str], with_models: bool) -> list[str]:
     """Return the paths that still need computing (one batched cache query)."""
-    hits = cache.get_batch(local_paths, FEATURES_ANALYSIS_TYPE)
-    return [p for p in local_paths if not _complete(_parse(hits.get(p)), with_models)]
+    done = load_cached_batch(cache, local_paths, with_models)
+    return [p for p in local_paths if p not in done]
 
 
 def analyze_features_single(

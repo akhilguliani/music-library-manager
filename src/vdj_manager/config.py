@@ -58,6 +58,114 @@ def get_sonovault_api_key() -> str | None:
     return get_api_key("sonovault")
 
 
+# ---------------------------------------------------------------------------
+# Dance mood vocabulary (Phase 3, `analyze dance-tags`)
+# ---------------------------------------------------------------------------
+
+# Bump when the vocabulary, mapping or scoring changes; recorded in the tag
+# history with every run so old and new tags can be told apart.
+DANCE_VOCAB_VERSION = "dance-v1"
+
+# Tag history (separate from the analysis cache so clearing caches never
+# loses it).
+TAG_HISTORY_DB = Path.home() / ".vdj_manager/tags.db"
+
+# Pace: every scored track gets exactly one of these, from a single "drive"
+# score. Shares are the fraction of the library below/above the cut points.
+DANCE_PACE: dict = {
+    "tags": ("chill", "groove", "drive"),
+    "low_share": 0.25,
+    "high_share": 0.25,
+    "mtg": ["energetic", "upbeat", "party"],
+    "signals": {
+        "+mood_party": 1.0,
+        "+arousal": 1.0,
+        "+onset_density_mean": 0.5,
+        "-mood_relaxed": 1.0,
+    },
+}
+
+# Threshold-based tags: a tag is written when its score reaches the level
+# that the top ``share`` of the library reaches (scaled by strictness).
+# Score = weighted mean of library percentiles of the mapped MTG-Jamendo
+# classes (as one input) and of each signal (+ higher is more, - lower is
+# more). ``requires`` lists model outputs that must exist for the tag.
+DANCE_VOCAB: dict[str, dict] = {
+    "crowd-pleaser": {"share": 0.20, "signals": {"+approachability": 1.0}},
+    "deep-cut": {"share": 0.20, "signals": {"-approachability": 1.0}},
+    "sensual": {
+        "share": 0.15,
+        "mtg": ["sexy", "deep", "cool", "romantic"],
+        "signals": {"+mood_relaxed": 0.5, "-mood_happy": 0.5, "-mood_aggressive": 0.5},
+    },
+    "romantic": {
+        "share": 0.15,
+        "mtg": ["love", "romantic", "ballad", "soft"],
+        "signals": {"-mood_aggressive": 0.5},
+    },
+    "melancholic": {
+        "share": 0.12,
+        "mtg": ["sad", "melancholic", "emotional", "drama"],
+        "signals": {"+mood_sad": 1.0, "-valence": 1.0},
+    },
+    "uplifting": {
+        "share": 0.15,
+        "mtg": ["happy", "positive", "uplifting", "hopeful", "inspiring", "motivational"],
+        "signals": {"+mood_happy": 1.0, "+valence": 1.0},
+    },
+    "playful": {
+        "share": 0.12,
+        "mtg": ["fun", "funny", "summer", "party", "upbeat"],
+        "signals": {"+mood_party": 0.5, "+mood_happy": 0.5},
+    },
+    "dark": {
+        "share": 0.10,
+        "mtg": ["dark", "heavy"],
+        "signals": {"+mood_aggressive": 1.0, "-valence": 0.5, "-centroid_mean": 0.5},
+    },
+    "dreamy": {
+        "share": 0.10,
+        "mtg": ["dream", "space", "meditative", "soundscape", "calm", "nature"],
+        "signals": {
+            "+mood_relaxed": 0.5,
+            "-onset_density_mean": 0.5,
+            "-percussive_ratio_mean": 0.5,
+        },
+    },
+    "epic": {
+        "share": 0.08,
+        "mtg": ["epic", "dramatic", "action", "adventure", "powerful"],
+        "signals": {"+loudness_range": 1.0, "+arousal": 0.5},
+    },
+    "acoustic": {"share": 0.12, "signals": {"+mood_acoustic": 1.0}},
+    "percussive": {
+        "share": 0.12,
+        "signals": {
+            "+percussive_ratio_mean": 1.0,
+            "+low_ratio_mean": 0.5,
+            "+onset_density_mean": 0.5,
+        },
+    },
+    # Vocals (experimental: the gender head misreads high male voices).
+    "instrumental": {
+        "share": 0.10,
+        "signals": {"-voice_instrumental": 1.0},
+        "requires": ["voice_instrumental"],
+    },
+    "female-vocal": {
+        "share": 0.12,
+        "signals": {"+gender": 1.0, "+voice_instrumental": 1.0},
+        "requires": ["voice_instrumental", "gender"],
+    },
+}
+
+# MTG-Jamendo classes deliberately left out of every mapping above (non-dance
+# themes): advertising, background, commercial, corporate, documentary, film,
+# movie, trailer, christmas, holiday, children, game, sport, travel, retro,
+# fast, slow (felt tempo covers these), groovy and melodic (too weak to
+# separate tracks).
+
+
 # Online metadata layer ("metadata:v1")
 METADATA_CONFIG: dict = {
     # Text matches must reach this score (artist/title similarity x duration
