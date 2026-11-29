@@ -64,6 +64,19 @@ GENRE_TOP_N = 8
 MODEL_SAMPLE_RATE = 16000
 
 
+def model_output_keys(
+    heads: tuple[str, ...] = EFFNET_HEADS, valence_arousal: bool = True
+) -> frozenset[str]:
+    """Top-level keys :meth:`ModelSuite.predict` writes for this head set.
+
+    Cached entries missing any of them predate a head and are recomputed.
+    """
+    keys = {"embedding", *("genre" if h == "genre_discogs400" else h for h in heads)}
+    if valence_arousal:
+        keys |= {"valence", "arousal"}
+    return frozenset(keys)
+
+
 def _short_class(name: str) -> str:
     """``"mood/theme---happy"`` -> ``"happy"``; ``"Latin---Compas"`` kept as-is."""
     return name.replace("mood/theme---", "")

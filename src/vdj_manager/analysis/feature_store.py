@@ -53,7 +53,21 @@ def _parse(raw: str | None) -> dict[str, Any] | None:
 
 
 def _complete(entry: dict[str, Any] | None, with_models: bool) -> bool:
+    """Usable by readers: cached, with model outputs when models are wanted."""
     return entry is not None and (bool(entry.get("models")) or not with_models)
+
+
+def _up_to_date(entry: dict[str, Any] | None, with_models: bool) -> bool:
+    """Nothing left to compute: like :func:`_complete`, but entries cached
+    before a model head was added count as stale (their signal features are
+    reused when recomputing)."""
+    if not _complete(entry, with_models):
+        return False
+    if not with_models:
+        return True
+    from .model_suite import model_output_keys
+
+    return model_output_keys() <= (entry or {}).get("models", {}).keys()
 
 
 def load_cached_features(cache, local_path: str) -> dict[str, Any] | None:
@@ -81,8 +95,8 @@ def load_cached_batch(
 
 def find_uncached(cache, local_paths: list[str], with_models: bool) -> list[str]:
     """Return the paths that still need computing (one batched cache query)."""
-    done = load_cached_batch(cache, local_paths, with_models)
-    return [p for p in local_paths if p not in done]
+    hits = cache.get_batch(local_paths, FEATURES_ANALYSIS_TYPE)
+    return [p for p in local_paths if not _up_to_date(_parse(hits.get(p)), with_models)]
 
 
 def analyze_features_single(
@@ -109,7 +123,7 @@ def analyze_features_single(
     cache = _process_cache(cache_db_path)
 
     cached = None if force else load_cached_features(cache, local_path)
-    if _complete(cached, with_models):
+    if _up_to_date(cached, with_models):
         result.update(status="cached", entry=cached)
         return result
 

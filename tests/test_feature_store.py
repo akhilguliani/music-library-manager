@@ -11,10 +11,11 @@ from vdj_manager.analysis import feature_store
 from vdj_manager.analysis.analysis_cache import AnalysisCache
 from vdj_manager.analysis.audio_features import FEATURES_ANALYSIS_TYPE
 from vdj_manager.analysis.feature_store import analyze_features_single, load_cached_features
+from vdj_manager.analysis.model_suite import model_output_keys
 
 SEGMENTS = ([np.zeros(10, dtype=np.float32)], 22050, 200.0, [(0.0, 30.0)])
 FEATURES = {"version": 2, "felt_tempo": 72.0}
-MODELS = {"danceability": 0.7}
+MODELS = {k: 0.5 for k in model_output_keys()}
 
 
 @pytest.fixture
@@ -154,12 +155,20 @@ class TestFindUncached:
             f.write_bytes(b"x")
             files.append(str(f))
         cache = AnalysisCache(Path(tmp_path / "c.db"))
-        cache.put(
-            files[0], FEATURES_ANALYSIS_TYPE, json.dumps({"features": {}, "models": {"a": 1}})
-        )
+        cache.put(files[0], FEATURES_ANALYSIS_TYPE, json.dumps({"features": {}, "models": MODELS}))
         cache.put(files[1], FEATURES_ANALYSIS_TYPE, json.dumps({"features": {}, "models": None}))
         assert feature_store.find_uncached(cache, files, with_models=True) == files[1:]
         assert feature_store.find_uncached(cache, files, with_models=False) == files[2:]
+
+    def test_entry_missing_a_newer_head_is_recomputed(self, tmp_path):
+        # Entries cached before the voice/gender heads existed must re-run.
+        f = tmp_path / "old.mp3"
+        f.write_bytes(b"x")
+        cache = AnalysisCache(Path(tmp_path / "c.db"))
+        old = {k: v for k, v in MODELS.items() if k not in ("voice_instrumental", "gender")}
+        cache.put(str(f), FEATURES_ANALYSIS_TYPE, json.dumps({"features": {}, "models": old}))
+        assert feature_store.find_uncached(cache, [str(f)], with_models=True) == [str(f)]
+        assert feature_store.find_uncached(cache, [str(f)], with_models=False) == []
 
 
 class TestProcessCache:

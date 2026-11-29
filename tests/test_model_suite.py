@@ -186,3 +186,15 @@ class TestRequiredModels:
     def test_without_valence_arousal(self):
         names = ModelSuite(heads=("mood_happy",), valence_arousal=False).required_models()
         assert names == ["effnet", "mood_happy"]
+
+
+def test_model_output_keys_match_predict_layout():
+    from vdj_manager.analysis.model_suite import model_output_keys
+
+    keys = model_output_keys()
+    assert {"embedding", "genre", "mtg_jamendo", "voice_instrumental", "gender"} <= keys
+    assert {"valence", "arousal"} <= keys and "genre_discogs400" not in keys
+    assert model_output_keys(("danceability",), valence_arousal=False) == {
+        "embedding",
+        "danceability",
+    }
