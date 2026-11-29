@@ -99,6 +99,16 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   Agreed: one more disconnect -> stop and reconfigure; switch cables before
   the long feature run, which will use cool-down pauses.
 
+### Phase 3 draft (vocabulary, 200-track pilot)
+- Raw MTG scores are tiny and skewed (love median 0.11; sexy max 0.044),
+  so a global 0.1 threshold cannot work. Draft blends library-percentile
+  MTG groups, binary heads and signal features per tag, with per-tag
+  thresholds set from a target library share.
+- User feedback: number of tags must be threshold-based (no fixed cap),
+  with more information for set building. Added voice/instrumental and
+  vocal-gender heads before the full run (gender is unreliable on high
+  male voices: experimental, strong thresholds only).
+
 ## Commits
 
 | Commit | Summary |

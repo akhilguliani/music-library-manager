@@ -57,6 +57,8 @@ MODEL_REGISTRY: dict[str, dict] = {
     "mood_electronic": _head("mood_electronic", "mood_electronic-discogs-effnet-1"),
     "approachability": _head("approachability", "approachability_regression-discogs-effnet-1"),
     "engagement": _head("engagement", "engagement_regression-discogs-effnet-1"),
+    "voice_instrumental": _head("voice_instrumental", "voice_instrumental-discogs-effnet-1"),
+    "gender": _head("gender", "gender-discogs-effnet-1"),
     "emomusic": _head("emomusic", "emomusic-msd-musicnn-2"),
 }
 

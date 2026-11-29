@@ -39,6 +39,7 @@ standard deviation, so builds and drops show up (e.g. `loudness_std`,
 | Output | Model |
 |--------|-------|
 | `danceability`, `mood_happy`, `mood_sad`, `mood_relaxed`, `mood_aggressive`, `mood_party`, `mood_acoustic`, `mood_electronic` | Binary heads on Discogs-EffNet (probability of the positive class) |
+| `voice_instrumental`, `gender` | Probability of a lead voice, and that it is female (only meaningful when `voice_instrumental` is high; high male voices can read as female) |
 | `approachability`, `engagement` | Regression heads on Discogs-EffNet |
 | `mtg_jamendo` | All 56 MTG-Jamendo mood/theme scores |
 | `genre` | Discogs-400 styles: top 8 plus styles of interest (Zouk, Compas, Reggaeton, Dancehall, Afrobeat, Contemporary R&B, Neo Soul...) |

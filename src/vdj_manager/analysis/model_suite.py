@@ -5,7 +5,8 @@ top of the cached embeddings, so a track is decoded and embedded only once:
 
 * Discogs-EffNet -> MTG-Jamendo mood/theme (56), Discogs-400 genre/style,
   danceability, happy / sad / relaxed / aggressive / party / acoustic /
-  electronic, approachability, engagement.
+  electronic, voice vs instrumental, vocal gender, approachability,
+  engagement.
 * MSD-MusiCNN -> emoMusic valence / arousal (1-9 scale).
 
 TensorFlow graphs are built lazily, once per process, and reused across
@@ -37,6 +38,10 @@ BINARY_HEADS = {
     "mood_party": "party",
     "mood_acoustic": "acoustic",
     "mood_electronic": "electronic",
+    # Vocals: probability the track has a lead voice, and (if so) that it
+    # is female. Gender is only meaningful when ``voice`` is high.
+    "voice_instrumental": "voice",
+    "gender": "female",
 }
 REGRESSION_HEADS = ("approachability", "engagement")
 EFFNET_HEADS = (*BINARY_HEADS, *REGRESSION_HEADS, "mtg_jamendo", "genre_discogs400")
