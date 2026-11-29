@@ -9,15 +9,47 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
-from ..analysis.online_mood import _RateLimiter
-
 logger = logging.getLogger(__name__)
+
+
+class RateLimiter:
+    """Thread-safe token-bucket rate limiter."""
+
+    def __init__(self, rate: float) -> None:
+        """Initialize rate limiter.
+
+        Args:
+            rate: Maximum requests per second.
+        """
+        self._rate = rate
+        self._lock = threading.Lock()
+        self._last_time = 0.0
+
+    def wait(self) -> None:
+        """Block until a request is allowed."""
+        with self._lock:
+            now = time.monotonic()
+            min_interval = 1.0 / self._rate
+            earliest = self._last_time + min_interval
+            sleep_time = max(0.0, earliest - now)
+            # Reserve this time slot while holding the lock
+            self._last_time = max(now, earliest)
+        # Sleep outside lock so other threads can reserve their slots
+        if sleep_time > 0:
+            time.sleep(sleep_time)
+
+
+# Shared per-service limiters: every client of a service in this process
+# (including the older online mood/genre lookups) draws from one budget.
+MUSICBRAINZ_LIMITER = RateLimiter(rate=1.0)
+LASTFM_LIMITER = RateLimiter(rate=4.0)
 
 USER_AGENT = "VDJManager/0.1 (https://github.com/akhilguliani/music-library-manager)"
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
@@ -41,12 +73,13 @@ class JsonClient:
         headers: dict[str, str] | None = None,
         max_retries: int = 4,
         timeout: float = 30.0,
+        limiter: RateLimiter | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.headers = {"User-Agent": USER_AGENT, "Accept": "application/json", **(headers or {})}
         self.max_retries = max_retries
         self.timeout = timeout
-        self._limiter = _RateLimiter(rate)
+        self._limiter = limiter or RateLimiter(rate)
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         query = f"?{urllib.parse.urlencode(params, doseq=True)}" if params else ""

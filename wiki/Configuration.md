@@ -28,11 +28,15 @@ DEFAULT_PATH_MAPPINGS = {
     "D:/deezer/": "/Volumes/MyNVMe/deezer/",
     "D:/All December 2022/": "/Volumes/MyNVMe/All December 2022/",
     "D:/Zoukables/": "/Volumes/MyNVMe/Zoukables/",
-    "D:/": "/Volumes/MyNVMe/",          # catch-all: D: is the MyNVMe drive
     "E:/Main/": "/Volumes/MyNVMe/Main/",
     "E:/": "/Volumes/MyNVMe/",
 }
 ```
+
+Analysis commands additionally resolve any other `D:/...` path to
+`/Volumes/MyNVMe/...` (`ANALYSIS_PATH_FALLBACKS`) when the file exists. This
+fallback is only used to read audio; `files remap` does not apply it to
+database paths.
 
 Add custom mappings using the CLI:
 

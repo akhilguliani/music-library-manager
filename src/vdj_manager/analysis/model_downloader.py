@@ -31,15 +31,6 @@ EMBEDDING_MODEL = {
     "sha256": None,  # Skip hash check — file may be updated upstream
 }
 
-CLASSIFIER_MODEL = {
-    "filename": "mtg_jamendo_moodtheme-discogs-effnet-1.pb",
-    "url": (
-        f"{_BASE_URL}/classification-heads/mtg_jamendo_moodtheme/"
-        "mtg_jamendo_moodtheme-discogs-effnet-1.pb"
-    ),
-    "sha256": None,
-}
-
 
 def _head(folder: str, name: str) -> dict:
     """Registry entry for a classification head (graph + metadata JSON)."""
@@ -54,10 +45,7 @@ MODEL_REGISTRY: dict[str, dict] = {
         "filename": "msd-musicnn-1.pb",
         "url": f"{_BASE_URL}/feature-extractors/musicnn/msd-musicnn-1.pb",
     },
-    "mtg_jamendo": {
-        **CLASSIFIER_MODEL,
-        "meta_url": CLASSIFIER_MODEL["url"].replace(".pb", ".json"),  # type: ignore[union-attr]
-    },
+    "mtg_jamendo": _head("mtg_jamendo_moodtheme", "mtg_jamendo_moodtheme-discogs-effnet-1"),
     "genre_discogs400": _head("genre_discogs400", "genre_discogs400-discogs-effnet-1"),
     "danceability": _head("danceability", "danceability-discogs-effnet-1"),
     "mood_happy": _head("mood_happy", "mood_happy-discogs-effnet-1"),
@@ -71,6 +59,9 @@ MODEL_REGISTRY: dict[str, dict] = {
     "engagement": _head("engagement", "engagement_regression-discogs-effnet-1"),
     "emomusic": _head("emomusic", "emomusic-msd-musicnn-2"),
 }
+
+
+CLASSIFIER_MODEL = MODEL_REGISTRY["mtg_jamendo"]
 
 
 def ensure_models(names: list[str]) -> dict[str, tuple[Path, Path | None]]:
@@ -107,7 +98,7 @@ def models_available() -> bool:
 
 
 def ensure_model_files() -> tuple[Path, Path]:
-    """Download model files if missing.
+    """Download the EffNet embedding and MTG-Jamendo head if missing.
 
     Returns:
         Tuple of (embedding_model_path, classifier_model_path).
@@ -115,12 +106,10 @@ def ensure_model_files() -> tuple[Path, Path]:
     Raises:
         OSError: If download fails.
     """
+    # Graphs only: the legacy MTG backend hard-codes its class list, so it
+    # does not need the metadata JSON that ensure_models() also fetches.
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-
-    embedding_path = _ensure_single_model(EMBEDDING_MODEL)
-    classifier_path = _ensure_single_model(CLASSIFIER_MODEL)
-
-    return embedding_path, classifier_path
+    return _ensure_single_model(EMBEDDING_MODEL), _ensure_single_model(CLASSIFIER_MODEL)
 
 
 def _ensure_single_model(model_info: dict) -> Path:

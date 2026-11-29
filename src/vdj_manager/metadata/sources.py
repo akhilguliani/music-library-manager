@@ -12,7 +12,7 @@ MusicBrainz        recording search, ISRCs, genres, tags   free, 1 req/s
 ReccoBeats         Spotify-style audio features by ISRC    free, no key
 Deezer             search, ISRC, release date              free, no key
 Last.fm            listener tags (genre / mood / dance)    free API key
-Sonovault          ISRC/text lookup, genre, BPM, key       API key, quota
+Sonovault          ISRC lookup: genre, BPM, key            API key, quota
 =================  ======================================  =================
 """
 
@@ -25,7 +25,7 @@ import statistics
 import subprocess
 from typing import Any
 
-from .http import HttpError, JsonClient
+from .http import LASTFM_LIMITER, MUSICBRAINZ_LIMITER, HttpError, JsonClient
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +90,10 @@ class AcoustIDClient:
 
 class MusicBrainzClient:
     def __init__(self, client: JsonClient | None = None) -> None:
-        self.http = client or JsonClient("https://musicbrainz.org/ws/2", rate=1.0)
+        self.http = client or JsonClient(
+            "https://musicbrainz.org/ws/2", rate=1.0, limiter=MUSICBRAINZ_LIMITER
+        )
+        self._records: dict[str, dict[str, Any] | None] = {}
 
     def search(self, artist: str, title: str, limit: int = 5) -> list[dict[str, Any]]:
         """Fuzzy recording search; returns candidates with duration in seconds."""
@@ -103,6 +106,15 @@ class MusicBrainzClient:
         return [_mb_recording(r) for r in (data or {}).get("recordings", [])]
 
     def recording(self, mbid: str) -> dict[str, Any] | None:
+        """Recording with ISRCs, genres and tags (memoised for this client)."""
+        if mbid in self._records:
+            return self._records[mbid]
+        record = self._fetch_recording(mbid)
+        if len(self._records) < 4096:
+            self._records[mbid] = record
+        return record
+
+    def _fetch_recording(self, mbid: str) -> dict[str, Any] | None:
         try:
             data = self.http.get(
                 f"/recording/{mbid}", {"fmt": "json", "inc": "isrcs+genres+tags+artist-credits"}
@@ -112,15 +124,6 @@ class MusicBrainzClient:
                 return None
             raise
         return _mb_recording(data) if data else None
-
-    def by_isrc(self, isrc: str) -> list[dict[str, Any]]:
-        try:
-            data = self.http.get(f"/isrc/{isrc}", {"fmt": "json", "inc": "artist-credits"})
-        except HttpError as e:
-            if e.status == 404:
-                return []
-            raise
-        return [_mb_recording(r) for r in (data or {}).get("recordings", [])]
 
 
 def _mb_recording(r: dict[str, Any]) -> dict[str, Any]:
@@ -132,7 +135,6 @@ def _mb_recording(r: dict[str, Any]) -> dict[str, Any]:
         "title": r.get("title", ""),
         "artist": artist,
         "duration": length / 1000 if length else None,
-        "search_score": r.get("score"),
         "isrcs": r.get("isrcs", []),
         "genres": [g["name"] for g in r.get("genres", []) or []],
         "tags": [
@@ -237,7 +239,9 @@ class DeezerClient:
 class LastFmTagsClient:
     def __init__(self, api_key: str, client: JsonClient | None = None) -> None:
         self.api_key = api_key
-        self.http = client or JsonClient("https://ws.audioscrobbler.com/2.0", rate=4.0)
+        self.http = client or JsonClient(
+            "https://ws.audioscrobbler.com/2.0", rate=4.0, limiter=LASTFM_LIMITER
+        )
 
     def top_tags(self, artist: str, title: str, limit: int = 15) -> list[tuple[str, int]]:
         data = self.http.get(
@@ -292,11 +296,6 @@ class SonovaultClient:
             if e.status == 404:
                 return None
             raise
-
-    def search(self, artist: str, title: str) -> list[dict[str, Any]]:
-        data = self.http.get("/tracks/search", {"artist": artist, "title": title})
-        items = data.get("data", data.get("results", [])) if isinstance(data, dict) else data
-        return [t for t in (_sonovault_track(i) for i in items or []) if t]
 
 
 def _sonovault_track(t: Any) -> dict[str, Any] | None:

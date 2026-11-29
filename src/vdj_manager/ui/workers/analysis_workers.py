@@ -4,7 +4,6 @@ Supports pause/resume/cancel via PausableAnalysisWorker base class,
 which processes futures in batches and pauses between them.
 """
 
-import contextlib
 import gc
 import logging
 import multiprocessing
@@ -18,6 +17,8 @@ logger = logging.getLogger(__name__)
 from PySide6.QtCore import QMutex, QThread, QWaitCondition, Signal
 
 from vdj_manager.core.models import Song
+
+from ...analysis.stderr import suppress_stderr
 
 # Save to disk every N results to avoid losing work on crash
 _SAVE_INTERVAL = 25
@@ -33,41 +34,8 @@ _SAVE_INTERVAL = 25
 # avoids redundant construction per file.
 _process_cache: dict = {}
 
-
-@contextlib.contextmanager
-def _suppress_stderr():
-    """Suppress C-level stderr output (e.g. mpg123 decoder warnings).
-
-    Redirects file descriptor 2 to /dev/null temporarily. This is
-    necessary because libraries like mpg123 write warnings about
-    corrupted MPEG headers directly to stderr at the C level, bypassing
-    Python's sys.stderr.
-
-    Uses try/finally to guarantee fd cleanup even if the body raises.
-    Tracks devnull fd separately to prevent leaks if os.dup() fails
-    after os.open() succeeds.
-    """
-    old_stderr = None
-    devnull = None
-    try:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        old_stderr = os.dup(2)
-        os.dup2(devnull, 2)
-        os.close(devnull)
-        devnull = None  # fd2 now points to /dev/null; devnull fd is closed
-    except OSError:
-        # If redirection setup fails, clean up and run without suppression
-        if devnull is not None:
-            os.close(devnull)
-        if old_stderr is not None:
-            os.close(old_stderr)
-        old_stderr = None
-    try:
-        yield
-    finally:
-        if old_stderr is not None:
-            os.dup2(old_stderr, 2)
-            os.close(old_stderr)
+# Re-exported for existing callers/tests; implementation lives in analysis.
+_suppress_stderr = suppress_stderr
 
 
 def _analyze_energy_single(file_path: str, cache_db_path: str | None = None) -> dict:

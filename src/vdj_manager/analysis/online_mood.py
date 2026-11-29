@@ -6,10 +6,13 @@ Cleans metadata (feat., remix, etc.) before querying for better hit rates.
 """
 
 import logging
-import re
-import threading
 import time
 from functools import lru_cache
+
+from ..metadata.http import LASTFM_LIMITER, MUSICBRAINZ_LIMITER
+from ..metadata.http import RateLimiter as _RateLimiter  # noqa: F401  (back-compat)
+from ..metadata.text import clean_artist as _clean_artist
+from ..metadata.text import clean_title as _clean_title
 
 logger = logging.getLogger(__name__)
 
@@ -233,54 +236,6 @@ TAG_TO_MOOD: dict[str, str] = {
 # Metadata cleaning
 # ---------------------------------------------------------------------------
 
-_FEAT_SPLIT_RE = re.compile(
-    r"\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+",
-    re.IGNORECASE,
-)
-
-_ARTIST_SPLIT_RE = re.compile(
-    r",\s*|\s+&\s+|\s*/\s*",
-)
-
-
-def _clean_artist(author: str) -> str:
-    """Extract primary artist name for online lookup.
-
-    Strips featured artists and takes the first from comma/&/slash-separated
-    lists.  E.g. ``'Jason Derulo feat. Nicki Minaj & Ty Dolla $ign'``
-    becomes ``'Jason Derulo'``.
-    """
-    # Remove feat/ft portions first
-    parts = _FEAT_SPLIT_RE.split(author, maxsplit=1)
-    name = parts[0]
-    # Then take first artist from comma / & / slash list
-    name = _ARTIST_SPLIT_RE.split(name, maxsplit=1)[0]
-    cleaned = name.strip()
-    return cleaned or author.strip()
-
-
-def _clean_title(title: str) -> str:
-    """Remove noise from title for better online matching.
-
-    Strips parenthetical info ``(Remix)``, bracket info ``[Remix]``,
-    ``- feat./ft.`` suffixes, and handles ``'Album - Title'`` duplication
-    like ``'Samjho Na - Samjho Na'``.
-    """
-    t = title
-    # Remove (...) and [...] content
-    t = re.sub(r"\s*\([^)]*\)", "", t)
-    t = re.sub(r"\s*\[[^\]]*\]", "", t)
-    # Remove '- feat./ft. ...' suffixes
-    t = re.sub(r"\s*[-–]\s*(?:feat\.?|ft\.?).*$", "", t, flags=re.IGNORECASE)
-    # Handle 'Album - Title' duplication: take last dash-separated part
-    if " - " in t:
-        parts = [p.strip() for p in t.split(" - ")]
-        # If two identical parts, use just one
-        if len(parts) == 2 and parts[0].lower() == parts[1].lower():
-            t = parts[0]
-    cleaned = t.strip()
-    return cleaned or title.strip()
-
 
 class TagToMoodMapper:
     """Maps freeform tags/genres to canonical moods via weighted scoring."""
@@ -335,33 +290,6 @@ class TagToMoodMapper:
 # ---------------------------------------------------------------------------
 
 
-class _RateLimiter:
-    """Thread-safe token-bucket rate limiter."""
-
-    def __init__(self, rate: float) -> None:
-        """Initialize rate limiter.
-
-        Args:
-            rate: Maximum requests per second.
-        """
-        self._rate = rate
-        self._lock = threading.Lock()
-        self._last_time = 0.0
-
-    def wait(self) -> None:
-        """Block until a request is allowed."""
-        with self._lock:
-            now = time.monotonic()
-            min_interval = 1.0 / self._rate
-            earliest = self._last_time + min_interval
-            sleep_time = max(0.0, earliest - now)
-            # Reserve this time slot while holding the lock
-            self._last_time = max(now, earliest)
-        # Sleep outside lock so other threads can reserve their slots
-        if sleep_time > 0:
-            time.sleep(sleep_time)
-
-
 def _retry_on_network_error(
     func,
     max_retries: int = 3,
@@ -400,8 +328,8 @@ def _retry_on_network_error(
 
 
 # Module-level rate limiters
-_lastfm_limiter = _RateLimiter(rate=5.0)
-_musicbrainz_limiter = _RateLimiter(rate=1.0)
+_lastfm_limiter = LASTFM_LIMITER
+_musicbrainz_limiter = MUSICBRAINZ_LIMITER
 
 
 # ---------------------------------------------------------------------------

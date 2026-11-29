@@ -103,6 +103,16 @@ class TestLoudness:
         quiet = integrated_loudness(_sine(997, 5.0, 0.5), SR)
         assert loud - quiet == pytest.approx(6.02, abs=0.1)
 
+    def test_block_powers_match_naive_windows(self):
+        y = np.random.default_rng(1).normal(size=SR * 3).astype(np.float32)
+        block, hop = int(0.4 * SR), int(0.1 * SR)
+        naive = [np.mean(y[i : i + block] ** 2) for i in range(0, len(y) - block + 1, hop)]
+        assert np.allclose(af._block_powers(y, SR, 0.4, 0.1), naive, rtol=1e-6)
+
+    def test_precomputed_k_weighting_matches(self):
+        y = _sine(440, 5.0, 0.3)
+        assert integrated_loudness(y, SR, af.k_weight(y, SR)) == integrated_loudness(y, SR)
+
     def test_silence(self):
         assert integrated_loudness(np.zeros(SR * 2, dtype=np.float32), SR) == -70.0
 
@@ -188,7 +198,7 @@ class TestFeatureVector:
     def test_falls_back_to_librosa_when_soundfile_fails(self, tmp_path):
         y = _sine(440, 70.0, 0.3)
         with (
-            patch("soundfile.info", side_effect=RuntimeError("unsupported")),
+            patch("soundfile.SoundFile", side_effect=RuntimeError("unsupported")),
             patch.object(af.librosa, "load", return_value=(y, SR)) as load,
         ):
             segs, sr, duration, windows = AudioFeatureExtractor().load_segments("x.wma")

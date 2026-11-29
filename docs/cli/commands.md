@@ -177,7 +177,13 @@ Options:
 
 ### `analyze features`
 
-Compute and cache the shared audio feature vector (`features:v2`) used by energy, mood and element scoring. Writes only to the analysis cache, never to `database.xml`; re-running resumes where it left off.
+Compute and cache the shared audio feature vector (`features:v2`) used by energy, mood and element scoring. Writes only to the analysis cache, never to `database.xml`; re-running resumes where it left off (cached tracks are filtered out before any worker starts). If the music drive disconnects, the run waits for it and retries the affected tracks instead of failing them.
+
+Recommended for a full-library run on an external drive:
+
+```bash
+vdj-manager analyze features --cooldown-every 300 --cooldown-seconds 180
+```
 
 ```bash
 vdj-manager analyze features [OPTIONS]
@@ -190,6 +196,10 @@ Options:
   --force               Recompute even if cached
   --workers N           Worker processes (default 4)
   --report PATH         Write per-track features, model outputs and timing as JSON
+  --cooldown-every N    Pause after every N tracks so the machine/drive can cool (0 = off)
+  --cooldown-seconds S  Length of each cool-down pause (default 180)
+  --thermal-guard/--no-thermal-guard
+                        Pause while macOS reports thermal pressure (default on)
   --dry-run             Show eligible tracks and skip reasons only
   --local               Use local database
   --mynvme              Use MyNVMe database (default)

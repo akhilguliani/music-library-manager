@@ -92,9 +92,7 @@ def fake_env(tmp_path):
 
 
 def _suite(env, **kwargs):
-    suite = ModelSuite(heads=env.heads, **kwargs)
-    suite._es = env.es
-    return suite
+    return ModelSuite(heads=env.heads, es_module=env.es, **kwargs)
 
 
 class TestEmbeddingCodec:
@@ -116,8 +114,8 @@ class TestSchema:
 
 class TestModelSuite:
     def test_unavailable_without_essentia(self):
-        suite = ModelSuite()
-        suite._es = None
+        with patch("importlib.util.find_spec", return_value=None):
+            suite = ModelSuite()
         assert not suite.is_available
         with pytest.raises(RuntimeError):
             suite.predict(np.zeros(16000))

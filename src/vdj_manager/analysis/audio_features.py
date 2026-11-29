@@ -167,57 +167,64 @@ _STEREO_CORRECTION_DB = 10 * math.log10(2)
 
 
 def _block_powers(kw, sr: int, block_s: float, hop_s: float):
+    """Mean square of K-weighted samples per (overlapping) block.
+
+    Uses a cumulative sum, so it is O(N) with no (blocks x block) matrix.
+    """
     import numpy as np
 
     block, hop = int(block_s * sr), int(hop_s * sr)
     if len(kw) < block:
-        return np.array([np.mean(kw**2)]) if len(kw) else np.array([])
-    n = 1 + (len(kw) - block) // hop
-    idx = np.arange(block)[None, :] + hop * np.arange(n)[:, None]
-    return np.mean(kw[idx] ** 2, axis=1)
+        return np.array([np.mean(np.square(kw))]) if len(kw) else np.array([])
+    csum = np.concatenate(([0.0], np.cumsum(np.square(kw, dtype=np.float64))))
+    starts = np.arange(0, len(kw) - block + 1, hop)
+    return (csum[starts + block] - csum[starts]) / block
 
 
-def _power_to_lufs(z) -> float:
-    return -0.691 + 10 * math.log10(max(float(z), 1e-12)) + _STEREO_CORRECTION_DB
-
-
-def integrated_loudness(y, sr: int) -> float:
-    """Gated integrated loudness (BS.1770-4) of mono samples, in LUFS.
-
-    Returns -70.0 for silence.
-    """
+def _lufs(z):
+    """Block power(s) -> LUFS (vectorised; includes the stereo correction)."""
     import numpy as np
 
-    z = _block_powers(k_weight(y, sr), sr, 0.4, 0.1)
-    if not len(z):
-        return -70.0
-    z = z[[_power_to_lufs(v) > -70.0 for v in z]]
-    if not len(z):
-        return -70.0
-    rel_gate = _power_to_lufs(np.mean(z)) - 10.0
-    gated = z[[_power_to_lufs(v) > rel_gate for v in z]]
-    return round(_power_to_lufs(np.mean(gated if len(gated) else z)), 2)
+    return -0.691 + 10 * np.log10(np.maximum(z, 1e-12)) + _STEREO_CORRECTION_DB
 
 
-def loudness_range(segments: list, sr: int) -> float:
+def gated_loudness(z) -> float:
+    """BS.1770-4 integrated loudness from 400 ms block powers, in LUFS."""
+    import numpy as np
+
+    z = np.asarray(z, dtype=float)
+    z = z[_lufs(z) > -70.0] if len(z) else z
+    if not len(z):
+        return -70.0
+    gated = z[_lufs(z) > _lufs(z.mean()) - 10.0]
+    return round(float(_lufs((gated if len(gated) else z).mean())), 2)
+
+
+def integrated_loudness(y, sr: int, kw=None) -> float:
+    """Gated integrated loudness (BS.1770-4) of mono samples, in LUFS.
+
+    ``kw`` may pass already K-weighted samples to avoid filtering twice.
+    Returns -70.0 for silence.
+    """
+    kw = k_weight(y, sr) if kw is None else kw
+    return gated_loudness(_block_powers(kw, sr, 0.4, 0.1))
+
+
+def loudness_range(segments: list, sr: int, kws: list | None = None) -> float:
     """EBU R128-style loudness range (LU) over short-term (3 s) windows.
 
     Computed across all sampled windows together so the difference between
-    a quiet intro and a loud drop shows up.
+    a quiet intro and a loud drop shows up. ``kws`` may pass the windows'
+    K-weighted samples.
     """
     import numpy as np
 
-    st = [
-        _power_to_lufs(v)
-        for seg in segments
-        for v in _block_powers(k_weight(seg, sr), sr, 3.0, 1.0)
-    ]
-    st = [v for v in st if v > -70.0]
-    if len(st) < 2:
+    kws = kws if kws is not None else [k_weight(seg, sr) for seg in segments]
+    z = np.concatenate([_block_powers(kw, sr, 3.0, 1.0) for kw in kws]) if kws else np.array([])
+    z = z[_lufs(z) > -70.0] if len(z) else z
+    if len(z) < 2:
         return 0.0
-    mean_power = np.mean([10 ** ((v - _STEREO_CORRECTION_DB + 0.691) / 10) for v in st])
-    rel_gate = _power_to_lufs(mean_power) - 20.0
-    st = [v for v in st if v > rel_gate]
+    st = _lufs(z[_lufs(z) > _lufs(z.mean()) - 20.0])
     if len(st) < 2:
         return 0.0
     return round(float(np.percentile(st, 95) - np.percentile(st, 10)), 2)
@@ -288,29 +295,15 @@ class AudioFeatureExtractor:
         """
         import soundfile as sf
 
-        # Try soundfile first (handles WAV, FLAC, OGG natively without
-        # spawning subprocesses). Fall back to librosa for MP3/M4A/etc.
+        # Try soundfile first (WAV/FLAC/OGG/MP3 via libsndfile) without
+        # spawning subprocesses; fall back to librosa for M4A/WMA/etc.
         try:
-            info = sf.info(file_path)
-            total_duration = info.duration
-
-            if offset is None:
-                offset = max(0, (total_duration - self.duration) / 2)
-
-            start_frame = int(offset * info.samplerate)
-            n_frames = int(min(self.duration, total_duration - offset) * info.samplerate)
-
-            data, sr = sf.read(
-                file_path, start=start_frame, frames=n_frames, dtype="float32", always_2d=False
-            )
-            # Convert to mono if stereo
-            if data.ndim > 1:
-                data = np.mean(data, axis=1)
-            # Resample if needed
-            if sr != self.sample_rate:
-                data = librosa.resample(data, orig_sr=sr, target_sr=self.sample_rate)
-                sr = self.sample_rate
-            return data, sr
+            with sf.SoundFile(file_path) as f:
+                total_duration = f.frames / f.samplerate
+                if offset is None:
+                    offset = max(0, (total_duration - self.duration) / 2)
+                length = min(self.duration, total_duration - offset)
+                return self._read_window(f, offset, length, self.sample_rate), self.sample_rate
         except Exception as e:
             logger.debug("soundfile failed for %s, falling back to librosa: %s", file_path, e)
 
@@ -327,6 +320,16 @@ class AudioFeatureExtractor:
             duration=min(self.duration, total_duration - offset),
         )
         return y, sr
+
+    @staticmethod
+    def _read_window(sound_file, offset: float, length: float, target_sr: int):
+        """Read ``length`` s from an open soundfile at ``offset`` as mono ``target_sr``."""
+        sound_file.seek(int(offset * sound_file.samplerate))
+        data = sound_file.read(int(length * sound_file.samplerate), dtype="float32", always_2d=True)
+        mono = data.mean(axis=1)
+        if sound_file.samplerate != target_sr:
+            mono = librosa.resample(mono, orig_sr=sound_file.samplerate, target_sr=target_sr)
+        return mono
 
     def extract_features(self, file_path: str) -> dict[str, float]:
         """Extract all audio features from a file.
@@ -355,55 +358,48 @@ class AudioFeatureExtractor:
     # ------------------------------------------------------------------
 
     def load_segments(
-        self, file_path: str, config: dict | None = None
+        self, file_path: str, cfg: dict | None = None
     ) -> tuple[list, int, float, list[tuple[float, float]]]:
         """Decode the intro/middle/late analysis windows of a track.
 
-        soundfile is tried first (WAV/FLAC/OGG/MP3 via libsndfile, seeking
-        per window without spawning subprocesses); other formats fall back to
-        a single librosa decode that is then sliced.
+        soundfile is tried first (seeking per window, no subprocesses);
+        other formats fall back to one librosa decode that is then sliced.
 
         Returns:
             ``(segments, sample_rate, track_duration, windows)``
         """
         import soundfile as sf
 
-        cfg = {**FEATURE_CONFIG, **(config or {})}
+        cfg = cfg or FEATURE_CONFIG
         target_sr = int(cfg["sample_rate"])
         try:
-            info = sf.info(file_path)
-            duration = float(info.duration)
-            windows = segment_offsets(duration, cfg["segment_positions"], cfg["segment_seconds"])
-            segments = []
             with sf.SoundFile(file_path) as f:
-                for offset, length in windows:
-                    f.seek(int(offset * f.samplerate))
-                    data = f.read(int(length * f.samplerate), dtype="float32", always_2d=True)
-                    mono = data.mean(axis=1)
-                    if f.samplerate != target_sr:
-                        mono = librosa.resample(mono, orig_sr=f.samplerate, target_sr=target_sr)
-                    segments.append(mono)
+                duration = f.frames / f.samplerate
+                windows = segment_offsets(
+                    duration, cfg["segment_positions"], cfg["segment_seconds"]
+                )
+                segments = [self._read_window(f, o, n, target_sr) for o, n in windows]
             return segments, target_sr, duration, windows
         except Exception as e:
             logger.debug("soundfile failed for %s, falling back to librosa: %s", file_path, e)
 
         y, _ = librosa.load(file_path, sr=target_sr, mono=True)
-        sr = target_sr
-        duration = len(y) / sr
+        duration = len(y) / target_sr
         windows = segment_offsets(duration, cfg["segment_positions"], cfg["segment_seconds"])
-        segments = [y[int(o * sr) : int((o + n) * sr)] for o, n in windows]
-        return segments, sr, duration, windows
+        segments = [y[int(o * target_sr) : int((o + n) * target_sr)] for o, n in windows]
+        return segments, target_sr, duration, windows
 
-    def segment_features(self, y, sr: int, config: dict | None = None) -> dict[str, Any]:
+    def segment_features(self, y, sr: int, cfg: dict | None = None, kw=None) -> dict[str, Any]:
         """Compute per-window features from one decoded window.
 
         A single STFT is shared by the spectral, low-end, HPSS, onset and
         chroma computations.
 
         Returns per-window scalars plus ``tempo``, ``peak`` and a 12-bin
-        ``chroma`` sum used for the track-level summary.
+        ``chroma`` sum used for the track-level summary. ``kw`` may pass the
+        window's K-weighted samples (computed once per window by the caller).
         """
-        cfg = {**FEATURE_CONFIG, **(config or {})}
+        cfg = cfg or FEATURE_CONFIG
         seconds = max(len(y) / sr, 1e-6)
         stft = librosa.stft(y, n_fft=2048, hop_length=512)
         power = np.abs(stft) ** 2
@@ -425,7 +421,7 @@ class AudioFeatureExtractor:
         tempo = librosa.feature.tempo(onset_envelope=onset_env, sr=sr)
 
         return {
-            "loudness": integrated_loudness(y, sr),
+            "loudness": integrated_loudness(y, sr, kw),
             "rms": float(np.sqrt(np.mean(y**2))) if len(y) else 0.0,
             "low_ratio": float(power[freqs < cfg["low_freq_cutoff_hz"]].sum()) / total,
             "onset_density": len(onsets) / seconds,
@@ -461,9 +457,14 @@ class AudioFeatureExtractor:
         """
         cfg = {**FEATURE_CONFIG, **(config or {})}
         segs, sr, duration, windows = segments or self.load_segments(file_path, cfg)
-        per_window = [self.segment_features(seg, sr, cfg) for seg in segs if len(seg)]
-        if not per_window:
+        segs = [seg for seg in segs if len(seg)]
+        if not segs:
             raise ValueError(f"No decodable audio in {file_path}")
+        # K-weight each window once; reused for window, integrated and range
+        # loudness (integrated is gated over the windows' 400 ms blocks, so
+        # no block straddles the joins between windows).
+        kws = [k_weight(seg, sr) for seg in segs]
+        per_window = [self.segment_features(seg, sr, cfg, kw) for seg, kw in zip(segs, kws)]
 
         vector: dict[str, Any] = {
             "version": FEATURES_VERSION,
@@ -477,14 +478,16 @@ class AudioFeatureExtractor:
         vector["loudness_per_window"] = [w["loudness"] for w in per_window]
 
         whole = np.concatenate(segs)
-        vector["loudness_integrated"] = integrated_loudness(whole, sr)
-        vector["loudness_range"] = loudness_range(segs, sr)
+        vector["loudness_integrated"] = gated_loudness(
+            np.concatenate([_block_powers(kw, sr, 0.4, 0.1) for kw in kws])
+        )
+        vector["loudness_range"] = loudness_range(segs, sr, kws)
         rms = float(np.sqrt(np.mean(whole**2))) or 1e-12
         vector["crest_db"] = round(20 * math.log10(max(w["peak"] for w in per_window) / rms), 2)
 
         librosa_bpm = float(np.median([w["tempo"] for w in per_window]))
         felt, source = estimate_felt_tempo(
-            librosa_bpm, vdj_bpm, tuple(cfg["dance_tempo_range"]), cfg["tempo_agreement_tolerance"]
+            librosa_bpm, vdj_bpm, cfg["dance_tempo_range"], cfg["tempo_agreement_tolerance"]
         )
         base = vdj_bpm if source in ("agree", "vdj") else librosa_bpm
         vector.update(

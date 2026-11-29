@@ -56,7 +56,10 @@ local files; database entries are never changed.
 0.3 s, signal features 1.2 s, models 1.4 s single-threaded). TensorFlow
 already uses every core, so more workers add memory (~1-1.7 GB each) without
 adding throughput. Workers that crash on an undecodable file are isolated and
-the run continues.
+the run continues; if the drive disconnects, the run waits for it and retries
+the affected tracks. Long runs can add cool-down pauses
+(`--cooldown-every 300 --cooldown-seconds 180`) and pause on macOS thermal
+pressure (on by default).
 
 ## Online Metadata (`metadata:v1`)
 
@@ -103,6 +106,11 @@ unresolved; that is expected.
 
 Online metadata is secondary evidence: a remix usually matches its original
 recording, whose metadata describes the source song rather than the edit.
+
+ReccoBeats is queried after identities are resolved, 40 ISRCs per request.
+Re-runs skip tracks whose identity is confirmed and whose sources are fresh,
+without reading their tags. MusicBrainz and Last.fm rate limits are shared
+with the older online mood/genre lookups.
 
 **Pilot (200 tracks):** 49 file ISRC + 50 text matches confirmed (spot
 checks all correct), 15 review candidates, 60 not found (mostly DJ edits),

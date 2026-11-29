@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import PureWindowsPath
 
-from ..analysis.online_mood import _clean_artist, _clean_title
 from ..core.models import Song
+from .text import clean_artist as _clean_artist
+from .text import clean_title as _clean_title
 
 _REMIX_RE = re.compile(
     r"\b(remix|rmx|edit|bootleg|rework|re-work|version|mix|cover|zouk|kizomba|refix|flip)\b",
@@ -97,6 +98,11 @@ class TrackQuery:
             return ""
         return _VERSION_SUFFIX_RE.sub("", _clean_title(self.title)).strip() or self.title.strip()
 
+    @property
+    def is_dj_artist(self) -> bool:
+        """The artist field names a DJ/remixer rather than the original artist."""
+        return bool(_DJ_ARTIST_RE.match(self.artist or ""))
+
     def search_variants(self) -> list[tuple[str, str, bool]]:
         """Ordered ``(artist, title, artist_known)`` searches to try.
 
@@ -115,18 +121,13 @@ class TrackQuery:
                 variants.append((_clean_artist(first), rest, True))
                 # Swapped tags: artist field holds the song, title starts
                 # with the original artist ("Doin' Time" / "Lana Del Rey - ...").
-                if self.search_artist and not _DJ_ARTIST_RE.match(self.artist):
+                if self.search_artist and not self.is_dj_artist:
                     variants.append((_clean_artist(first), self.search_artist, True))
-        if (
-            self.is_remix
-            and self.search_artist
-            and " - " not in title
-            and not _DJ_ARTIST_RE.match(self.artist)
-        ):
+        if self.is_remix and self.search_artist and " - " not in title and not self.is_dj_artist:
             # DJ-edit tags are often swapped: artist field = song name,
             # title = "Original Artist - <version>".
             variants.append((_clean_artist(title), self.search_artist, True))
-        if self.is_remix or not self.search_artist or _DJ_ARTIST_RE.match(self.artist):
+        if self.is_remix or not self.search_artist or self.is_dj_artist:
             variants.append(("", title.split(" - ")[-1].strip(), False))
         seen, unique = set(), []
         for v in variants:

@@ -50,7 +50,7 @@ def test_dry_run_lists_sources_and_missing_keys(library):
 def test_run_summarises_and_reports(library, tmp_path):
     _, db = library
 
-    def fake_resolve(song, local, cache, clients, force=False):
+    def fake_resolve(song, local, cache, clients, force=False, skip=frozenset()):
         if "Main" in local:
             return {
                 "identity": {"method": "file_isrc", "isrc": "USAAA2400001"},

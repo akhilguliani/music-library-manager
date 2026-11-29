@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1348 tests)
+pytest tests/ -v                    # Run all tests (1381 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -52,12 +52,16 @@ vdj_manager/
 │   ├── audio_features.py  # AudioFeatureExtractor incl. features:v2 vector (felt tempo, LUFS, HPSS, mode)
 │   ├── model_suite.py     # Essentia EffNet/MusiCNN embeddings + all heads, graphs loaded once per process
 │   ├── feature_store.py   # analyze_features_single(): compute/cache features:v2 (picklable worker fn)
-│   ├── track_filter.py    # Shared skip rules, D:/ path resolution, stratified sampling
+│   ├── track_filter.py    # Shared skip rules (choose_tracks/narrow_tracks), D:/ resolution, sampling
+│   ├── batch_runner.py    # run_tracks(): sliding-window pool, crash isolation, dropout retry, guards
+│   ├── run_guards.py      # Cool-down scheduler, macOS thermal pressure, wait-for-volume
+│   ├── stderr.py          # suppress_stderr() for C-level decoder noise (used by CLI + GUI workers)
 │   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
 ├── metadata/           # Online metadata layer (metadata:v1): identity + enrichment
 │   ├── matching.py     # TrackQuery, search variants (remix-aware), fuzzy score w/ duration, ISRC validation
 │   ├── sources.py      # AcoustID, MusicBrainz, ReccoBeats, Deezer, Last.fm, Sonovault clients
-│   ├── http.py         # Stdlib JsonClient: per-service rate limit, 429/5xx backoff w/ Retry-After
+│   ├── text.py         # clean_artist/clean_title (shared with analysis/online_mood.py)
+│   ├── http.py         # JsonClient (429/5xx backoff, Retry-After) + shared RateLimiter per service
 │   └── resolver.py     # resolve_identity → enrich → resolve_and_cache (per-source freshness)
 ├── normalize/          # LUFS loudness normalization via ffmpeg
 ├── export/             # Serato format conversion
@@ -108,7 +112,11 @@ vdj_manager/
 - Model class order / input / output names come from each head's metadata JSON, never hard-coded indices
 - No valence/arousal head exists for Discogs-EffNet; V/A uses MSD-MusiCNN + emoMusic
 - `track_filter.skip_reason()` is the single source of skip rules (folders, 2-8 min, non-audio, netsearch)
-- CLI pre-downloads models in the main process (workers would race on temp files); default 4 workers (TF already multithreads); workers recycled every 200 tasks (3.11+); a worker crash re-runs the unfinished batch one file at a time so only the culprit fails
+- CLI pre-downloads models in the main process (workers would race on temp files); default 4 workers (TF already multithreads)
+- `find_uncached()` filters cached tracks in the parent with one `get_batch` query; workers reuse one AnalysisCache per process; pass `with_models=False` when essentia is missing so entries count as complete
+- `batch_runner.run_tracks()` is the shared long-run loop (sliding window, workers recycled every 500 tasks on 3.11+, BrokenProcessPool → re-run unfinished tracks one by one, outage epochs so errors during a drive dropout are retried, cool-down + thermal guard); GUI workers don't use it yet
+- K-weight each window once; block powers via cumulative sum (no blocks×block matrix); integrated loudness gated over the windows' 400 ms blocks
+- `ANALYSIS_PATH_FALLBACKS` ("D:/" catch-all) is resolver-only; never add catch-alls to `DEFAULT_PATH_MAPPINGS` (used by `files remap --apply` to rewrite database paths)
 
 **Online Metadata Layer (`metadata:v1`):**
 - `vdj-manager analyze metadata` caches `{"query","identity","sources","updated_at"}` per local path; never writes database.xml or audio files
@@ -117,6 +125,9 @@ vdj_manager/
 - Unconfirmed candidates never leak their names into Last.fm lookups; unconfirmed DJ-artist tracks skip Last.fm
 - ReccoBeats accepts ISRCs directly (no key) and returns many re-releases per ISRC → aggregate by median
 - MusicBrainz returns 503 when overloaded even for single requests; that is server-side, not our rate limit
+- `analyze metadata` resolves identities with `skip={"reccobeats"}`, then `fill_reccobeats()` batches 40 ISRCs per request; `_up_to_date()` returns cached entries without reading tags when identity is confirmed and applicable sources are fresh
+- `MusicBrainzClient.recording()` is memoised per client (identity and enrichment share the fetch); Sonovault is enabled only via `METADATA_CONFIG["use_sonovault"]` in `MetadataClients.from_config`
+- API keys: `config.API_KEY_SOURCES` / `get_api_key(service)` (env var, then ~/.vdj_manager file)
 
 **Pydantic Models:**
 - Use `alias` for XML attribute names, `populate_by_name=True`

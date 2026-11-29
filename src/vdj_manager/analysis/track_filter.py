@@ -2,21 +2,23 @@
 
 Applies the library-wide skip rules (excluded folders, duration bounds) and
 resolves database paths (which may be Windows-style, e.g. ``D:/Main/x.mp3``)
-to local files that can be decoded. Database keys are never changed: callers
-keep using ``song.file_path`` for cache and database lookups and only use the
-resolved path to read audio.
+to local files that can be decoded. Database paths are never changed; the
+resolved local path is what analysis caches are keyed on (it is the path
+that exists on disk, so the cache can validate mtime/size).
 """
 
 from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import PureWindowsPath
 
 from ..config import (
     ANALYSIS_MAX_DURATION_S,
     ANALYSIS_MIN_DURATION_S,
+    ANALYSIS_PATH_FALLBACKS,
     ANALYSIS_SKIP_FOLDERS,
     AUDIO_EXTENSIONS,
     DEFAULT_PATH_MAPPINGS,
@@ -61,7 +63,7 @@ def skip_reason(
     """Return why ``song`` is excluded from analysis, or None to include it."""
     if song.is_netsearch:
         return "netsearch"
-    if PureWindowsPath(song.file_path).suffix.lower() not in AUDIO_EXTENSIONS:
+    if song.extension not in AUDIO_EXTENSIONS:
         return "not audio"
     excluded = {f.lower() for f in skip_folders}
     for folder in path_folders(song.file_path):
@@ -81,14 +83,14 @@ class TrackResolver:
     """Map database paths to readable local files."""
 
     def __init__(self, mappings: dict[str, str] | None = None) -> None:
-        self._remapper = PathRemapper(mappings if mappings is not None else DEFAULT_PATH_MAPPINGS)
+        if mappings is None:
+            mappings = {**ANALYSIS_PATH_FALLBACKS, **DEFAULT_PATH_MAPPINGS}
+        self._remapper = PathRemapper(mappings)
 
     def local_path(self, file_path: str) -> str | None:
         """Return a local path for ``file_path`` if the file exists, else None."""
-        candidate = file_path
-        if _DRIVE_RE.match(file_path):
-            candidate = self._remapper.remap_path(file_path) or ""
-        return candidate if candidate and os.path.exists(candidate) else None
+        candidate = self._remapper.remap_path(file_path) or file_path
+        return candidate if os.path.exists(candidate) else None
 
 
 def select_tracks(
@@ -108,6 +110,42 @@ def select_tracks(
             continue
         local = resolver.local_path(song.file_path)
         yield song, local, None if local else "file missing"
+
+
+def skip_category(reason: str) -> str:
+    """Collapse a skip reason to a summary category (``folder: X`` -> folder)."""
+    return "folder (excluded)" if reason.startswith("folder:") else reason
+
+
+def choose_tracks(
+    songs: Iterable[Song], resolver: TrackResolver | None = None
+) -> tuple[list[tuple[Song, str]], Counter[str]]:
+    """Apply the skip rules.
+
+    Returns ``([(song, local_path), ...], skipped_counts_by_category)``.
+    """
+    candidates: list[tuple[Song, str]] = []
+    skipped: Counter[str] = Counter()
+    for song, local, reason in select_tracks(songs, resolver):
+        if reason or local is None:
+            skipped[skip_category(reason or "file missing")] += 1
+        else:
+            candidates.append((song, local))
+    return candidates, skipped
+
+
+def narrow_tracks(
+    candidates: list[tuple[Song, str]],
+    sample: int | None = None,
+    seed: int = 0,
+    limit: int | None = None,
+) -> list[tuple[Song, str]]:
+    """Optional stratified ``sample`` (across top-level folders), then ``limit``."""
+    if sample:
+        candidates = stratified_sample(
+            candidates, key=lambda c: top_level_folder(c[0].file_path), n=sample, seed=seed
+        )
+    return candidates[:limit] if limit else candidates
 
 
 def stratified_sample(items: list, key, n: int, seed: int = 0, min_per_group: int = 2) -> list:

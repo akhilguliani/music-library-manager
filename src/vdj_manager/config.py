@@ -18,25 +18,6 @@ LASTFM_API_KEY_ENV = "LASTFM_API_KEY"
 LASTFM_API_KEY_FILE = Path.home() / ".vdj_manager/lastfm_api_key"
 
 
-def get_lastfm_api_key() -> str | None:
-    """Get the Last.fm API key from environment variable or file.
-
-    Checks the LASTFM_API_KEY environment variable first, then falls
-    back to ~/.vdj_manager/lastfm_api_key file.
-
-    Returns:
-        API key string, or None if not configured.
-    """
-    import os
-
-    key = os.environ.get(LASTFM_API_KEY_ENV)
-    if key:
-        return key.strip()
-    if LASTFM_API_KEY_FILE.exists():
-        return LASTFM_API_KEY_FILE.read_text().strip() or None
-    return None
-
-
 def _read_api_key(env_var: str, key_file: Path) -> str | None:
     """Return an API key from ``env_var`` or ``key_file`` (first wins)."""
     import os
@@ -49,14 +30,32 @@ def _read_api_key(env_var: str, key_file: Path) -> str | None:
     return None
 
 
+# Where each service's API key is read from: (environment variable, file).
+API_KEY_SOURCES: dict[str, tuple[str, Path]] = {
+    "lastfm": (LASTFM_API_KEY_ENV, LASTFM_API_KEY_FILE),
+    "acoustid": ("ACOUSTID_API_KEY", Path.home() / ".vdj_manager/acoustid_api_key"),
+    "sonovault": ("SONOVAULT_API_KEY", Path.home() / ".vdj_manager/sonovault_api_key"),
+}
+
+
+def get_api_key(service: str) -> str | None:
+    """Return the API key for ``service`` (see :data:`API_KEY_SOURCES`)."""
+    return _read_api_key(*API_KEY_SOURCES[service])
+
+
+def get_lastfm_api_key() -> str | None:
+    """Last.fm key from LASTFM_API_KEY or ~/.vdj_manager/lastfm_api_key."""
+    return get_api_key("lastfm")
+
+
 def get_acoustid_api_key() -> str | None:
     """AcoustID application key (ACOUSTID_API_KEY or ~/.vdj_manager/acoustid_api_key)."""
-    return _read_api_key("ACOUSTID_API_KEY", Path.home() / ".vdj_manager/acoustid_api_key")
+    return get_api_key("acoustid")
 
 
 def get_sonovault_api_key() -> str | None:
     """Sonovault key (SONOVAULT_API_KEY or ~/.vdj_manager/sonovault_api_key)."""
-    return _read_api_key("SONOVAULT_API_KEY", Path.home() / ".vdj_manager/sonovault_api_key")
+    return get_api_key("sonovault")
 
 
 # Online metadata layer ("metadata:v1")
@@ -128,11 +127,14 @@ DEFAULT_PATH_MAPPINGS = {
     "D:/deezer/": "/Volumes/MyNVMe/deezer/",
     "D:/All December 2022/": "/Volumes/MyNVMe/All December 2022/",
     "D:/Zoukables/": "/Volumes/MyNVMe/Zoukables/",
-    "D:/": "/Volumes/MyNVMe/",
     # Local database mappings (E:/ also maps to MyNVMe)
     "E:/Main/": "/Volumes/MyNVMe/Main/",
     "E:/": "/Volumes/MyNVMe/",
 }
+
+# Extra prefixes used only to *read* audio for analysis (never applied to
+# database paths by `files remap`): D: is the MyNVMe drive on Windows.
+ANALYSIS_PATH_FALLBACKS = {"D:/": "/Volumes/MyNVMe/"}
 
 # Energy analysis parameters
 ENERGY_WEIGHTS = {

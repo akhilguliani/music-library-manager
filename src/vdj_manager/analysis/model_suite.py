@@ -93,25 +93,29 @@ def _schema(meta_path: Path | None) -> tuple[str | None, str | None, list[str]]:
 class ModelSuite:
     """Lazily-loaded Essentia embedding models and classification heads."""
 
-    def __init__(self, heads: tuple[str, ...] | None = None, valence_arousal: bool = True):
+    def __init__(
+        self,
+        heads: tuple[str, ...] | None = None,
+        valence_arousal: bool = True,
+        es_module: Any = None,
+    ):
+        import importlib.util
+
         self.heads = tuple(heads) if heads is not None else EFFNET_HEADS
         self.valence_arousal = valence_arousal
-        self._es: Any = None
-        self._loaded = False
+        # essentia (TensorFlow) is only imported when models are first used;
+        # availability is checked without paying that import.
+        self._es: Any = es_module
+        self._available = es_module is not None or importlib.util.find_spec("essentia") is not None
         self._effnet: Any = None
         self._musicnn: Any = None
-        self._head_algos: dict[str, tuple[Any, list[str]]] = {}
+        # name -> (algorithm, classes, index of the reported class)
+        self._head_algos: dict[str, tuple[Any, list[str], int]] = {}
         self._emomusic: Any = None
-        try:
-            import essentia.standard as es
-
-            self._es = es
-        except ImportError:
-            pass
 
     @property
     def is_available(self) -> bool:
-        return self._es is not None
+        return self._available
 
     def required_models(self) -> list[str]:
         """Registry names of every model this suite will load."""
@@ -121,10 +125,14 @@ class ModelSuite:
         return names
 
     def _load(self) -> None:
-        if self._loaded:
+        if self._effnet is not None:
             return
         from .model_downloader import ensure_models
 
+        if self._es is None:
+            import essentia.standard as es_module
+
+            self._es = es_module
         paths = ensure_models(self.required_models())
         es = self._es
 
@@ -139,7 +147,9 @@ class ModelSuite:
                 kwargs["input"] = input_name
             if output_name:
                 kwargs["output"] = output_name
-            self._head_algos[name] = (es.TensorflowPredict2D(**kwargs), classes)
+            positive = BINARY_HEADS.get(name)
+            idx = classes.index(positive) if positive in classes else 0
+            self._head_algos[name] = (es.TensorflowPredict2D(**kwargs), classes, idx)
         if self.valence_arousal:
             self._musicnn = es.TensorflowPredictMusiCNN(
                 graphFilename=str(paths["musicnn"][0]), output="model/dense/BiasAdd"
@@ -149,7 +159,6 @@ class ModelSuite:
             self._emomusic = es.TensorflowPredict2D(
                 graphFilename=str(graph), output=output_name or "model/Identity"
             )
-        self._loaded = True
 
     def predict(self, audio_16k) -> dict[str, Any]:
         """Run all models on mono float32 audio sampled at 16 kHz.
@@ -165,14 +174,10 @@ class ModelSuite:
 
         emb = self._effnet(audio)
         out: dict[str, Any] = {"embedding": encode_embedding(emb.mean(axis=0))}
-        for name, (algo, classes) in self._head_algos.items():
+        for name, (algo, classes, idx) in self._head_algos.items():
             preds = np.asarray(algo(emb)).mean(axis=0)
-            if name in BINARY_HEADS:
-                positive = BINARY_HEADS[name]
-                idx = classes.index(positive) if positive in classes else 0
+            if name in BINARY_HEADS or name in REGRESSION_HEADS:
                 out[name] = round(float(preds[idx]), 4)
-            elif name in REGRESSION_HEADS:
-                out[name] = round(float(preds[0]), 4)
             elif name == "mtg_jamendo":
                 out["mtg_jamendo"] = {
                     _short_class(c): round(float(p), 4) for c, p in zip(classes, preds)

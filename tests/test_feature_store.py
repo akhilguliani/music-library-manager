@@ -29,6 +29,13 @@ def cache_path(tmp_path):
     return str(tmp_path / "analysis.db")
 
 
+@pytest.fixture(autouse=True)
+def _fresh_process_cache():
+    feature_store._PROCESS_CACHES.clear()
+    yield
+    feature_store._PROCESS_CACHES.clear()
+
+
 @pytest.fixture
 def mocks():
     with (
@@ -55,8 +62,8 @@ class TestAnalyzeFeaturesSingle:
         assert set(res["timing"]) == {"decode", "features", "models"}
         load.assert_called_once()
         assert extract.call_args.kwargs["vdj_bpm"] == 144.0
-        assert extract.call_args.kwargs["segments"] is SEGMENTS
-        models.assert_called_once_with(SEGMENTS)
+        assert extract.call_args.kwargs["segments"] == SEGMENTS
+        models.assert_called_once_with(SEGMENTS[0], SEGMENTS[1])
         stored = json.loads(AnalysisCache(Path(cache_path)).get(track, FEATURES_ANALYSIS_TYPE))
         assert stored == {"features": FEATURES, "models": MODELS}
 
@@ -121,7 +128,7 @@ class TestRunModels:
         with patch(
             "vdj_manager.analysis.model_suite.get_process_suite", return_value=Unavailable()
         ):
-            assert feature_store._run_models(SEGMENTS) is None
+            assert feature_store._run_models(SEGMENTS[0], SEGMENTS[1]) is None
 
     def test_resamples_to_16k_and_concatenates(self):
         seen = {}
@@ -133,7 +140,30 @@ class TestRunModels:
                 seen["len"] = len(audio)
                 return MODELS
 
-        segs = ([np.zeros(22050, dtype=np.float32)] * 2, 22050, 100.0, [])
+        segs = [np.zeros(22050, dtype=np.float32)] * 2
         with patch("vdj_manager.analysis.model_suite.get_process_suite", return_value=Suite()):
-            assert feature_store._run_models(segs) == MODELS
+            assert feature_store._run_models(segs, 22050) == MODELS
         assert seen["len"] == pytest.approx(32000, abs=10)
+
+
+class TestFindUncached:
+    def test_filters_complete_entries(self, tmp_path):
+        files = []
+        for name in ("done.mp3", "nomodels.mp3", "new.mp3"):
+            f = tmp_path / name
+            f.write_bytes(b"x")
+            files.append(str(f))
+        cache = AnalysisCache(Path(tmp_path / "c.db"))
+        cache.put(
+            files[0], FEATURES_ANALYSIS_TYPE, json.dumps({"features": {}, "models": {"a": 1}})
+        )
+        cache.put(files[1], FEATURES_ANALYSIS_TYPE, json.dumps({"features": {}, "models": None}))
+        assert feature_store.find_uncached(cache, files, with_models=True) == files[1:]
+        assert feature_store.find_uncached(cache, files, with_models=False) == files[2:]
+
+
+class TestProcessCache:
+    def test_one_cache_per_process_and_path(self, tmp_path):
+        a = feature_store._process_cache(str(tmp_path / "a.db"))
+        assert feature_store._process_cache(str(tmp_path / "a.db")) is a
+        assert feature_store._process_cache(str(tmp_path / "b.db")) is not a

@@ -646,25 +646,34 @@ def analyze():
     pass
 
 
-def _run_isolated(fn, args: tuple) -> dict:
-    """Run ``fn(*args)`` in a single-use worker process.
+def _open_db(db_choice: str) -> VDJDatabase | None:
+    """Load the chosen database, or print an error and return None."""
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    if not path.exists():
+        console.print(f"[red]Database not found: {path}[/red]")
+        return None
+    return get_database(path)
 
-    Returns the function's result, or an error result if the process dies
-    (``args[0]`` is the track path).
-    """
-    from concurrent.futures import ProcessPoolExecutor
-    from concurrent.futures.process import BrokenProcessPool
 
-    try:
-        with ProcessPoolExecutor(max_workers=1) as single:
-            return single.submit(fn, *args).result()
-    except BrokenProcessPool:
-        return {
-            "file_path": args[0],
-            "status": "error",
-            "timing": {},
-            "error": "worker process crashed while decoding this file",
-        }
+def _choose_and_report(db: VDJDatabase, sample: int | None, seed: int, limit: int | None):
+    """Shared track selection for analyze commands; prints the skip summary."""
+    from .analysis.track_filter import choose_tracks, narrow_tracks
+
+    candidates, skipped = choose_tracks(db.songs.values())
+    console.print(f"Eligible: [bold]{len(candidates)}[/bold] tracks")
+    for reason, count in skipped.most_common():
+        console.print(f"  [dim]skipped {count:>5}  {reason}[/dim]")
+    return narrow_tracks(candidates, sample, seed, limit), skipped
+
+
+def _progress() -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+    )
 
 
 @analyze.command("features")
@@ -685,6 +694,25 @@ def _run_isolated(fn, args: tuple) -> dict:
     type=click.Path(dir_okay=False, path_type=Path),
     help="Write per-track results (features, models, timing) to this JSON file",
 )
+@click.option(
+    "--cooldown-every",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Pause after every N tracks so the machine and drive can cool (0 = off)",
+)
+@click.option(
+    "--cooldown-seconds",
+    type=float,
+    default=180.0,
+    show_default=True,
+    help="Length of each cool-down pause",
+)
+@click.option(
+    "--thermal-guard/--no-thermal-guard",
+    default=True,
+    help="Pause while macOS reports thermal pressure (pmset -g therm)",
+)
 @click.option("--dry-run", is_flag=True, help="Show what would be analyzed")
 @click.option("--local", "db_choice", flag_value="local", help="Use local database")
 @click.option(
@@ -698,6 +726,9 @@ def analyze_features(
     force: bool,
     workers: int | None,
     report_path: Path | None,
+    cooldown_every: int,
+    cooldown_seconds: float,
+    thermal_guard: bool,
     dry_run: bool,
     db_choice: str,
 ):
@@ -705,56 +736,32 @@ def analyze_features(
 
     Results go to the analysis cache only; database.xml is never modified.
     Re-running resumes where it left off (cached tracks are skipped).
+
+    For long runs, --cooldown-every/--cooldown-seconds add scheduled pauses,
+    the thermal guard waits out macOS thermal pressure, and the run waits
+    (instead of failing tracks) if the music volume is unmounted.
     """
+    import functools
     import json
-    import multiprocessing
     import os
-    import sys
     import time
     from collections import Counter
-    from concurrent.futures import ProcessPoolExecutor, as_completed
-    from concurrent.futures.process import BrokenProcessPool
 
-    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
-    from .analysis.feature_store import analyze_features_single
-    from .analysis.track_filter import select_tracks, stratified_sample, top_level_folder
-    from .core.models import Song
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.batch_runner import RunGuards, run_tracks
+    from .analysis.feature_store import analyze_features_single, find_uncached
+    from .analysis.run_guards import CooldownScheduler, volume_root
+    from .analysis.track_filter import top_level_folder
 
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-    if not path.exists():
-        console.print(f"[red]Database not found: {path}[/red]")
+    db = _open_db(db_choice)
+    if db is None:
         return
-    db = get_database(path)
-
-    skipped: Counter[str] = Counter()
-    candidates: list[tuple[Song, str]] = []
-    for song, local, reason in select_tracks(db.songs.values()):
-        if reason or local is None:
-            reason = reason or "file missing"
-            skipped["folder (excluded)" if reason.startswith("folder:") else reason] += 1
-        else:
-            candidates.append((song, local))
-
-    console.print(f"Eligible: [bold]{len(candidates)}[/bold] tracks")
-    for reason, count in skipped.most_common():
-        console.print(f"  [dim]skipped {count:>5}  {reason}[/dim]")
-
-    if sample:
-        candidates = stratified_sample(
-            candidates, key=lambda c: top_level_folder(c[0].file_path), n=sample, seed=seed
-        )
-    if limit:
-        candidates = candidates[:limit]
+    candidates, skipped = _choose_and_report(db, sample, seed, limit)
     if not candidates:
         console.print("[green]No tracks to analyze[/green]")
         return
-    console.print(
-        f"Analyzing [bold]{len(candidates)}[/bold] tracks (models={'on' if models else 'off'})"
-    )
-    if dry_run:
-        console.print("[yellow]Dry run - no analysis performed[/yellow]")
-        return
 
+    with_models = models
     if models:
         from .analysis.model_suite import ModelSuite
 
@@ -766,86 +773,68 @@ def analyze_features(
             console.print("[cyan]Checking model files...[/cyan]")
             ensure_models(suite.required_models())
         else:
+            with_models = False
             console.print(
                 "[yellow]essentia-tensorflow not installed: computing signal features only[/yellow]"
             )
 
+    by_local = {local: song for song, local in candidates}
+    todo = list(by_local)
+    if not force:
+        todo = find_uncached(AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH), todo, with_models)
+    cached = len(by_local) - len(todo)
+    console.print(
+        f"Analyzing [bold]{len(todo)}[/bold] tracks ({cached} already cached, "
+        f"models={'on' if with_models else 'off'})"
+    )
+    if dry_run:
+        console.print("[yellow]Dry run - no analysis performed[/yellow]")
+        return
+
     # TensorFlow inference already spreads across all cores, so beyond ~4
     # workers throughput stays flat while memory grows (~1-1.7 GB each).
     max_workers = workers or min(4, max(1, (os.cpu_count() or 4) - 2))
-    by_local = {local: song for song, local in candidates}
+    job = functools.partial(
+        analyze_features_single,
+        cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
+        with_models=with_models,
+        force=force,
+    )
     results: list[dict] = []
-    counts: Counter[str] = Counter()
     started = time.perf_counter()
-    batch_size = 25
 
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        console=console,
-    ) as progress:
-        task = progress.add_task("Extracting features...", total=len(candidates))
+    with _progress() as progress:
+        task = progress.add_task("Extracting features...", total=len(todo))
 
-        def submit_args(song: Song, local: str) -> tuple:
-            return (
-                local,
-                song.actual_bpm,
-                str(DEFAULT_ANALYSIS_CACHE_PATH),
-                models,
-                force,
-            )
+        def log(msg: str) -> None:
+            progress.console.print(f"[yellow]{time.strftime('%H:%M:%S')} {msg}[/yellow]")
 
-        def record(res: dict) -> None:
-            counts[res["status"]] += 1
-            matched = by_local.get(res["file_path"])
-            res["db_path"] = matched.file_path if matched else None
-            res["folder"] = top_level_folder(res["db_path"] or res["file_path"])
-            results.append(res)
+        def on_result(res: dict) -> None:
+            song = by_local[res["file_path"]]
+            row = res if report_path else {k: v for k, v in res.items() if k != "entry"}
+            row["db_path"] = song.file_path
+            row["folder"] = top_level_folder(song.file_path)
+            results.append(row)
             progress.advance(task)
 
-        def new_pool() -> ProcessPoolExecutor:
-            # Recycle workers periodically (Python 3.11+) to bound any native
-            # memory growth (TensorFlow / decoders) over a full-library run.
-            pool_kwargs: dict = {"mp_context": multiprocessing.get_context("spawn")}
-            if sys.version_info >= (3, 11):
-                pool_kwargs["max_tasks_per_child"] = 200
-            return ProcessPoolExecutor(max_workers=max_workers, **pool_kwargs)
-
-        executor = new_pool()
-        try:
-            for i in range(0, len(candidates), batch_size):
-                batch = candidates[i : i + batch_size]
-                futures = {
-                    executor.submit(analyze_features_single, *submit_args(song, local)): local
-                    for song, local in batch
-                }
-                pending = set(futures.values())
-                try:
-                    for future in as_completed(futures):
-                        res = future.result()
-                        pending.discard(futures[future])
-                        record(res)
-                except BrokenProcessPool:
-                    # A native crash (e.g. an undecodable file) killed a
-                    # worker. Retry the unfinished tracks one at a time in
-                    # fresh processes so only the real culprit fails.
-                    executor.shutdown(wait=False, cancel_futures=True)
-                    for local in [loc for _, loc in batch if loc in pending]:
-                        record(
-                            _run_isolated(
-                                analyze_features_single, submit_args(by_local[local], local)
-                            )
-                        )
-                    executor = new_pool()
-        finally:
-            executor.shutdown()
+        run_tracks(
+            job,
+            [(local, (local, by_local[local].actual_bpm)) for local in todo],
+            workers=max_workers,
+            on_result=on_result,
+            log=log,
+            guards=RunGuards(
+                volume=volume_root(todo[0]) if todo else None,
+                cooldown=CooldownScheduler(cooldown_every, cooldown_seconds, log),
+                thermal=thermal_guard,
+            ),
+        )
 
     elapsed = time.perf_counter() - started
+    counts = Counter(r["status"] for r in results)
     computed = [r for r in results if r["status"] == "ok"]
     console.print(
-        f"[green]✓[/green] {counts['ok']} computed, {counts['cached']} cached, "
+        f"[green]✓[/green] {counts['ok']} computed, {cached + counts['cached']} cached, "
         f"{counts['error']} failed in {elapsed:.0f}s with {max_workers} workers"
     )
     if computed:
@@ -920,85 +909,76 @@ def analyze_metadata(
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
-    from .analysis.track_filter import select_tracks, stratified_sample, top_level_folder
+    from .config import API_KEY_SOURCES
     from .core.models import Song
-    from .metadata.resolver import MetadataClients, resolve_and_cache
+    from .metadata.resolver import (
+        METADATA_ANALYSIS_TYPE,
+        MetadataClients,
+        fill_reccobeats,
+        resolve_and_cache,
+    )
 
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-    if not path.exists():
-        console.print(f"[red]Database not found: {path}[/red]")
+    db = _open_db(db_choice)
+    if db is None:
         return
-    db = get_database(path)
 
     wanted = {s.strip() for s in sources.split(",") if s.strip()}
     clients = MetadataClients.from_config(wanted)
     active = sorted(name for name, client in vars(clients).items() if client is not None)
     console.print(f"Sources: [bold]{', '.join(active) or 'none'}[/bold]")
-    for name, hint in (
-        ("acoustid", "ACOUSTID_API_KEY or ~/.vdj_manager/acoustid_api_key"),
-        ("lastfm", "LASTFM_API_KEY or ~/.vdj_manager/lastfm_api_key"),
-        ("sonovault", "SONOVAULT_API_KEY or ~/.vdj_manager/sonovault_api_key"),
-    ):
+    for name, (env_var, key_file) in API_KEY_SOURCES.items():
         if name in wanted and name not in active:
-            console.print(f"  [dim]{name} skipped: no API key ({hint})[/dim]")
+            console.print(f"  [dim]{name} skipped: no API key ({env_var} or {key_file})[/dim]")
 
-    candidates: list[tuple[Song, str]] = []
-    skipped: Counter[str] = Counter()
-    for song, local, reason in select_tracks(db.songs.values()):
-        if reason or local is None:
-            reason = reason or "file missing"
-            skipped["folder (excluded)" if reason.startswith("folder:") else reason] += 1
-        else:
-            candidates.append((song, local))
-    console.print(f"Eligible: [bold]{len(candidates)}[/bold] tracks")
-    if sample:
-        candidates = stratified_sample(
-            candidates, key=lambda c: top_level_folder(c[0].file_path), n=sample, seed=seed
-        )
-    if limit:
-        candidates = candidates[:limit]
+    candidates, _ = _choose_and_report(db, sample, seed, limit)
     console.print(f"Looking up [bold]{len(candidates)}[/bold] tracks")
-    if dry_run or not candidates:
-        if dry_run:
-            console.print("[yellow]Dry run - no lookups performed[/yellow]")
+    if not candidates:
+        return
+    if dry_run:
+        console.print("[yellow]Dry run - no lookups performed[/yellow]")
         return
 
     cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
-    methods: Counter[str] = Counter()
-    statuses: Counter[str] = Counter()
+    # ReccoBeats is fetched afterwards in batches of 40 ISRCs.
+    skip = frozenset({"reccobeats"}) if clients.reccobeats else frozenset()
     results: list[dict] = []
 
     def work(song: Song, local: str) -> dict:
         try:
-            entry = resolve_and_cache(song, local, cache, clients, force=force)
+            entry = resolve_and_cache(song, local, cache, clients, force=force, skip=skip)
         except Exception as e:  # one bad track must not stop the run
             entry = {"identity": {"method": "error", "error": str(e)}, "sources": {}}
         return {"db_path": song.file_path, "file_path": local, **entry}
 
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        console=console,
-    ) as progress:
+    with _progress() as progress:
         task = progress.add_task("Looking up metadata...", total=len(candidates))
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             futures = [pool.submit(work, song, local) for song, local in candidates]
             for future in as_completed(futures):
-                res = future.result()
-                methods[res["identity"].get("method", "none")] += 1
-                for name, rec in res["sources"].items():
-                    statuses[f"{name}:{rec.get('status')}"] += 1
-                results.append(res)
+                results.append(future.result())
                 progress.advance(task)
 
+    if clients.reccobeats:
+        console.print("[cyan]Fetching ReccoBeats audio features (40 per request)...[/cyan]")
+        updated = fill_reccobeats(cache, [local for _, local in candidates], clients.reccobeats)
+        console.print(f"  ReccoBeats checked for {updated} tracks")
+
+    methods = Counter(r["identity"].get("method", "none") for r in results)
     table = Table(title="Identity")
     table.add_column("Method")
     table.add_column("Tracks", justify="right")
     for method, count in methods.most_common():
         table.add_row(method, str(count))
     console.print(table)
+
+    # Re-read entries (one query) so totals include the batched ReccoBeats data.
+    stored = cache.get_batch([r["file_path"] for r in results], METADATA_ANALYSIS_TYPE)
+    for r in results:
+        if r["file_path"] in stored:
+            r.update(json.loads(stored[r["file_path"]]))
+    statuses = Counter(
+        f"{name}:{rec.get('status')}" for r in results for name, rec in r["sources"].items()
+    )
     for key, count in sorted(statuses.items()):
         console.print(f"  {key:24s} {count}")
     if report_path:

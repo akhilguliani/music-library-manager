@@ -1,6 +1,7 @@
 """Tests for analysis/track_filter.py (skip rules, path resolution, sampling)."""
 
 from collections import Counter
+from unittest.mock import patch
 
 import pytest
 
@@ -101,10 +102,21 @@ class TestResolver:
         f.write_bytes(b"x")
         assert TrackResolver({}).local_path(str(f)) == str(f)
 
-    def test_default_mappings_cover_whole_mynvme_drive(self):
-        from vdj_manager.config import DEFAULT_PATH_MAPPINGS
+    def test_analysis_fallback_covers_whole_mynvme_drive(self):
+        from vdj_manager.config import ANALYSIS_PATH_FALLBACKS, DEFAULT_PATH_MAPPINGS
 
-        assert DEFAULT_PATH_MAPPINGS["D:/"] == "/Volumes/MyNVMe/"
+        assert ANALYSIS_PATH_FALLBACKS["D:/"] == "/Volumes/MyNVMe/"
+        # `files remap` uses DEFAULT_PATH_MAPPINGS to rewrite database paths;
+        # the catch-all must not widen what it rewrites.
+        assert "D:/" not in DEFAULT_PATH_MAPPINGS
+
+    def test_default_resolver_uses_fallback(self, tmp_path):
+        with patch(
+            "vdj_manager.analysis.track_filter.ANALYSIS_PATH_FALLBACKS", {"D:/": f"{tmp_path}/"}
+        ):
+            (tmp_path / "Other").mkdir()
+            (tmp_path / "Other" / "a.mp3").write_bytes(b"x")
+            assert TrackResolver().local_path("D:/Other/a.mp3") == f"{tmp_path}/Other/a.mp3"
 
 
 class TestSelectTracks:
@@ -147,3 +159,30 @@ class TestStratifiedSample:
     def test_no_duplicates(self):
         sample = stratified_sample(self.ITEMS, key=lambda x: x[0], n=60, seed=2)
         assert len(set(sample)) == len(sample)
+
+
+class TestChooseTracks:
+    def test_counts_skips_and_samples(self, tmp_path):
+        (tmp_path / "Main").mkdir()
+        (tmp_path / "Main" / "a.mp3").write_bytes(b"x")
+        (tmp_path / "Main" / "b.mp3").write_bytes(b"x")
+        songs = [
+            _song("D:/Main/a.mp3"),
+            _song("D:/Main/b.mp3"),
+            _song("D:/Samples/s.wav"),
+            _song("D:/Main/gone.mp3"),
+            _song("D:/Main/short.mp3", 30),
+        ]
+        from vdj_manager.analysis.track_filter import choose_tracks
+
+        resolver = TrackResolver({"D:/": f"{tmp_path}/"})
+        cands, skipped = choose_tracks(songs, resolver=resolver)
+        assert [s.file_path for s, _ in cands] == ["D:/Main/a.mp3", "D:/Main/b.mp3"]
+        assert skipped == Counter(
+            {"folder (excluded)": 1, "file missing": 1, "under min duration": 1}
+        )
+        from vdj_manager.analysis.track_filter import narrow_tracks
+
+        assert len(narrow_tracks(cands, limit=1)) == 1
+        assert len(narrow_tracks(cands, sample=1, seed=3)) == 1
+        assert narrow_tracks(cands) == cands

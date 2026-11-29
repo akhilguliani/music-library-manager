@@ -35,7 +35,7 @@ def library(tmp_path):
         yield tmp_path, db
 
 
-def _fake_worker(local_path, vdj_bpm, cache_db_path, with_models, force, config=None):
+def _fake_worker(local_path, vdj_bpm, cache_db_path, with_models, force):
     return {
         "file_path": local_path,
         "status": "ok",
@@ -44,36 +44,39 @@ def _fake_worker(local_path, vdj_bpm, cache_db_path, with_models, force, config=
     }
 
 
-class _InlineExecutor:
-    """Synchronous stand-in for ProcessPoolExecutor (mocks stay visible)."""
+class _InlinePool:
+    """Synchronous stand-in for the worker pool (mocks stay visible)."""
 
     def __init__(self, *a, **kw):
         pass
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    crash_on: set[str] = set()
-
     def submit(self, fn, *args):
         from concurrent.futures import Future
-        from concurrent.futures.process import BrokenProcessPool
 
         fut: Future = Future()
-        if args[0] in self.crash_on:
-            fut.set_exception(BrokenProcessPool("worker died"))
-        else:
-            fut.set_result(fn(*args))
+        fut.set_result(fn(*args))
         return fut
 
     def shutdown(self, wait=True, cancel_futures=False):
         pass
 
 
-def test_models_downloaded_once_before_workers(library):
+@pytest.fixture
+def inline_run():
+    """Run analyze features in-process with a fake worker and no real waits."""
+    with (
+        patch("vdj_manager.analysis.feature_store.analyze_features_single", _fake_worker),
+        patch("vdj_manager.analysis.batch_runner.new_pool", side_effect=lambda n: _InlinePool()),
+        patch("vdj_manager.analysis.run_guards.thermal_pressure", return_value=None),
+        patch(
+            "vdj_manager.analysis.feature_store.find_uncached",
+            side_effect=lambda cache, paths, with_models: list(paths),
+        ),
+    ):
+        yield
+
+
+def test_models_downloaded_once_before_workers(library, inline_run):
     calls = []
 
     class Suite:
@@ -83,8 +86,6 @@ def test_models_downloaded_once_before_workers(library):
             return ["effnet", "mood_happy"]
 
     with (
-        patch("vdj_manager.analysis.feature_store.analyze_features_single", _fake_worker),
-        patch("concurrent.futures.ProcessPoolExecutor", _InlineExecutor),
         patch("vdj_manager.analysis.model_suite.ModelSuite", Suite),
         patch(
             "vdj_manager.analysis.model_downloader.ensure_models",
@@ -96,8 +97,23 @@ def test_models_downloaded_once_before_workers(library):
     assert calls == [["effnet", "mood_happy"]]
 
 
+def test_unavailable_models_not_requested_from_workers(library, inline_run, tmp_path):
+    class Suite:
+        is_available = False
+
+    report = tmp_path / "r.json"
+    with patch("vdj_manager.analysis.model_suite.ModelSuite", Suite):
+        result = CliRunner().invoke(
+            cli_module.cli, ["analyze", "features", "--workers", "1", "--report", str(report)]
+        )
+    assert result.exit_code == 0, result.output
+    assert "signal features only" in result.output
+    entries = [r["entry"] for r in json.loads(report.read_text())["results"]]
+    assert all(e["models"] is None for e in entries)  # with_models=False passed down
+
+
 def test_dry_run_reports_eligible_and_skips(library):
-    result = CliRunner().invoke(cli_module.cli, ["analyze", "features", "--dry-run"])
+    result = CliRunner().invoke(cli_module.cli, ["analyze", "features", "--dry-run", "--no-models"])
     assert result.exit_code == 0, result.output
     assert "Eligible: 2 tracks" in result.output
     assert "file missing" in result.output
@@ -105,21 +121,40 @@ def test_dry_run_reports_eligible_and_skips(library):
     assert "Dry run" in result.output
 
 
-def test_run_writes_report_and_never_saves_db(library, tmp_path):
-    _, db = library
-    report = tmp_path / "report.json"
+def test_cached_tracks_filtered_before_workers(library, tmp_path):
+    lib_dir, _ = library
+    seen = []
+
+    def worker(local_path, vdj_bpm, cache_db_path, with_models, force):
+        seen.append(local_path)
+        return _fake_worker(local_path, vdj_bpm, cache_db_path, with_models, force)
+
     with (
-        patch("vdj_manager.analysis.feature_store.analyze_features_single", _fake_worker),
-        patch("concurrent.futures.ProcessPoolExecutor", _InlineExecutor),
+        patch("vdj_manager.analysis.feature_store.analyze_features_single", worker),
+        patch("vdj_manager.analysis.batch_runner.new_pool", side_effect=lambda n: _InlinePool()),
+        patch(
+            "vdj_manager.analysis.feature_store.find_uncached",
+            side_effect=lambda cache, paths, with_models: [p for p in paths if "NewMusic" in p],
+        ),
     ):
         result = CliRunner().invoke(
-            cli_module.cli,
-            ["analyze", "features", "--no-models", "--workers", "1", "--report", str(report)],
+            cli_module.cli, ["analyze", "features", "--no-models", "--workers", "1"]
         )
     assert result.exit_code == 0, result.output
+    assert seen == [f"{lib_dir}/NewMusic/a.mp3"]
+    assert "1 computed, 1 cached, 0 failed" in result.output
+
+
+def test_run_writes_report_and_never_saves_db(library, inline_run, tmp_path):
+    _, db = library
+    report = tmp_path / "report.json"
+    result = CliRunner().invoke(
+        cli_module.cli,
+        ["analyze", "features", "--no-models", "--workers", "1", "--report", str(report)],
+    )
+    assert result.exit_code == 0, result.output
     assert "2 computed, 0 cached, 0 failed" in result.output
-    data = json.loads(report.read_text())
-    by_db = {r["db_path"]: r for r in data["results"]}
+    by_db = {r["db_path"]: r for r in json.loads(report.read_text())["results"]}
     assert set(by_db) == {"D:/Main/a.mp3", "D:/NewMusic/a.mp3"}
     # VirtualDJ's stored BPM (0.5 s/beat = 120 BPM) is passed to the worker.
     assert by_db["D:/Main/a.mp3"]["entry"]["features"]["tempo_vdj"] == pytest.approx(120.0)
@@ -127,67 +162,31 @@ def test_run_writes_report_and_never_saves_db(library, tmp_path):
     db.save.assert_not_called()
 
 
-def test_sample_limits_track_count(library):
-    with (
-        patch("vdj_manager.analysis.feature_store.analyze_features_single", _fake_worker),
-        patch("concurrent.futures.ProcessPoolExecutor", _InlineExecutor),
-    ):
-        result = CliRunner().invoke(
-            cli_module.cli,
-            ["analyze", "features", "--sample", "1", "--no-models", "--workers", "1"],
-        )
+def test_sample_limits_track_count(library, inline_run):
+    result = CliRunner().invoke(
+        cli_module.cli, ["analyze", "features", "--sample", "1", "--no-models", "--workers", "1"]
+    )
     assert result.exit_code == 0, result.output
     assert "Analyzing 1 tracks" in result.output
 
 
-def test_worker_crash_isolates_culprit_and_continues(library, tmp_path):
-    lib_dir, _ = library
-    culprit = f"{lib_dir}/Main/a.mp3"
-    report = tmp_path / "report.json"
-    isolated = []
-
-    def fake_isolated(fn, args):
-        isolated.append(args[0])
-        if args[0] == culprit:
-            return {"file_path": args[0], "status": "error", "timing": {}, "error": "crashed"}
-        return fn(*args)
-
-    class Crashy(_InlineExecutor):
-        crash_on = {culprit}
-
-    with (
-        patch("vdj_manager.analysis.feature_store.analyze_features_single", _fake_worker),
-        patch("concurrent.futures.ProcessPoolExecutor", Crashy),
-        patch.object(cli_module, "_run_isolated", side_effect=fake_isolated),
-    ):
+def test_cooldown_pauses_between_tracks(library, inline_run):
+    sleeps = []
+    with patch("vdj_manager.analysis.run_guards.time.sleep", side_effect=sleeps.append):
         result = CliRunner().invoke(
             cli_module.cli,
-            ["analyze", "features", "--no-models", "--workers", "1", "--report", str(report)],
+            [
+                "analyze",
+                "features",
+                "--no-models",
+                "--workers",
+                "1",
+                "--cooldown-every",
+                "1",
+                "--cooldown-seconds",
+                "7",
+            ],
         )
     assert result.exit_code == 0, result.output
-    assert culprit in isolated
-    statuses = {r["db_path"]: r["status"] for r in json.loads(report.read_text())["results"]}
-    assert statuses == {"D:/Main/a.mp3": "error", "D:/NewMusic/a.mp3": "ok"}
-    assert "1 computed, 0 cached, 1 failed" in result.output
-
-
-def test_run_isolated_reports_crash():
-    from concurrent.futures.process import BrokenProcessPool
-
-    class Dies:
-        def __init__(self, *a, **kw):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def submit(self, fn, *args):
-            raise BrokenProcessPool("boom")
-
-    with patch("concurrent.futures.ProcessPoolExecutor", Dies):
-        res = cli_module._run_isolated(lambda *a: None, ("/x.mp3", None))
-    assert res["status"] == "error"
-    assert res["file_path"] == "/x.mp3"
+    assert 7 in sleeps
+    assert "Cool-down pause #1" in result.output

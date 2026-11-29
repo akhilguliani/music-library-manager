@@ -196,15 +196,25 @@ class TestEnrich:
         )
         assert out["reccobeats"]["status"] == "error"
 
-    def test_sonovault_opt_in(self):
+    def test_sonovault_used_when_client_configured(self):
         sv = MagicMock()
         sv.by_isrc.return_value = {"bpm": 90}
         ident = {"method": "file_isrc", "isrc": "X"}
-        assert "sonovault" not in enrich(TrackQuery("A", "T"), ident, _clients(sonovault=sv))
-        out = enrich(
-            TrackQuery("A", "T"), ident, _clients(sonovault=sv), config={"use_sonovault": True}
-        )
+        out = enrich(TrackQuery("A", "T"), ident, _clients(sonovault=sv))
         assert out["sonovault"]["data"] == {"bpm": 90}
+
+    def test_skip_carries_previous_record(self):
+        rb = MagicMock()
+        prev = {"reccobeats": {"status": "ok", "data": {"energy": 1}, "fetched_at": "x"}}
+        out = enrich(
+            TrackQuery("A", "T"),
+            {"method": "file_isrc", "isrc": "X"},
+            _clients(reccobeats=rb),
+            prev,
+            skip=frozenset({"reccobeats"}),
+        )
+        rb.features_by_isrc.assert_not_called()
+        assert out["reccobeats"] == prev["reccobeats"]
 
 
 class TestResolveAndCache:
@@ -250,6 +260,18 @@ class TestResolveAndCache:
 
 
 class TestFromConfig:
+    def test_sonovault_needs_key_and_opt_in(self):
+        from vdj_manager import config
+
+        with (
+            patch("vdj_manager.config.get_acoustid_api_key", return_value=None),
+            patch("vdj_manager.config.get_lastfm_api_key", return_value=None),
+            patch("vdj_manager.config.get_sonovault_api_key", return_value="sv"),
+        ):
+            assert MetadataClients.from_config().sonovault is None
+            with patch.dict(config.METADATA_CONFIG, {"use_sonovault": True}):
+                assert MetadataClients.from_config().sonovault is not None
+
     def test_keyed_sources_need_keys(self):
         with (
             patch("vdj_manager.config.get_acoustid_api_key", return_value=None),
@@ -331,3 +353,72 @@ class TestSourceFailures:
         )
         second = resolve_and_cache(song, str(f), cache, _clients(deezer=deezer))
         assert second["identity"]["method"] == "text"
+
+
+class TestUpToDateAndBatching:
+    def _setup(self, tmp_path):
+        f = tmp_path / "a.mp3"
+        f.write_bytes(b"x")
+        song = Song(
+            FilePath="D:/a.mp3",
+            tags=Tags(Author="Khalid", Title="Location"),
+            infos=Infos(SongLength=219),
+        )
+        return song, str(f), AnalysisCache(db_path=tmp_path / "c.db")
+
+    def test_fresh_confirmed_entry_skips_tag_read_and_write(self, tmp_path):
+        song, local, cache = self._setup(tmp_path)
+        deezer = _deezer(
+            [{"deezer_id": 1, "title": "Location", "artist": "Khalid", "duration": 219}]
+        )
+        resolve_and_cache(song, local, cache, _clients(deezer=deezer))
+        with (
+            patch("vdj_manager.metadata.matching.query_from_song") as q,
+            patch.object(cache, "put") as put,
+        ):
+            resolve_and_cache(song, local, cache, _clients(deezer=deezer))
+        q.assert_not_called()
+        put.assert_not_called()
+
+    def test_new_source_makes_entry_stale(self, tmp_path):
+        song, local, cache = self._setup(tmp_path)
+        deezer = _deezer(
+            [{"deezer_id": 1, "title": "Location", "artist": "Khalid", "duration": 219}]
+        )
+        resolve_and_cache(song, local, cache, _clients(deezer=deezer))
+        lf = MagicMock()
+        lf.top_tags.return_value = [("rnb", 3)]
+        entry = resolve_and_cache(song, local, cache, _clients(deezer=deezer, lastfm=lf))
+        assert entry["sources"]["lastfm"]["status"] == "ok"
+
+    def test_fill_reccobeats_batches_requests(self, tmp_path):
+        from vdj_manager.metadata.resolver import fill_reccobeats
+
+        cache = AnalysisCache(db_path=tmp_path / "c.db")
+        paths = []
+        for i in range(45):
+            f = tmp_path / f"{i}.mp3"
+            f.write_bytes(b"x")
+            entry = {"identity": {"method": "file_isrc", "isrc": f"USAAA24{i:05d}"}, "sources": {}}
+            cache.put(str(f), METADATA_ANALYSIS_TYPE, json.dumps(entry))
+            paths.append(str(f))
+        rb = MagicMock()
+        rb.features_by_isrc.side_effect = lambda isrcs: {i: {"energy": 0.5} for i in isrcs}
+        assert fill_reccobeats(cache, paths, rb) == 45
+        assert [len(c.args[0]) for c in rb.features_by_isrc.call_args_list] == [40, 5]
+        stored = json.loads(cache.get(paths[0], METADATA_ANALYSIS_TYPE))
+        assert stored["sources"]["reccobeats"]["data"] == {"energy": 0.5}
+        # Second pass: all fresh, no requests.
+        rb.features_by_isrc.reset_mock()
+        assert fill_reccobeats(cache, paths, rb) == 0
+        rb.features_by_isrc.assert_not_called()
+
+    def test_musicbrainz_record_fetched_once(self):
+        from vdj_manager.metadata.sources import MusicBrainzClient
+
+        http = MagicMock()
+        http.get.return_value = {"id": "m1", "title": "T", "isrcs": ["X"]}
+        mb = MusicBrainzClient(http)
+        mb.recording("m1")
+        mb.recording("m1")
+        assert http.get.call_count == 1
