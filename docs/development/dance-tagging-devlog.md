@@ -13,7 +13,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | 1b | Online metadata layer `metadata:v1` (`analyze metadata`) | Done, `8e79fa6` |
 | — | Long-run guards + `/simplify` pass over Phases 1-1b | Done, `5cfeed9` |
 | — | Mixed In Key 11 on untagged tracks | In progress |
-| 2 | Energy learned from MIK, two calibrations, compare mode | Built; user chose spread + overwrite |
+| 2 | Energy learned from MIK, two calibrations, compare mode | Applied: spread + overwrite (run #2) |
 | 3 | Dance mood vocabulary, per-class thresholds | Applied (run #1) |
 | 4 | Elements (`analyze elements`) + GUI sub-tab | Planned |
 | 5 | VirtualDJ nested folder export | Planned |
@@ -294,6 +294,42 @@ Label inventory (15,204 eligible tracks):
 
 Not usable: ratings, colours and comments are empty in this library. The
 Remix field is filled on 1,549 tracks: useful metadata, not a label.
+
+### Fast ReccoBeats pass, energy applied, gig-day playlists (2026-11-29)
+- Metadata fast pass (`--sources deezer,reccobeats`) finished in ~45 min:
+  4,093 file ISRCs, 1,817 Deezer text matches, 770 AcoustID; ReccoBeats
+  for **5,399 tracks (36%)**. AcoustID was left out on purpose: its ISRC
+  comes via MusicBrainz, so a pass without MusicBrainz would cache
+  ISRC-less confirmed identities that would never be refreshed.
+- Tempo check: 4,961 of 5,399 agree (octave-folded, ±4%). Energy vs
+  ReccoBeats: model 0.71, spread 0.68, MIK 0.62, previous Grouping 0.41.
+  Adding ReccoBeats as model inputs: CV unchanged (0.792 → 0.793), so it
+  stays a validation and label source, not an input.
+- **Energy applied** (run #2, model #5): spread scale with `--overwrite`,
+  13,886 tracks. Checked against the automatic backup: only `Grouping`
+  differs, format intact. Levels 1-10 hold 1,518-1,777 tracks each. 7
+  `Energy N` values on tracks in skipped folders were normalised
+  separately.
+- MyNVMe `VirtualDJ/Folders` (backups in `~/.vdj_manager/backups/
+  folders_mynvme_*`):
+  - `dot_clean` removed 47 AppleDouble files.
+  - The 11 `UK *` lists moved into `UrbanKiz.vdjfolder` +
+    `UrbanKiz.subfolders/`.
+  - 19 garbled titles repaired in the Elements lists (UTF-8 read as
+    cp1252).
+  - Broken paths: 2 fixed in UK 07 (`&amp;#x27;`), 2 fixed in Zoukland
+    July (mp3 → flac); 7 files are genuinely missing (Spotify Zouk 6,
+    Queen 1).
+- Elements folder (built earlier with Claude on the web) validated: all
+  paths resolve. Fit varies: Breath, Still Water and Wildfire are strong;
+  Embers, Breeze and Gale were picked by title words. The user approved
+  rebuilding it from our analysis in Phase 4.
+- Gig-day starter playlists in `Folders/VDJ Manager.subfolders/`: 7
+  static lists of 70 tracks each (zouk warm-up / sensual / build / peak,
+  kizomba family sensual, fusion crowd-pleasers, cool-down). Picked by
+  dance tags + spread energy; style comes from the Genre field and paths;
+  ordered by rising energy, then the nearest Camelot step. A one-off
+  script; Phase 5 replaces it.
 
 ## Commits
 
