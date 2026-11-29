@@ -4,7 +4,6 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QPoint, QSortFilterProxyModel, Qt, QTimer, Signal, Slot
-
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,

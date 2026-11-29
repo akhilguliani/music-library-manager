@@ -7,7 +7,7 @@ import pytest
 # Skip all tests if PySide6 is not available
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QModelIndex, QThreadPool, Qt
+from PySide6.QtCore import QModelIndex, Qt, QThreadPool
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QStyleOptionViewItem
 

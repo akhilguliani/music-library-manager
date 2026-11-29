@@ -281,7 +281,13 @@ class MainWindow(QMainWindow):
 
     def _is_text_input_focused(self) -> bool:
         """Check if a text input widget currently has focus."""
-        from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QTextEdit
+        from PySide6.QtWidgets import (
+            QAbstractSpinBox,
+            QApplication,
+            QComboBox,
+            QLineEdit,
+            QTextEdit,
+        )
 
         widget = QApplication.focusWidget()
         return isinstance(widget, (QLineEdit, QTextEdit, QAbstractSpinBox, QComboBox))
