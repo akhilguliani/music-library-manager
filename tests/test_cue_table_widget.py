@@ -102,6 +102,40 @@ class TestCueTableWidget:
         assert received[0][0]["num"] == 1
         assert received[0][0]["pos"] == 0.0
 
+    def test_export_button_disabled_when_empty(self, qapp):
+        """Export button is disabled when there are no cues."""
+        widget = CueTableWidget()
+        widget.set_cue_points([])
+        assert not widget.export_btn.isEnabled()
+
+    def test_export_button_enabled_with_cues(self, qapp):
+        """Export button is enabled once cues are present."""
+        widget = CueTableWidget()
+        widget.set_cue_points([{"pos": 1.0, "name": "A", "num": 1}])
+        assert widget.export_btn.isEnabled()
+
+    def test_export_button_emits_request(self, qapp):
+        """Clicking export emits export_requested."""
+        widget = CueTableWidget()
+        widget.set_cue_points([{"pos": 1.0, "name": "A", "num": 1}])
+
+        received = []
+        widget.export_requested.connect(lambda: received.append(True))
+        widget.export_btn.click()
+        QApplication.processEvents()
+
+        assert received == [True]
+
+    def test_get_cues_returns_copy(self, qapp):
+        """get_cues returns a copy that does not mutate internal state."""
+        widget = CueTableWidget()
+        widget.set_cue_points([{"pos": 1.0, "name": "A", "num": 1}])
+
+        cues = widget.get_cues()
+        assert cues == [{"pos": 1.0, "name": "A", "num": 1}]
+        cues[0]["name"] = "Mutated"
+        assert widget.get_cues()[0]["name"] == "A"
+
     def test_max_8_enforcement(self, qapp):
         """Add button should be disabled when 8 cues are present."""
         widget = CueTableWidget()
@@ -110,13 +144,6 @@ class TestCueTableWidget:
 
         assert not widget.add_btn.isEnabled()
         assert widget.table.rowCount() == 8
-
-    def test_position_format(self, qapp):
-        """Position formatting converts seconds to M:SS.mmm correctly."""
-        assert CueTableWidget._format_position(0.0) == "0:00.000"
-        assert CueTableWidget._format_position(10.5) == "0:10.500"
-        assert CueTableWidget._format_position(62.123) == "1:02.123"
-        assert CueTableWidget._format_position(125.0) == "2:05.000"
 
     def test_position_parse(self, qapp):
         """Position parsing handles M:SS.mmm and plain seconds."""

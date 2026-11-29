@@ -9,11 +9,13 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QSlider,
     QSplitter,
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vdj_manager.player import cue_export
 from vdj_manager.player.bridge import PlaybackBridge
 from vdj_manager.player.engine import TrackInfo
 from vdj_manager.ui.models.track_model import TRACK_MIME_TYPE
@@ -276,6 +279,7 @@ class PlayerPanel(QWidget):
 
         # Cue table editing
         self.cue_table.cues_changed.connect(self._on_cue_table_cues_changed)
+        self.cue_table.export_requested.connect(self._on_export_cues)
 
         # Speed slider
         self.speed_slider.valueChanged.connect(self._on_speed_slider_changed)
@@ -412,6 +416,45 @@ class PlayerPanel(QWidget):
         if self._current_track:
             self._current_track.cue_points = cue_dicts
             self.cues_changed.emit(self._current_track.file_path, cue_dicts)
+
+    @Slot()
+    def _on_export_cues(self) -> None:
+        """Export the current track's cue points to a user-chosen file."""
+        cues = self.cue_table.get_cues()
+        if not cues:
+            QMessageBox.information(self, "No Cue Points", "There are no cue points to export.")
+            return
+
+        file_path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export Cue Points",
+            self._default_cue_filename(),
+            cue_export.FILE_DIALOG_FILTER,
+        )
+        if not file_path:
+            return
+
+        file_path = cue_export.ensure_extension(file_path, selected_filter)
+        track = self._current_track.to_dict() if self._current_track else None
+
+        try:
+            count = cue_export.export_cues(file_path, cues, track=track)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export Failed", f"Could not write cue points:\n{exc}")
+            return
+
+        QMessageBox.information(
+            self,
+            "Export Complete",
+            f"Exported {count} cue point{'s' if count != 1 else ''} to {Path(file_path).name}.",
+        )
+
+    def _default_cue_filename(self) -> str:
+        """Suggest a default export filename based on the current track."""
+        if self._current_track and self._current_track.file_path:
+            stem = cue_export.track_filename_stem(self._current_track.file_path)
+            return f"{stem}_cues.csv"
+        return "cues.csv"
 
     def _cycle_repeat_mode(self) -> None:
         """Cycle through repeat modes: none -> one -> all -> none."""
