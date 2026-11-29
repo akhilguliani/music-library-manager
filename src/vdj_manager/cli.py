@@ -646,6 +646,233 @@ def analyze():
     pass
 
 
+def _run_isolated(fn, args: tuple) -> dict:
+    """Run ``fn(*args)`` in a single-use worker process.
+
+    Returns the function's result, or an error result if the process dies
+    (``args[0]`` is the track path).
+    """
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+
+    try:
+        with ProcessPoolExecutor(max_workers=1) as single:
+            return single.submit(fn, *args).result()
+    except BrokenProcessPool:
+        return {
+            "file_path": args[0],
+            "status": "error",
+            "timing": {},
+            "error": "worker process crashed while decoding this file",
+        }
+
+
+@analyze.command("features")
+@click.option("--sample", type=int, help="Analyze N tracks spread across top-level folders")
+@click.option("--seed", type=int, default=0, show_default=True, help="Random seed for --sample")
+@click.option("--limit", type=int, help="Analyze at most N tracks (in database order)")
+@click.option("--models/--no-models", default=True, help="Also run the Essentia model suite")
+@click.option("--force", is_flag=True, help="Recompute even if cached")
+@click.option(
+    "--workers",
+    type=int,
+    default=None,
+    help="Parallel worker processes (default: 4; TensorFlow already uses all cores)",
+)
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track results (features, models, timing) to this JSON file",
+)
+@click.option("--dry-run", is_flag=True, help="Show what would be analyzed")
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_features(
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    models: bool,
+    force: bool,
+    workers: int | None,
+    report_path: Path | None,
+    dry_run: bool,
+    db_choice: str,
+):
+    """Compute and cache the shared audio feature vector (features:v2).
+
+    Results go to the analysis cache only; database.xml is never modified.
+    Re-running resumes where it left off (cached tracks are skipped).
+    """
+    import json
+    import multiprocessing
+    import os
+    import sys
+    import time
+    from collections import Counter
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures.process import BrokenProcessPool
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
+    from .analysis.feature_store import analyze_features_single
+    from .analysis.track_filter import select_tracks, stratified_sample, top_level_folder
+    from .core.models import Song
+
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    if not path.exists():
+        console.print(f"[red]Database not found: {path}[/red]")
+        return
+    db = get_database(path)
+
+    skipped: Counter[str] = Counter()
+    candidates: list[tuple[Song, str]] = []
+    for song, local, reason in select_tracks(db.songs.values()):
+        if reason or local is None:
+            reason = reason or "file missing"
+            skipped["folder (excluded)" if reason.startswith("folder:") else reason] += 1
+        else:
+            candidates.append((song, local))
+
+    console.print(f"Eligible: [bold]{len(candidates)}[/bold] tracks")
+    for reason, count in skipped.most_common():
+        console.print(f"  [dim]skipped {count:>5}  {reason}[/dim]")
+
+    if sample:
+        candidates = stratified_sample(
+            candidates, key=lambda c: top_level_folder(c[0].file_path), n=sample, seed=seed
+        )
+    if limit:
+        candidates = candidates[:limit]
+    if not candidates:
+        console.print("[green]No tracks to analyze[/green]")
+        return
+    console.print(
+        f"Analyzing [bold]{len(candidates)}[/bold] tracks (models={'on' if models else 'off'})"
+    )
+    if dry_run:
+        console.print("[yellow]Dry run - no analysis performed[/yellow]")
+        return
+
+    if models:
+        from .analysis.model_suite import ModelSuite
+
+        suite = ModelSuite()
+        if suite.is_available:
+            # Download once here so worker processes don't race on the files.
+            from .analysis.model_downloader import ensure_models
+
+            console.print("[cyan]Checking model files...[/cyan]")
+            ensure_models(suite.required_models())
+        else:
+            console.print(
+                "[yellow]essentia-tensorflow not installed: computing signal features only[/yellow]"
+            )
+
+    # TensorFlow inference already spreads across all cores, so beyond ~4
+    # workers throughput stays flat while memory grows (~1-1.7 GB each).
+    max_workers = workers or min(4, max(1, (os.cpu_count() or 4) - 2))
+    by_local = {local: song for song, local in candidates}
+    results: list[dict] = []
+    counts: Counter[str] = Counter()
+    started = time.perf_counter()
+    batch_size = 25
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Extracting features...", total=len(candidates))
+
+        def submit_args(song: Song, local: str) -> tuple:
+            return (
+                local,
+                song.actual_bpm,
+                str(DEFAULT_ANALYSIS_CACHE_PATH),
+                models,
+                force,
+            )
+
+        def record(res: dict) -> None:
+            counts[res["status"]] += 1
+            matched = by_local.get(res["file_path"])
+            res["db_path"] = matched.file_path if matched else None
+            res["folder"] = top_level_folder(res["db_path"] or res["file_path"])
+            results.append(res)
+            progress.advance(task)
+
+        def new_pool() -> ProcessPoolExecutor:
+            # Recycle workers periodically (Python 3.11+) to bound any native
+            # memory growth (TensorFlow / decoders) over a full-library run.
+            pool_kwargs: dict = {"mp_context": multiprocessing.get_context("spawn")}
+            if sys.version_info >= (3, 11):
+                pool_kwargs["max_tasks_per_child"] = 200
+            return ProcessPoolExecutor(max_workers=max_workers, **pool_kwargs)
+
+        executor = new_pool()
+        try:
+            for i in range(0, len(candidates), batch_size):
+                batch = candidates[i : i + batch_size]
+                futures = {
+                    executor.submit(analyze_features_single, *submit_args(song, local)): local
+                    for song, local in batch
+                }
+                pending = set(futures.values())
+                try:
+                    for future in as_completed(futures):
+                        res = future.result()
+                        pending.discard(futures[future])
+                        record(res)
+                except BrokenProcessPool:
+                    # A native crash (e.g. an undecodable file) killed a
+                    # worker. Retry the unfinished tracks one at a time in
+                    # fresh processes so only the real culprit fails.
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    for local in [loc for _, loc in batch if loc in pending]:
+                        record(
+                            _run_isolated(
+                                analyze_features_single, submit_args(by_local[local], local)
+                            )
+                        )
+                    executor = new_pool()
+        finally:
+            executor.shutdown()
+
+    elapsed = time.perf_counter() - started
+    computed = [r for r in results if r["status"] == "ok"]
+    console.print(
+        f"[green]✓[/green] {counts['ok']} computed, {counts['cached']} cached, "
+        f"{counts['error']} failed in {elapsed:.0f}s with {max_workers} workers"
+    )
+    if computed:
+        per_track = sum(sum(r["timing"].values()) for r in computed) / len(computed)
+        console.print(
+            f"  mean {per_track:.2f}s CPU per computed track, "
+            f"{elapsed / len(results):.2f}s wall per track overall"
+        )
+    for r in results:
+        if r["status"] == "error":
+            console.print(f"  [red]failed:[/red] {r['db_path']}: {r.get('error')}")
+
+    if report_path:
+        report_path.write_text(
+            json.dumps(
+                {
+                    "elapsed_s": elapsed,
+                    "workers": max_workers,
+                    "skipped": dict(skipped),
+                    "results": results,
+                },
+                indent=1,
+            )
+        )
+        console.print(f"Report written to {report_path}")
+
+
 @analyze.command("energy")
 @click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without energy")

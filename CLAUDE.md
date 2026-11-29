@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (838 tests)
+pytest tests/ -v                    # Run all tests (1273 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -49,6 +49,11 @@ vdj_manager/
 │   └── backup.py       # Backup management
 ├── files/              # File operations (scanner, validator, path_remapper, duplicates)
 ├── analysis/           # Audio analysis (energy, mood models, online mood via Last.fm/MusicBrainz)
+│   ├── audio_features.py  # AudioFeatureExtractor incl. features:v2 vector (felt tempo, LUFS, HPSS, mode)
+│   ├── model_suite.py     # Essentia EffNet/MusiCNN embeddings + all heads, graphs loaded once per process
+│   ├── feature_store.py   # analyze_features_single(): compute/cache features:v2 (picklable worker fn)
+│   ├── track_filter.py    # Shared skip rules, D:/ path resolution, stratified sampling
+│   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
 ├── normalize/          # LUFS loudness normalization via ffmpeg
 ├── export/             # Serato format conversion
 ├── player/             # Audio playback (API-ready architecture)
@@ -90,6 +95,16 @@ vdj_manager/
 - `_filepath_to_elem` dict provides O(1) XML element lookups (built during `load()`)
 - Atomic save via temp file + `os.replace()` prevents database corruption on crash
 
+**Shared Feature Layer (`features:v2`):**
+- `vdj-manager analyze features` caches one JSON vector per track in AnalysisCache (`analysis_type="features:v2"`): `{"features": {...}, "models": {...}|null}`; never writes database.xml
+- Cache keyed by the *local* path (`/Volumes/MyNVMe/...`), resolved from `D:/...` via `TrackResolver` (AnalysisCache stats the key path, so Windows keys never hit)
+- Three 30 s windows (15/50/80% of track), mean + std per feature; one STFT per window shared by all spectral features; HPSS on a reduced grid (~5x faster, ordering preserved)
+- Felt tempo: VDJ `Scan` BPM preferred, librosa cross-check, octave-folded into `FEATURE_CONFIG["dance_tempo_range"]` (58-116)
+- Model class order / input / output names come from each head's metadata JSON, never hard-coded indices
+- No valence/arousal head exists for Discogs-EffNet; V/A uses MSD-MusiCNN + emoMusic
+- `track_filter.skip_reason()` is the single source of skip rules (folders, 2-8 min, non-audio, netsearch)
+- CLI pre-downloads models in the main process (workers would race on temp files); default 4 workers (TF already multithreads); workers recycled every 200 tasks (3.11+); a worker crash re-runs the unfinished batch one file at a time so only the culprit fails
+
 **Pydantic Models:**
 - Use `alias` for XML attribute names, `populate_by_name=True`
 - `computed_field` for derived values like `energy_level`
@@ -123,9 +138,9 @@ vdj_manager/
 ~/.vdj_manager/
 ├── backups/            # Timestamped database backups
 ├── checkpoints/        # JSON task checkpoints for pause/resume
-├── models/             # Auto-downloaded Essentia model files (~87MB)
+├── models/             # Auto-downloaded Essentia models + metadata JSON (~32MB)
 ├── measurements.db     # SQLite cache for loudness measurements
-├── analysis.db         # SQLite cache for energy/mood/MIK results (model-prefixed keys)
+├── analysis.db         # SQLite cache for energy/mood/MIK results + features:v2 vectors
 ├── waveforms.db        # SQLite cache for waveform peak data
 ├── logs/               # Rotating log files (vdj_manager.log, 5MB max, 3 backups)
 └── lastfm_api_key      # Optional: Last.fm API key (alternative to LASTFM_API_KEY env var)
@@ -143,3 +158,4 @@ vdj_manager/
 - Workers with lazy imports need patching at the source module (e.g., `vdj_manager.analysis.energy.EnergyAnalyzer`)
 - ProcessPoolExecutor tests: patch with ThreadPoolExecutor so mocks are visible in same process
 - Each bug fix should have a corresponding test case
+- CLI tests use `click.testing.CliRunner` with `get_database` patched and an inline executor in place of ProcessPoolExecutor (`tests/test_cli_analyze_features.py`); pass `--no-models` unless the test patches `ensure_models`, or the real downloader runs

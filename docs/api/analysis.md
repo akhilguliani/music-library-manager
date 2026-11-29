@@ -16,6 +16,44 @@
       members:
         - AudioFeatureExtractor
         - MixedInKeyReader
+        - fold_tempo
+        - estimate_felt_tempo
+        - segment_offsets
+        - integrated_loudness
+        - loudness_range
+        - estimate_mode
+
+## Feature Store
+
+::: vdj_manager.analysis.feature_store
+    options:
+      show_source: true
+      members:
+        - analyze_features_single
+        - load_cached_features
+
+## Model Suite
+
+::: vdj_manager.analysis.model_suite
+    options:
+      show_source: true
+      members:
+        - ModelSuite
+        - get_process_suite
+        - encode_embedding
+        - decode_embedding
+
+## Track Selection
+
+::: vdj_manager.analysis.track_filter
+    options:
+      show_source: true
+      members:
+        - skip_reason
+        - select_tracks
+        - TrackResolver
+        - stratified_sample
+        - top_level_folder
 
 ## Mood Backend
 

@@ -1,0 +1,139 @@
+"""Tests for analysis/feature_store.py (features:v2 caching worker)."""
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from vdj_manager.analysis import feature_store
+from vdj_manager.analysis.analysis_cache import AnalysisCache
+from vdj_manager.analysis.audio_features import FEATURES_ANALYSIS_TYPE
+from vdj_manager.analysis.feature_store import analyze_features_single, load_cached_features
+
+SEGMENTS = ([np.zeros(10, dtype=np.float32)], 22050, 200.0, [(0.0, 30.0)])
+FEATURES = {"version": 2, "felt_tempo": 72.0}
+MODELS = {"danceability": 0.7}
+
+
+@pytest.fixture
+def track(tmp_path):
+    f = tmp_path / "a.mp3"
+    f.write_bytes(b"audio")
+    return str(f)
+
+
+@pytest.fixture
+def cache_path(tmp_path):
+    return str(tmp_path / "analysis.db")
+
+
+@pytest.fixture
+def mocks():
+    with (
+        patch(
+            "vdj_manager.analysis.audio_features.AudioFeatureExtractor.load_segments",
+            return_value=SEGMENTS,
+        ) as load,
+        patch(
+            "vdj_manager.analysis.audio_features.AudioFeatureExtractor.extract_feature_vector",
+            return_value=FEATURES,
+        ) as extract,
+        patch.object(feature_store, "_run_models", return_value=MODELS) as models,
+    ):
+        yield load, extract, models
+
+
+class TestAnalyzeFeaturesSingle:
+    def test_computes_and_caches(self, track, cache_path, mocks):
+        load, extract, models = mocks
+        res = analyze_features_single(track, 144.0, cache_path)
+
+        assert res["status"] == "ok"
+        assert res["entry"] == {"features": FEATURES, "models": MODELS}
+        assert set(res["timing"]) == {"decode", "features", "models"}
+        load.assert_called_once()
+        assert extract.call_args.kwargs["vdj_bpm"] == 144.0
+        assert extract.call_args.kwargs["segments"] is SEGMENTS
+        models.assert_called_once_with(SEGMENTS)
+        stored = json.loads(AnalysisCache(Path(cache_path)).get(track, FEATURES_ANALYSIS_TYPE))
+        assert stored == {"features": FEATURES, "models": MODELS}
+
+    def test_second_call_is_cached(self, track, cache_path, mocks):
+        load, extract, _ = mocks
+        analyze_features_single(track, None, cache_path)
+        res = analyze_features_single(track, None, cache_path)
+        assert res["status"] == "cached"
+        assert load.call_count == 1 and extract.call_count == 1
+
+    def test_missing_models_reuses_cached_features(self, track, cache_path, mocks):
+        load, extract, models = mocks
+        analyze_features_single(track, None, cache_path, with_models=False)
+        assert models.call_count == 0
+
+        res = analyze_features_single(track, None, cache_path, with_models=True)
+        assert res["status"] == "ok"
+        assert extract.call_count == 1  # signal features reused from cache
+        assert models.call_count == 1
+        assert res["entry"]["models"] == MODELS
+
+    def test_no_models_request_accepts_featureless_model_entry(self, track, cache_path, mocks):
+        analyze_features_single(track, None, cache_path, with_models=False)
+        res = analyze_features_single(track, None, cache_path, with_models=False)
+        assert res["status"] == "cached"
+
+    def test_force_recomputes(self, track, cache_path, mocks):
+        _, extract, _ = mocks
+        analyze_features_single(track, None, cache_path)
+        res = analyze_features_single(track, None, cache_path, force=True)
+        assert res["status"] == "ok"
+        assert extract.call_count == 2
+
+    def test_error_is_reported_not_raised(self, track, cache_path):
+        with patch(
+            "vdj_manager.analysis.audio_features.AudioFeatureExtractor.load_segments",
+            side_effect=RuntimeError("decode failed"),
+        ):
+            res = analyze_features_single(track, None, cache_path)
+        assert res["status"] == "error"
+        assert "decode failed" in res["error"]
+        assert AnalysisCache(Path(cache_path)).get(track, FEATURES_ANALYSIS_TYPE) is None
+
+
+class TestLoadCachedFeatures:
+    def test_corrupt_entry_returns_none(self, track, cache_path):
+        cache = AnalysisCache(Path(cache_path))
+        cache.put(track, FEATURES_ANALYSIS_TYPE, "{not json")
+        assert load_cached_features(cache, track) is None
+
+    def test_entry_without_features_returns_none(self, track, cache_path):
+        cache = AnalysisCache(Path(cache_path))
+        cache.put(track, FEATURES_ANALYSIS_TYPE, json.dumps({"models": {}}))
+        assert load_cached_features(cache, track) is None
+
+
+class TestRunModels:
+    def test_unavailable_suite_returns_none(self):
+        class Unavailable:
+            is_available = False
+
+        with patch(
+            "vdj_manager.analysis.model_suite.get_process_suite", return_value=Unavailable()
+        ):
+            assert feature_store._run_models(SEGMENTS) is None
+
+    def test_resamples_to_16k_and_concatenates(self):
+        seen = {}
+
+        class Suite:
+            is_available = True
+
+            def predict(self, audio):
+                seen["len"] = len(audio)
+                return MODELS
+
+        segs = ([np.zeros(22050, dtype=np.float32)] * 2, 22050, 100.0, [])
+        with patch("vdj_manager.analysis.model_suite.get_process_suite", return_value=Suite()):
+            assert feature_store._run_models(segs) == MODELS
+        assert seen["len"] == pytest.approx(32000, abs=10)

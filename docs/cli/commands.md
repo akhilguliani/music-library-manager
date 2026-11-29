@@ -175,6 +175,26 @@ Options:
 
 ## Analysis Commands (`analyze`)
 
+### `analyze features`
+
+Compute and cache the shared audio feature vector (`features:v2`) used by energy, mood and element scoring. Writes only to the analysis cache, never to `database.xml`; re-running resumes where it left off.
+
+```bash
+vdj-manager analyze features [OPTIONS]
+
+Options:
+  --sample N            Analyze N tracks spread across top-level folders
+  --seed N              Random seed for --sample (default 0)
+  --limit N             Analyze at most N tracks
+  --models/--no-models  Also run the Essentia model suite (default: on)
+  --force               Recompute even if cached
+  --workers N           Worker processes (default 4)
+  --report PATH         Write per-track features, model outputs and timing as JSON
+  --dry-run             Show eligible tracks and skip reasons only
+  --local               Use local database
+  --mynvme              Use MyNVMe database (default)
+```
+
 ### `analyze energy`
 
 Analyze tracks for energy levels.

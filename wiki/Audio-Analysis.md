@@ -2,6 +2,62 @@
 
 VDJ Manager provides AI-powered audio analysis for energy levels, mood classification, and Mixed In Key tag import.
 
+## Shared Feature Layer (`features:v2`)
+
+`analyze features` computes one feature vector per track and caches it in
+`~/.vdj_manager/analysis.db` under `analysis_type = "features:v2"`. Energy,
+mood and element scoring read from this cache, so audio is decoded and
+embedded only once per track. It never modifies `database.xml`.
+
+```bash
+vdj-manager analyze features --sample 200          # pilot spread across top-level folders
+vdj-manager analyze features                       # whole library (resumes; cached tracks skipped)
+vdj-manager analyze features --no-models           # signal features only (no essentia needed)
+vdj-manager analyze features --report pilot.json   # per-track features, models and timing
+```
+
+**What is sampled:** three 30 s windows at 15%, 50% and 80% of the track
+(intro, middle, late). Each per-window feature is stored as a mean *and* a
+standard deviation, so builds and drops show up (e.g. `loudness_std`,
+`loudness_per_window`).
+
+**Signal features** (librosa + numpy/scipy, soundfile-first decoding):
+
+| Feature | Meaning |
+|---------|---------|
+| `felt_tempo` | VirtualDJ BPM (cross-checked with librosa) folded by octaves into the dance range (default 58-116 BPM). `tempo_source` is `agree`, `vdj` or `librosa`; `tempo_fold` is 0.5 when a double-time BPM was halved |
+| `loudness_integrated`, `loudness_range` | BS.1770 gated loudness (LUFS, mono downmix +3 dB) and EBU-style loudness range (LU) |
+| `crest_db` | Peak-to-RMS ratio (dynamic range) |
+| `low_ratio_*` | Share of spectral energy below 150 Hz (bass weight) |
+| `onset_density_*` | Detected onsets per second |
+| `percussive_ratio_*` | Percussive share of energy (HPSS) |
+| `flatness_*`, `rolloff_*`, `centroid_*` | Noisiness, high-frequency rolloff, brightness |
+| `key`, `mode`, `mode_strength` | Krumhansl key estimate; `mode_strength` > 0 leans major, < 0 minor |
+
+**Model outputs** (Essentia, requires the `mood` extra; skipped otherwise):
+
+| Output | Model |
+|--------|-------|
+| `danceability`, `mood_happy`, `mood_sad`, `mood_relaxed`, `mood_aggressive`, `mood_party`, `mood_acoustic`, `mood_electronic` | Binary heads on Discogs-EffNet (probability of the positive class) |
+| `approachability`, `engagement` | Regression heads on Discogs-EffNet |
+| `mtg_jamendo` | All 56 MTG-Jamendo mood/theme scores |
+| `genre` | Discogs-400 styles: top 8 plus styles of interest (Zouk, Compas, Reggaeton, Dancehall, Afrobeat, Contemporary R&B, Neo Soul...) |
+| `valence`, `arousal` | emoMusic head on MSD-MusiCNN (1-9 scale; no valence/arousal head exists for Discogs-EffNet) |
+| `embedding` | Mean Discogs-EffNet embedding (1280-d, float16, base64) for future custom classifiers |
+
+**Track selection** (shared by all analysis commands that use it): tracks in
+the excluded folders (`Mafie Do-Not-Play music`, `Samples`, `Courses`,
+`Sets`, `Serato_Rec`, `VDJBackup`), shorter than 2 minutes, longer than 8
+minutes, non-audio files (`.zip`, `.vdjsample`, video) and missing files are
+skipped. Windows paths (`D:/...`) are resolved through the path mappings to
+local files; database entries are never changed.
+
+**Performance:** about 1.2 s wall-clock per track with 4 workers (decode
+0.3 s, signal features 1.2 s, models 1.4 s single-threaded). TensorFlow
+already uses every core, so more workers add memory (~1-1.7 GB each) without
+adding throughput. Workers that crash on an undecodable file are isolated and
+the run continues.
+
 ## Energy Analysis
 
 Calculate energy levels (1-10) for tracks using audio features:

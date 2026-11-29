@@ -91,6 +91,7 @@ DEFAULT_PATH_MAPPINGS = {
     "D:/deezer/": "/Volumes/MyNVMe/deezer/",
     "D:/All December 2022/": "/Volumes/MyNVMe/All December 2022/",
     "D:/Zoukables/": "/Volumes/MyNVMe/Zoukables/",
+    "D:/": "/Volumes/MyNVMe/",
     # Local database mappings (E:/ also maps to MyNVMe)
     "E:/Main/": "/Volumes/MyNVMe/Main/",
     "E:/": "/Volumes/MyNVMe/",
@@ -101,6 +102,43 @@ ENERGY_WEIGHTS = {
     "tempo": 0.35,
     "rms": 0.35,
     "spectral": 0.30,
+}
+
+# ---------------------------------------------------------------------------
+# Track selection for analysis (shared by features, energy, mood, elements)
+# ---------------------------------------------------------------------------
+
+# Folder names (case-insensitive, any path component) never analyzed or tagged.
+ANALYSIS_SKIP_FOLDERS = frozenset(
+    {
+        "mafie do-not-play music",
+        "samples",
+        "courses",
+        "sets",
+        "serato_rec",
+        "vdjbackup",
+    }
+)
+ANALYSIS_MIN_DURATION_S = 120.0  # skip tracks under 2 minutes
+ANALYSIS_MAX_DURATION_S = 480.0  # skip tracks over 8 minutes
+
+# ---------------------------------------------------------------------------
+# Shared audio feature layer ("features:v2")
+# ---------------------------------------------------------------------------
+
+FEATURE_CONFIG: dict = {
+    # Felt-tempo folding range [low, high). Must span at least one octave
+    # (high >= 2 * low) so every tempo folds into it.
+    "dance_tempo_range": (58.0, 116.0),
+    # Analysis windows as fractions of track length (intro, middle, late).
+    "segment_positions": (0.15, 0.5, 0.8),
+    "segment_seconds": 30.0,
+    "sample_rate": 22050,
+    # Upper edge of the "low end" band for the low-frequency energy ratio.
+    "low_freq_cutoff_hz": 150.0,
+    # librosa and VirtualDJ tempos agree if within this relative tolerance
+    # after octave correction.
+    "tempo_agreement_tolerance": 0.04,
 }
 
 # Normalization targets

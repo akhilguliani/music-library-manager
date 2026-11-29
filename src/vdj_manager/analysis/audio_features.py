@@ -1,10 +1,46 @@
-"""Audio feature extraction and Mixed In Key tag reader."""
+"""Audio feature extraction and Mixed In Key tag reader.
+
+Two extraction paths live here:
+
+* :meth:`AudioFeatureExtractor.extract_features` -- the original 6-feature
+  summary of the middle 60 s (kept for backward compatibility).
+* :meth:`AudioFeatureExtractor.extract_feature_vector` -- the shared
+  ``features:v2`` vector used by energy, mood and element scoring. It samples
+  intro, middle and late windows, keeps the mean *and* spread of each
+  per-window feature, and adds felt tempo, loudness, dynamics, low-end,
+  onset density, percussive/harmonic balance and a major/minor estimate.
+"""
+
+from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
+from ..config import FEATURE_CONFIG
+
 logger = logging.getLogger(__name__)
+
+FEATURES_VERSION = 2
+FEATURES_ANALYSIS_TYPE = f"features:v{FEATURES_VERSION}"
+
+# Per-window scalar features summarised as ``<name>_mean`` / ``<name>_std``.
+SEGMENT_FEATURES = (
+    "loudness",
+    "rms",
+    "low_ratio",
+    "onset_density",
+    "percussive_ratio",
+    "flatness",
+    "rolloff",
+    "centroid",
+)
+
+# Krumhansl-Kessler key profiles (index 0 = tonic).
+_MAJOR_PROFILE = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+_MINOR_PROFILE = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+PITCH_CLASSES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
 try:
     import librosa
@@ -23,6 +59,201 @@ try:
     MUTAGEN_AVAILABLE = True
 except ImportError:
     MUTAGEN_AVAILABLE = False
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers for the features:v2 vector (no I/O; unit-testable)
+# ---------------------------------------------------------------------------
+
+
+def fold_tempo(bpm: float, low: float, high: float) -> float:
+    """Fold ``bpm`` by octaves (x2 / /2) into ``[low, high)``.
+
+    If the range is narrower than an octave the result may land just outside
+    it; callers should configure ``high >= 2 * low``.
+    """
+    if bpm <= 0:
+        raise ValueError("bpm must be positive")
+    while bpm >= high:
+        bpm /= 2.0
+    while bpm < low:
+        bpm *= 2.0
+    return bpm
+
+
+def estimate_felt_tempo(
+    librosa_bpm: float | None,
+    vdj_bpm: float | None,
+    dance_range: tuple[float, float] = FEATURE_CONFIG["dance_tempo_range"],
+    tolerance: float = FEATURE_CONFIG["tempo_agreement_tolerance"],
+) -> tuple[float | None, str]:
+    """Return ``(felt_tempo, source)`` with half/double-time correction.
+
+    VirtualDJ's stored BPM (computed over the whole track) is preferred; the
+    librosa estimate (from the sampled windows) is used to confirm it, or on
+    its own when VirtualDJ has no BPM. Both are folded into ``dance_range``.
+
+    ``source`` is one of ``"agree"`` (both sources match after folding),
+    ``"vdj"`` (VirtualDJ only, or the two disagree), ``"librosa"`` or ``"none"``.
+    """
+    low, high = dance_range
+    vdj = fold_tempo(vdj_bpm, low, high) if vdj_bpm and vdj_bpm > 0 else None
+    lib = fold_tempo(librosa_bpm, low, high) if librosa_bpm and librosa_bpm > 0 else None
+    if vdj is not None and lib is not None:
+        return vdj, "agree" if abs(vdj - lib) / vdj <= tolerance else "vdj"
+    if vdj is not None:
+        return vdj, "vdj"
+    if lib is not None:
+        return lib, "librosa"
+    return None, "none"
+
+
+def segment_offsets(
+    duration: float,
+    positions: tuple[float, ...] = FEATURE_CONFIG["segment_positions"],
+    seconds: float = FEATURE_CONFIG["segment_seconds"],
+) -> list[tuple[float, float]]:
+    """Return ``(offset, length)`` windows centred on each fractional position.
+
+    Windows are clamped to the track; a track shorter than one window yields
+    a single window covering the whole track.
+    """
+    if duration <= seconds:
+        return [(0.0, max(duration, 0.0))]
+    windows = []
+    for pos in positions:
+        start = min(max(pos * duration - seconds / 2, 0.0), duration - seconds)
+        windows.append((round(start, 3), seconds))
+    return windows
+
+
+def _biquad(kind: str, fc: float, q: float, gain_db: float, sr: int):
+    """Return normalised (b, a) biquad coefficients (RBJ cookbook)."""
+    import numpy as np
+
+    a_lin = 10 ** (gain_db / 40)
+    w0 = 2 * math.pi * fc / sr
+    cos_w0, alpha = math.cos(w0), math.sin(w0) / (2 * q)
+    if kind == "high_shelf":
+        sq = 2 * math.sqrt(a_lin) * alpha
+        b = [
+            a_lin * ((a_lin + 1) + (a_lin - 1) * cos_w0 + sq),
+            -2 * a_lin * ((a_lin - 1) + (a_lin + 1) * cos_w0),
+            a_lin * ((a_lin + 1) + (a_lin - 1) * cos_w0 - sq),
+        ]
+        a = [
+            (a_lin + 1) - (a_lin - 1) * cos_w0 + sq,
+            2 * ((a_lin - 1) - (a_lin + 1) * cos_w0),
+            (a_lin + 1) - (a_lin - 1) * cos_w0 - sq,
+        ]
+    else:  # high_pass
+        b = [(1 + cos_w0) / 2, -(1 + cos_w0), (1 + cos_w0) / 2]
+        a = [1 + alpha, -2 * cos_w0, 1 - alpha]
+    return np.array(b) / a[0], np.array(a) / a[0]
+
+
+def k_weight(y, sr: int):
+    """Apply the ITU-R BS.1770 K-weighting pre-filter to mono samples."""
+    from scipy.signal import lfilter
+
+    b1, a1 = _biquad("high_shelf", 1681.9744509555319, 0.7071752369554193, 3.99984385397, sr)
+    b2, a2 = _biquad("high_pass", 38.13547087613982, 0.5003270373253953, 0.0, sr)
+    return lfilter(b2, a2, lfilter(b1, a1, y))
+
+
+# Mono downmix of a (correlated) stereo track reads ~3 dB below the stereo
+# BS.1770 measurement; add it back so values sit near real LUFS readings.
+_STEREO_CORRECTION_DB = 10 * math.log10(2)
+
+
+def _block_powers(kw, sr: int, block_s: float, hop_s: float):
+    import numpy as np
+
+    block, hop = int(block_s * sr), int(hop_s * sr)
+    if len(kw) < block:
+        return np.array([np.mean(kw**2)]) if len(kw) else np.array([])
+    n = 1 + (len(kw) - block) // hop
+    idx = np.arange(block)[None, :] + hop * np.arange(n)[:, None]
+    return np.mean(kw[idx] ** 2, axis=1)
+
+
+def _power_to_lufs(z) -> float:
+    return -0.691 + 10 * math.log10(max(float(z), 1e-12)) + _STEREO_CORRECTION_DB
+
+
+def integrated_loudness(y, sr: int) -> float:
+    """Gated integrated loudness (BS.1770-4) of mono samples, in LUFS.
+
+    Returns -70.0 for silence.
+    """
+    import numpy as np
+
+    z = _block_powers(k_weight(y, sr), sr, 0.4, 0.1)
+    if not len(z):
+        return -70.0
+    z = z[[_power_to_lufs(v) > -70.0 for v in z]]
+    if not len(z):
+        return -70.0
+    rel_gate = _power_to_lufs(np.mean(z)) - 10.0
+    gated = z[[_power_to_lufs(v) > rel_gate for v in z]]
+    return round(_power_to_lufs(np.mean(gated if len(gated) else z)), 2)
+
+
+def loudness_range(segments: list, sr: int) -> float:
+    """EBU R128-style loudness range (LU) over short-term (3 s) windows.
+
+    Computed across all sampled windows together so the difference between
+    a quiet intro and a loud drop shows up.
+    """
+    import numpy as np
+
+    st = [
+        _power_to_lufs(v)
+        for seg in segments
+        for v in _block_powers(k_weight(seg, sr), sr, 3.0, 1.0)
+    ]
+    st = [v for v in st if v > -70.0]
+    if len(st) < 2:
+        return 0.0
+    mean_power = np.mean([10 ** ((v - _STEREO_CORRECTION_DB + 0.691) / 10) for v in st])
+    rel_gate = _power_to_lufs(mean_power) - 20.0
+    st = [v for v in st if v > rel_gate]
+    if len(st) < 2:
+        return 0.0
+    return round(float(np.percentile(st, 95) - np.percentile(st, 10)), 2)
+
+
+def estimate_mode(chroma_sum) -> dict[str, Any]:
+    """Krumhansl-Schmuckler key estimate from a 12-bin chroma vector.
+
+    Returns ``{"key": "A", "mode": "minor", "mode_strength": float}`` where
+    ``mode_strength`` is (best major r) - (best minor r): positive leans
+    major, negative leans minor.
+    """
+    import numpy as np
+
+    chroma = np.asarray(chroma_sum, dtype=float)
+    if chroma.shape != (12,) or not np.any(chroma):
+        return {"key": None, "mode": None, "mode_strength": 0.0}
+    major = np.array(_MAJOR_PROFILE)
+    minor = np.array(_MINOR_PROFILE)
+    maj_r = [float(np.corrcoef(chroma, np.roll(major, k))[0, 1]) for k in range(12)]
+    min_r = [float(np.corrcoef(chroma, np.roll(minor, k))[0, 1]) for k in range(12)]
+    best_maj, best_min = int(np.argmax(maj_r)), int(np.argmax(min_r))
+    is_major = maj_r[best_maj] >= min_r[best_min]
+    return {
+        "key": PITCH_CLASSES[best_maj if is_major else best_min],
+        "mode": "major" if is_major else "minor",
+        "mode_strength": round(maj_r[best_maj] - min_r[best_min], 4),
+    }
+
+
+def summarize(values: list[float]) -> tuple[float, float]:
+    """Return (mean, population std) of per-window values."""
+    import numpy as np
+
+    arr = np.asarray(values, dtype=float)
+    return float(arr.mean()), float(arr.std())
 
 
 class AudioFeatureExtractor:
@@ -118,6 +349,155 @@ class AudioFeatureExtractor:
         }
 
         return features
+
+    # ------------------------------------------------------------------
+    # features:v2
+    # ------------------------------------------------------------------
+
+    def load_segments(
+        self, file_path: str, config: dict | None = None
+    ) -> tuple[list, int, float, list[tuple[float, float]]]:
+        """Decode the intro/middle/late analysis windows of a track.
+
+        soundfile is tried first (WAV/FLAC/OGG/MP3 via libsndfile, seeking
+        per window without spawning subprocesses); other formats fall back to
+        a single librosa decode that is then sliced.
+
+        Returns:
+            ``(segments, sample_rate, track_duration, windows)``
+        """
+        import soundfile as sf
+
+        cfg = {**FEATURE_CONFIG, **(config or {})}
+        target_sr = int(cfg["sample_rate"])
+        try:
+            info = sf.info(file_path)
+            duration = float(info.duration)
+            windows = segment_offsets(duration, cfg["segment_positions"], cfg["segment_seconds"])
+            segments = []
+            with sf.SoundFile(file_path) as f:
+                for offset, length in windows:
+                    f.seek(int(offset * f.samplerate))
+                    data = f.read(int(length * f.samplerate), dtype="float32", always_2d=True)
+                    mono = data.mean(axis=1)
+                    if f.samplerate != target_sr:
+                        mono = librosa.resample(mono, orig_sr=f.samplerate, target_sr=target_sr)
+                    segments.append(mono)
+            return segments, target_sr, duration, windows
+        except Exception as e:
+            logger.debug("soundfile failed for %s, falling back to librosa: %s", file_path, e)
+
+        y, _ = librosa.load(file_path, sr=target_sr, mono=True)
+        sr = target_sr
+        duration = len(y) / sr
+        windows = segment_offsets(duration, cfg["segment_positions"], cfg["segment_seconds"])
+        segments = [y[int(o * sr) : int((o + n) * sr)] for o, n in windows]
+        return segments, sr, duration, windows
+
+    def segment_features(self, y, sr: int, config: dict | None = None) -> dict[str, Any]:
+        """Compute per-window features from one decoded window.
+
+        A single STFT is shared by the spectral, low-end, HPSS, onset and
+        chroma computations.
+
+        Returns per-window scalars plus ``tempo``, ``peak`` and a 12-bin
+        ``chroma`` sum used for the track-level summary.
+        """
+        cfg = {**FEATURE_CONFIG, **(config or {})}
+        seconds = max(len(y) / sr, 1e-6)
+        stft = librosa.stft(y, n_fft=2048, hop_length=512)
+        power = np.abs(stft) ** 2
+        freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
+        total = float(power.sum()) or 1e-12
+
+        # HPSS on a reduced grid (every other frame, bins below 8 kHz, smaller
+        # median kernel): ~5x faster than full-resolution HPSS. The ratio
+        # reads a few points higher but preserves ordering between tracks,
+        # which is all the percentile-calibrated scorers need.
+        mag = np.sqrt(power)
+        harmonic, percussive = librosa.decompose.hpss(mag[freqs < 8000][:, ::2], kernel_size=17)
+        h_pow = float((harmonic**2).sum())
+        p_pow = float((percussive**2).sum())
+
+        mel = librosa.feature.melspectrogram(S=power, sr=sr)
+        onset_env = librosa.onset.onset_strength(S=librosa.power_to_db(mel), sr=sr)
+        onsets = librosa.onset.onset_detect(onset_envelope=onset_env, sr=sr)
+        tempo = librosa.feature.tempo(onset_envelope=onset_env, sr=sr)
+
+        return {
+            "loudness": integrated_loudness(y, sr),
+            "rms": float(np.sqrt(np.mean(y**2))) if len(y) else 0.0,
+            "low_ratio": float(power[freqs < cfg["low_freq_cutoff_hz"]].sum()) / total,
+            "onset_density": len(onsets) / seconds,
+            "percussive_ratio": p_pow / ((h_pow + p_pow) or 1e-12),
+            "flatness": float(np.mean(librosa.feature.spectral_flatness(S=mag))),
+            "rolloff": float(np.mean(librosa.feature.spectral_rolloff(S=mag, sr=sr))),
+            "centroid": float(np.mean(librosa.feature.spectral_centroid(S=mag, sr=sr))),
+            "tempo": float(np.atleast_1d(tempo)[0]),
+            "peak": float(np.max(np.abs(y))) if len(y) else 0.0,
+            "chroma": librosa.feature.chroma_stft(S=power, sr=sr).sum(axis=1),
+        }
+
+    def extract_feature_vector(
+        self,
+        file_path: str,
+        vdj_bpm: float | None = None,
+        config: dict | None = None,
+        segments: tuple[list, int, float, list[tuple[float, float]]] | None = None,
+    ) -> dict[str, Any]:
+        """Extract the shared ``features:v2`` vector for one track.
+
+        Args:
+            file_path: Local path to the audio file.
+            vdj_bpm: BPM VirtualDJ stored in ``Scan`` (actual BPM, not
+                seconds-per-beat), used for half/double-time correction.
+            config: Overrides for :data:`FEATURE_CONFIG`.
+            segments: Pre-decoded output of :meth:`load_segments` (lets the
+                caller reuse the same audio for model inference).
+
+        Returns:
+            JSON-serialisable dict; see :data:`SEGMENT_FEATURES` for the
+            ``<name>_mean`` / ``<name>_std`` keys.
+        """
+        cfg = {**FEATURE_CONFIG, **(config or {})}
+        segs, sr, duration, windows = segments or self.load_segments(file_path, cfg)
+        per_window = [self.segment_features(seg, sr, cfg) for seg in segs if len(seg)]
+        if not per_window:
+            raise ValueError(f"No decodable audio in {file_path}")
+
+        vector: dict[str, Any] = {
+            "version": FEATURES_VERSION,
+            "duration": round(duration, 2),
+            "windows": [[o, n] for o, n in windows],
+        }
+        for name in SEGMENT_FEATURES:
+            mean, std = summarize([w[name] for w in per_window])
+            vector[f"{name}_mean"] = round(mean, 5)
+            vector[f"{name}_std"] = round(std, 5)
+        vector["loudness_per_window"] = [w["loudness"] for w in per_window]
+
+        whole = np.concatenate(segs)
+        vector["loudness_integrated"] = integrated_loudness(whole, sr)
+        vector["loudness_range"] = loudness_range(segs, sr)
+        rms = float(np.sqrt(np.mean(whole**2))) or 1e-12
+        vector["crest_db"] = round(20 * math.log10(max(w["peak"] for w in per_window) / rms), 2)
+
+        librosa_bpm = float(np.median([w["tempo"] for w in per_window]))
+        felt, source = estimate_felt_tempo(
+            librosa_bpm, vdj_bpm, tuple(cfg["dance_tempo_range"]), cfg["tempo_agreement_tolerance"]
+        )
+        base = vdj_bpm if source in ("agree", "vdj") else librosa_bpm
+        vector.update(
+            {
+                "tempo_librosa": round(librosa_bpm, 2),
+                "tempo_vdj": round(vdj_bpm, 2) if vdj_bpm else None,
+                "felt_tempo": round(felt, 2) if felt else None,
+                "tempo_source": source,
+                "tempo_fold": round(felt / base, 3) if felt and base else None,
+            }
+        )
+        vector.update(estimate_mode(np.sum([w["chroma"] for w in per_window], axis=0)))
+        return vector
 
     def _extract_tempo(self, y: np.ndarray, sr: int) -> float:
         """Extract tempo (BPM)."""

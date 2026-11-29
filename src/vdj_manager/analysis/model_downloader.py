@@ -1,7 +1,14 @@
-"""Auto-download Essentia model files for MTG-Jamendo mood analysis.
+"""Auto-download Essentia model files to ~/.vdj_manager/models/ on first use.
 
-Downloads the EffNet-Discogs embedding model and MTG-Jamendo MoodTheme
-classification head to ~/.vdj_manager/models/ on first use.
+Two embedding models feed every classifier head:
+
+* Discogs-EffNet -- MTG-Jamendo mood/theme, Discogs-400 genre/style, and the
+  binary mood / danceability / approachability / engagement heads.
+* MSD-MusiCNN -- the emoMusic valence/arousal regression head (no
+  valence/arousal head is published for Discogs-EffNet).
+
+Each head's metadata JSON is downloaded next to its ``.pb`` file so class
+order is read from the model rather than hard-coded.
 """
 
 from __future__ import annotations
@@ -32,6 +39,62 @@ CLASSIFIER_MODEL = {
     ),
     "sha256": None,
 }
+
+
+def _head(folder: str, name: str) -> dict:
+    """Registry entry for a classification head (graph + metadata JSON)."""
+    stem = f"{_BASE_URL}/classification-heads/{folder}/{name}"
+    return {"filename": f"{name}.pb", "url": f"{stem}.pb", "meta_url": f"{stem}.json"}
+
+
+# Every model the features:v2 suite can use, keyed by short name.
+MODEL_REGISTRY: dict[str, dict] = {
+    "effnet": EMBEDDING_MODEL,
+    "musicnn": {
+        "filename": "msd-musicnn-1.pb",
+        "url": f"{_BASE_URL}/feature-extractors/musicnn/msd-musicnn-1.pb",
+    },
+    "mtg_jamendo": {
+        **CLASSIFIER_MODEL,
+        "meta_url": CLASSIFIER_MODEL["url"].replace(".pb", ".json"),  # type: ignore[union-attr]
+    },
+    "genre_discogs400": _head("genre_discogs400", "genre_discogs400-discogs-effnet-1"),
+    "danceability": _head("danceability", "danceability-discogs-effnet-1"),
+    "mood_happy": _head("mood_happy", "mood_happy-discogs-effnet-1"),
+    "mood_sad": _head("mood_sad", "mood_sad-discogs-effnet-1"),
+    "mood_relaxed": _head("mood_relaxed", "mood_relaxed-discogs-effnet-1"),
+    "mood_aggressive": _head("mood_aggressive", "mood_aggressive-discogs-effnet-1"),
+    "mood_party": _head("mood_party", "mood_party-discogs-effnet-1"),
+    "mood_acoustic": _head("mood_acoustic", "mood_acoustic-discogs-effnet-1"),
+    "mood_electronic": _head("mood_electronic", "mood_electronic-discogs-effnet-1"),
+    "approachability": _head("approachability", "approachability_regression-discogs-effnet-1"),
+    "engagement": _head("engagement", "engagement_regression-discogs-effnet-1"),
+    "emomusic": _head("emomusic", "emomusic-msd-musicnn-2"),
+}
+
+
+def ensure_models(names: list[str]) -> dict[str, tuple[Path, Path | None]]:
+    """Download the named registry models (and metadata JSON) if missing.
+
+    Returns:
+        ``{name: (graph_path, metadata_path_or_None)}``
+
+    Raises:
+        KeyError: Unknown model name.
+        OSError: If a download fails.
+    """
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, tuple[Path, Path | None]] = {}
+    for name in names:
+        info = MODEL_REGISTRY[name]
+        graph = _ensure_single_model(info)
+        meta = None
+        if info.get("meta_url"):
+            meta = _ensure_single_model(
+                {"filename": info["filename"].replace(".pb", ".json"), "url": info["meta_url"]}
+            )
+        paths[name] = (graph, meta)
+    return paths
 
 
 def models_available() -> bool:
