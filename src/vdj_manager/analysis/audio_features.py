@@ -62,6 +62,10 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 
+# Less decoded audio than this fails the track (truncated/corrupt file).
+MIN_DECODED_SECONDS = 10.0
+
+
 def fold_tempo(bpm: float, low: float, high: float) -> float:
     """Fold ``bpm`` by octaves (x2 / /2) into ``[low, high)``.
 
@@ -456,6 +460,11 @@ class AudioFeatureExtractor:
         segs = [seg for seg in segs if len(seg)]
         if not segs:
             raise ValueError(f"No decodable audio in {file_path}")
+        decoded_s = sum(len(seg) for seg in segs) / sr
+        if decoded_s < MIN_DECODED_SECONDS:
+            # Truncated/corrupt files: features (and the models, which need
+            # a few seconds) would describe a fragment, not the track.
+            raise ValueError(f"Only {decoded_s:.1f}s of decodable audio (damaged file?)")
         if not any(np.any(seg) for seg in segs):
             # Damaged rips decode as digital silence (ffmpeg agrees); fail
             # with a clear reason instead of a log-of-zero error later.

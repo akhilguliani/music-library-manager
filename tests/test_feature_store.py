@@ -98,6 +98,17 @@ class TestAnalyzeFeaturesSingle:
         assert res["status"] == "ok"
         assert extract.call_count == 2
 
+    def test_empty_exception_message_uses_type_name(self, track, cache_path):
+        class NoBackendError(Exception):
+            pass
+
+        with patch(
+            "vdj_manager.analysis.audio_features.AudioFeatureExtractor.load_segments",
+            side_effect=NoBackendError(),
+        ):
+            res = analyze_features_single(track, None, cache_path)
+        assert res["status"] == "error" and res["error"] == "NoBackendError"
+
     def test_error_is_reported_not_raised(self, track, cache_path):
         with patch(
             "vdj_manager.analysis.audio_features.AudioFeatureExtractor.load_segments",

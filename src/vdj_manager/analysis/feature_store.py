@@ -154,8 +154,9 @@ def analyze_features_single(
             },
         )
     except Exception as e:
-        logger.warning("Feature extraction failed for %s: %s", local_path, e)
-        result["error"] = str(e)
+        error = str(e) or type(e).__name__  # e.g. audioread's NoBackendError
+        logger.warning("Feature extraction failed for %s: %s", local_path, error)
+        result["error"] = error
     return result
 
 

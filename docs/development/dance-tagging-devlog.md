@@ -199,6 +199,13 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
   - 3 MP3s with no decodable audio, 1 empty error, and 1 transient decode
     error ("list has no mean") that succeeds on re-run.
 - Full single-process test suite: 1442 passed once the run finished.
+- Follow-up: 226 entries cached before the vocal heads existed are now
+  detected as stale (`model_output_keys`) and upgraded on a plain resume.
+  The remaining two failures were also damaged files: one MP3 decodes for
+  only 0.7 s (now rejected below `MIN_DECODED_SECONDS` = 10), and one is a
+  broken MP4/DASH fragment named `.mp3` (the error now shows
+  `NoBackendError` instead of a blank message). Final: 15,195 tracks with
+  complete features, 9 damaged files listed for replacement.
 
 ## Commits
 

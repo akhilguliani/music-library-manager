@@ -215,6 +215,14 @@ class TestFeatureVector:
     def test_all_silent_windows_raise_clear_error(self):
         # Regression: damaged WAV rips decode as digital silence and used to
         # fail with "math domain error" from log10(0) in crest_db.
-        silent = ([np.zeros(SR, dtype=np.float32)] * 3, SR, 180.0, [(0.0, 1.0)] * 3)
+        silent = ([np.zeros(30 * SR, dtype=np.float32)] * 3, SR, 180.0, [(0.0, 30.0)] * 3)
         with pytest.raises(ValueError, match="Silent audio"):
             AudioFeatureExtractor().extract_feature_vector("x.wav", segments=silent)
+
+    def test_truncated_audio_raises_clear_error(self):
+        # Regression: a corrupt MP3 decoded to 0.7 s and crashed the model
+        # suite with "'list' object has no attribute 'mean'".
+        tone = np.sin(np.arange(SR) * 0.1).astype(np.float32)
+        short = ([tone, np.zeros(0, dtype=np.float32)], SR, 400.0, [(45.0, 30.0)] * 2)
+        with pytest.raises(ValueError, match="decodable audio"):
+            AudioFeatureExtractor().extract_feature_vector("x.mp3", segments=short)
