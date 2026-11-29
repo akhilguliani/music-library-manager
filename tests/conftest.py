@@ -42,3 +42,30 @@ def _qt_cleanup():
     # Force garbage collection to release any Qt wrappers whose
     # C++ counterparts are still alive
     gc.collect()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Tear down leftover Qt widgets before interpreter shutdown.
+
+    Tests create panels without explicitly destroying them. If those widgets
+    are still alive at interpreter exit, Python finalizes wrappers in arbitrary
+    order and newer PySide6 releases (6.12+) abort or segfault with
+    "shared QObject was deleted directly". Destroying them here, while the
+    QApplication is still valid, makes shutdown deterministic.
+    """
+    try:
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        return
+
+    app = QCoreApplication.instance()
+    if app is None:
+        return
+    if isinstance(app, QApplication):
+        for widget in QApplication.topLevelWidgets():
+            widget.close()
+            widget.deleteLater()
+    app.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
