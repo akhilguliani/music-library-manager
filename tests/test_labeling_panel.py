@@ -155,3 +155,41 @@ def test_switching_tasks_removes_old_option_buttons(qapp, tmp_path):
     QCoreApplication.processEvents()
     option_texts = [b.text() for b in panel.findChildren(QPushButton) if b.text().startswith("[")]
     assert option_texts == ["[1] Earth", "[2] Water", "[3] None"]
+
+
+def test_keys_inside_main_window_are_not_ambiguous(qapp, tmp_path):
+    """Regression: Space was registered twice (main window + panel), so Qt
+    treated it as ambiguous and ran neither: nothing played. (A test window
+    is not active under pytest on macOS, so check the wiring, not key events.)"""
+    from collections import Counter
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QShortcut
+
+    from vdj_manager.ui.main_window import MainWindow
+
+    window = MainWindow()
+    panel = window.labeling_panel
+    panel.autoplay_check.setChecked(False)  # no real VLC/waveform work
+    window_keys = Counter(
+        s.key().toString()
+        for s in window.findChildren(QShortcut)
+        if s.parent() is window and s.key().toString()
+    )
+    panel_keys = Counter(s.key().toString() for s in panel.findChildren(QShortcut))
+    assert not set(window_keys) & set(panel_keys)
+    assert all(n == 1 for n in panel_keys.values())
+
+    calls = []
+    panel.toggle_play = lambda: calls.append("panel")
+    window._playback_bridge.toggle_play_pause = lambda: calls.append("bridge")
+    window._navigation.navigate_to("Labeling")
+    window._on_play_pause_shortcut()
+    window._navigation.navigate_to("Player")
+    window._on_play_pause_shortcut()
+    assert calls == ["panel", "bridge"]
+    panel._store = _store(tmp_path)
+    panel.set_database(_db())
+    panel.open_task("check")
+    assert all(b.focusPolicy() == Qt.FocusPolicy.NoFocus for b in panel._option_buttons)
+    window.close()

@@ -449,6 +449,10 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   and seek did nothing (engine stayed PLAYING while VLC sat in Ended). The
   engine now stops when nothing follows; play reloads, seek reloads at the
   position. Affected every tab, not only Labeling.
+- Space did nothing in the Labeling tab: it was registered by both the main
+  window and the panel, so Qt treated it as ambiguous and ran neither. The
+  main window's Space now calls the panel's `toggle_play()` while Labeling
+  is shown; option buttons take no keyboard focus.
 
 ## Resume checkpoint (2026-11-29 14:00)
 

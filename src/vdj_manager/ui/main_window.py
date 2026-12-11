@@ -304,7 +304,11 @@ class MainWindow(QMainWindow):
 
     def _on_play_pause_shortcut(self) -> None:
         """Handle Space shortcut — only toggle play/pause when not typing."""
-        if not self._is_text_input_focused():
+        if self._is_text_input_focused():
+            return
+        if self._panel_stack.currentWidget() is self.labeling_panel:
+            self.labeling_panel.toggle_play()  # (re)loads the card's track if needed
+        else:
             self._playback_bridge.toggle_play_pause()
 
     def _on_shortcuts_shortcut(self) -> None:

@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1532 tests)
+pytest tests/ -v                    # Run all tests (1533 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -164,6 +164,7 @@ vdj_manager/
 - `label_queues.BUILDERS` registers builders (`fn(ctx: LabelContext, **params)`, `params` defaults, `choices`, `needs` = ""/"inputs"/"model"); the GUI dialog is generated from it; `needs="model"` loads `elements.current_model()` (stored-or-fit, shared with `prepare_elements`)
 - Elements trains on `training_labels(seeds, answers_by_source("elements"), candidates)`: answers override seed lists, `"none"` = negative for every element; model key includes `labels_fingerprint`, so new answers force a refit
 - `LabelStore` and `TagHistory` share `tag_history.sqlite_connection()` / `open_store()`
+- Never register a key the main window already owns (Space): duplicate QShortcuts are ambiguous and Qt runs neither; the main window routes Space to `labeling_panel.toggle_play()`
 - conftest redirects `labels.LABELS_DB` to tmp for every test; `files remap` calls `LabelStore().remap_path`
 
 **VDJ folder export (Phase 5):**

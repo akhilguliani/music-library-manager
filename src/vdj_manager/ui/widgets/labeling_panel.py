@@ -227,6 +227,7 @@ class LabelingPanel(QWidget):
         self.autoplay_check.setChecked(self._bridge is not None)
         self.autoplay_check.setEnabled(self._bridge is not None)
         for w in (self.back_btn, self.skip_btn, self.play_btn, self.jump_btn, self.autoplay_check):
+            w.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             controls.addWidget(w)
         controls.addStretch()
         right.addLayout(controls)
@@ -235,11 +236,13 @@ class LabelingPanel(QWidget):
         self._set_card_enabled(False)
 
     def _setup_shortcuts(self) -> None:
+        # Space is the main window's play/pause shortcut, which calls
+        # toggle_play() while this panel is shown (a second Space shortcut
+        # here would make the key ambiguous, and Qt then runs neither).
         ctx = Qt.ShortcutContext.WidgetWithChildrenShortcut
         for key, slot in (
             ("S", lambda: self.answer(SKIP)),
             ("Backspace", self.go_back),
-            ("Space", self.toggle_play),
             ("J", self.jump),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
@@ -330,6 +333,7 @@ class LabelingPanel(QWidget):
             btn = QPushButton(f"[{opt.key}] {opt.text}")
             btn.setMinimumHeight(44)
             btn.setCheckable(True)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keys never re-click an answer
             btn.clicked.connect(lambda _=False, v=opt.value: self.answer(v))
             self.options_row.addWidget(btn)
             self._option_buttons.append(btn)
