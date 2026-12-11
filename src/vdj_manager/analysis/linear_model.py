@@ -124,7 +124,7 @@ class LinearModel:
     scale: list[float]
     coef: list[list[float]]  # (features, outputs) on standardised inputs
     intercept: list[float]
-    alpha: float
+    alpha: float  # fit_linear_per_output: the largest; per-output alphas are returned
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -145,6 +145,25 @@ class LinearModel:
         return out
 
 
+def _cv_design(train: list[TrackInput], y: np.ndarray, alphas, folds: int, seed: int):
+    """Standardised design, its gram matrix and out-of-fold scores per alpha."""
+    keys, emb_dim, z, center, scale = standardised_design(train)
+    gram = z.T @ z
+    return keys, emb_dim, z, center, scale, gram, ridge_oof(z, y, gram, alphas, folds, seed)
+
+
+def _linear_model(keys, emb_dim, center, scale, coef, mu, alpha: float) -> LinearModel:
+    return LinearModel(
+        keys=keys,
+        emb_dim=emb_dim,
+        center=[float(v) for v in center],
+        scale=[float(v) for v in scale],
+        coef=coef.tolist(),
+        intercept=[float(v) for v in mu],
+        alpha=alpha,
+    )
+
+
 def fit_linear(
     train: list[TrackInput],
     y: np.ndarray,
@@ -156,23 +175,38 @@ def fit_linear(
 ) -> tuple[LinearModel, np.ndarray, float]:
     """Fit ridge on ``train`` against ``y`` (n, outputs); alpha by the best
     cross-validated ``metric``. Returns (model, out-of-fold scores, metric)."""
-    keys, emb_dim, z, center, scale = standardised_design(train)
-    gram = z.T @ z
-    oof = ridge_oof(z, y, gram, alphas, folds, seed)
+    keys, emb_dim, z, center, scale, gram, oof = _cv_design(train, y, alphas, folds, seed)
     results = [metric(o, y) for o in oof]
     best = int(np.nanargmax(results))
     mu = y.mean(axis=0)
     coef = ridge_coefs(gram, z.T @ (y - mu), [alphas[best]])[0]
-    model = LinearModel(
-        keys=keys,
-        emb_dim=emb_dim,
-        center=[float(v) for v in center],
-        scale=[float(v) for v in scale],
-        coef=coef.tolist(),
-        intercept=[float(v) for v in mu],
-        alpha=alphas[best],
-    )
+    model = _linear_model(keys, emb_dim, center, scale, coef, mu, alphas[best])
     return model, oof[best], results[best]
+
+
+def fit_linear_per_output(
+    train: list[TrackInput],
+    y: np.ndarray,
+    *,
+    alphas: tuple[float, ...] = ALPHAS,
+    folds: int = 5,
+    seed: int = 0,
+) -> tuple[LinearModel, np.ndarray, list[float], list[float]]:
+    """Like ``fit_linear`` with binary outputs, but each output gets its own
+    alpha (best cross-validated AUC). Returns (model, oof scores, AUCs, alphas)."""
+    keys, emb_dim, z, center, scale, gram, oof = _cv_design(train, y, alphas, folds, seed)
+    aucs = np.array([[auc(o[:, j], y[:, j]) for j in range(y.shape[1])] for o in oof])
+    best = np.nanargmax(np.nan_to_num(aucs, nan=-1.0), axis=0)
+    mu = y.mean(axis=0)
+    rhs = z.T @ (y - mu)
+    coef = np.empty((z.shape[1], y.shape[1]))
+    for a in np.unique(best):
+        cols = np.flatnonzero(best == a)
+        coef[:, cols] = ridge_coefs(gram, rhs[:, cols], [alphas[a]])[0]
+    chosen = [alphas[a] for a in best]
+    model = _linear_model(keys, emb_dim, center, scale, coef, mu, max(chosen))
+    best_oof = np.stack([oof[a][:, j] for j, a in enumerate(best)], axis=1)
+    return model, best_oof, [float(aucs[a, j]) for j, a in enumerate(best)], chosen
 
 
 def share_offsets(

@@ -17,7 +17,7 @@ import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from ..core.models import Song
 from .audio_features import FEATURES_ANALYSIS_TYPE
@@ -31,12 +31,19 @@ from .dance_vocab import (
     models_fingerprint,
 )
 from .feature_store import load_cached_batch
+from .linear_model import TrackInput
 from .tag_history import TagHistory
 from .user2_tags import User2Plan, plan_user2
 
-if TYPE_CHECKING:
-    from .elements import ElementModel
-    from .style import StyleModel
+
+class Calibrated(Protocol):
+    """What a stored model needs (dance Calibration, ElementModel, ...)."""
+
+    n_tracks: int
+
+    def key(self) -> tuple[str, str, str]: ...
+
+    def to_dict(self) -> dict[str, Any]: ...
 
 
 @dataclass
@@ -51,7 +58,7 @@ class VocabRun:
     vocab: Vocabulary
     models: list[str]
     strictness: float
-    calibration: Calibration | ElementModel | StyleModel
+    calibration: Calibrated  # commands narrow with isinstance
     calibration_id: int
     newly_calibrated: bool
     with_features: int  # tracks in scope that have model outputs
@@ -130,6 +137,38 @@ def cached_calibration(
         return from_dict(stored[1]), stored[0], False
     model = fit()
     return model, history.save_calibration(model.key(), model.n_tracks, model.to_dict()), True
+
+
+def cached_model_with_inputs(
+    history: TagHistory,
+    key: tuple[str, str, str],
+    from_dict: Callable[[dict], Any],
+    fit: Callable[[dict[str, TrackInput]], Any],
+    cache,
+    fit_paths: list[str],
+    scope_paths: list[str],
+    *,
+    recalibrate: bool = False,
+) -> tuple[Any, int, bool, dict[str, TrackInput]]:
+    """``cached_calibration`` for models fitted on features:v2 inputs:
+    ``fit(inputs of fit_paths)`` runs only when no model is stored; returns
+    ``(model, model_id, newly_fitted, inputs of scope_paths)`` reading each
+    vector once."""
+    from .energy_scale import load_inputs
+
+    loaded: dict[str, TrackInput] = {}
+
+    def fit_loaded() -> Any:
+        loaded.update(load_inputs(cache, fit_paths, with_mik=False))
+        return fit(loaded)
+
+    model, model_id, newly = cached_calibration(
+        history, key, from_dict, fit_loaded, recalibrate=recalibrate
+    )
+    missing = [p for p in scope_paths if p not in loaded]
+    if missing:
+        loaded.update(load_inputs(cache, missing, with_mik=False))
+    return model, model_id, newly, {p: loaded[p] for p in scope_paths if p in loaded}
 
 
 def plan_tracks(

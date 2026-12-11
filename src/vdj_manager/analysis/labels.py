@@ -84,6 +84,11 @@ def make_options(values: list[str]) -> list[LabelOption]:
     ]
 
 
+def norm_tag(tag: str) -> str:
+    """``"Tribal"`` / ``"#Tribal"`` -> ``"#tribal"`` (how tags are compared)."""
+    return f"#{tag.lstrip('#').lower()}"
+
+
 class LabelStore:
     """SQLite-backed label tasks, queues and answers."""
 
@@ -195,6 +200,22 @@ class LabelStore:
                 (kind, SKIP),
             ).fetchall()
         return {r["file_path"]: r["value"] for r in rows}  # later tasks override
+
+    def answers_by_tag(self, kind: str = "hashtag") -> dict[str, dict[str, str]]:
+        """``{"#tag": {file_path: answer}}`` over tasks of ``kind`` whose source
+        names a ``tag`` (newest task wins), in one query."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT json_extract(t.source, '$.tag') AS tag, a.file_path, a.value "
+                "FROM answers a JOIN tasks t ON t.name = a.task "
+                "WHERE json_extract(t.source, '$.kind') = ? AND a.value != ? "
+                "AND json_extract(t.source, '$.tag') IS NOT NULL ORDER BY t.created_at, t.name",
+                (kind, SKIP),
+            ).fetchall()
+        out: dict[str, dict[str, str]] = {}
+        for r in rows:
+            out.setdefault(norm_tag(r["tag"]), {})[r["file_path"]] = r["value"]
+        return out
 
     def progress(self) -> dict[str, tuple[int, int]]:
         """``{task: (answered incl. skips, queued)}`` for every task."""

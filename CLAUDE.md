@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1574 tests)
+pytest tests/ -v                    # Run all tests (1583 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -64,6 +64,7 @@ vdj_manager/
 │   ├── elements.py        # Phase 4: seed-trained ridge classifier + axes → element/tier/secondary User2 tags
 │   └── tag_history.py     # TagHistory: ~/.vdj_manager/tags.db (calibrations, runs, events, owned)
 │   ├── linear_model.py    # The only ridge code: TrackInput, design_matrix, ridge_oof, standardised_design, LinearModel/fit_linear, share_offsets, auc
+│   ├── hashtags.py        # Phase 7: models of the user's own hand hashtags (per-tag alpha, AUC gate) → family hashtags
 │   ├── style.py           # Phase 6: style labels (title/genre/hand strong; genre/folder weak) + classifier → #zouk/#kizomba/#fusion
 │   ├── labels.py          # LabelStore: ~/.vdj_manager/labels.db (generic label tasks, queues, answers)
 │   ├── label_queues.py    # Queue builders (BUILDERS registry): element review/close calls/outliers, hashtag check/suggest, any VDJ list
@@ -165,8 +166,15 @@ vdj_manager/
 - `analyze style` previews by default; one exclusive tag per track from `config.STYLES` (zouk / kizomba / fusion), family `style`
 - `style.song_label()` reads `config.STYLE_RULES`: strong labels (title/file-name cue, explicit Genre, `#Kiz`, Labeling answers kind `style`) decide the tag; weak labels (other Genre → fusion, folder keywords) only train; Genre vs folder conflicts are left out of training
 - Classifier = `linear_model.fit_linear` one-hot ridge + `share_offsets` (per-class bias so predicted shares match label shares; ridge under-predicts kizomba); `StyleModel` only predicts, `style.tag_tracks` applies "strong label wins" and records `TrackTags.notes` (source, model)
-- Label-trained models share `vocab_tagging.labeled_model_key` (labels fingerprint in the key) and `cached_calibration` (stored-or-fit); a stored model loads only the scope's inputs
+- Label-trained models share `vocab_tagging.labeled_model_key` (labels fingerprint in the key) and `cached_model_with_inputs` (stored-or-fit via `cached_calibration`; a stored model loads only the scope's inputs); `VocabRun.calibration` is the `Calibrated` protocol (`key()`, `to_dict()`, `n_tracks`), commands narrow with isinstance
 - Genre "Pop" inside zouk folders is usually the original song (zoukable), not a remix; remixes say so in the title
+
+**Personal hashtags (Phase 7):**
+- `analyze hashtags` previews by default; learnable = hand tags with `HASHTAG_RULES["min_positives"]`+ tracks, excluding `hashtags.tool_words()` (other vocabularies, legacy mood, `exclude`)
+- Positives = hand tags not owned by family `hashtags` (never train on our output) + Labeling "yes" (tasks with `source.kind == "hashtag"`, `source.tag`); "no" = never tagged; everything else is a negative while training (positive-unlabeled)
+- `linear_model.fit_linear_per_output`: one gram, best alpha per tag by OOF AUC (search up to 1e5: few positives want strong shrinkage); written only if AUC >= `min_auc`; threshold = OOF score at `recall` of your tracks, capped at `max_share` of the library
+- Written in the user's most common spelling (`#ClearBeat`); `plan_user2` compares case-insensitively, so a hand-tagged track never gets a duplicate
+- Answers come from `LabelStore.answers_by_tag("hashtag")` (one query, tags via `labels.norm_tag`); `--untagged` = tracks without a tag this family owns
 
 **Labeling (fine-tuning):**
 - `LabelStore` keeps any task: `LabelTask(name, question, options, source)` + queue + answers (keyed by database path); `source["kind"]` says how answers are used (`elements`, `hashtag`, `custom`); `"skip"` is reserved

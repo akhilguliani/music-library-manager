@@ -263,6 +263,28 @@ tags the other ~12,800. The "Style: review" task in the Labeling tab lists
 tracks where the model disagrees with a clear label first, then its
 closest calls.
 
+## Personal Tags (Phase 7)
+
+`vdj-manager analyze hashtags` learns the hashtags you write yourself.
+Any hand tag with 10+ tracks is a candidate; the tracks you tagged are the
+examples (tags this tool wrote never count), and "yes"/"no" answers from
+the Labeling tab's `#tag: check` and `#tag: suggestions` queues add
+examples and exclusions.
+
+| Column | Meaning |
+|--------|---------|
+| Your tracks | hand-tagged examples (plus "yes" answers) |
+| AUC | how well the model ranks your tracks above the rest (cross-validated) |
+| Recall | share of your own tracks that reach the tagging threshold |
+| Written | only tags with AUC >= 0.8 are written |
+| Model adds | tracks that would get the tag (top 3% of the library at most) |
+
+First run on the library: #ClearBeat, #Mellow, #neo, #rnb, #Traditional
+and #Tribal clear the bar; #HighEnergy (0.78), #Desi and the rest need more
+examples. Grow one with the `#tag: suggestions` queue, then re-run: new
+answers retrain the model. Hand tags are never removed; written tags use
+your spelling (`#ClearBeat`) and belong to the `hashtags` family.
+
 ## Labeling (fine-tuning the models)
 
 The **Labeling** tab (Ctrl+8) asks you about one track at a time and stores

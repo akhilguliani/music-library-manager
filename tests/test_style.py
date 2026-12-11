@@ -172,7 +172,7 @@ def test_prepare_style_stores_and_reuses_model(tmp_path):
         return {p: inputs[p] for p in paths if p in inputs}
 
     loads = []
-    with patch("vdj_manager.analysis.style.load_inputs", side_effect=fake_load):
+    with patch("vdj_manager.analysis.energy_scale.load_inputs", side_effect=fake_load):
         first = prepare_style(candidates, candidates, history, None, ["m"])
         again = prepare_style(candidates, candidates[:20], history, None, ["m"])
     assert first.newly_calibrated and not again.newly_calibrated

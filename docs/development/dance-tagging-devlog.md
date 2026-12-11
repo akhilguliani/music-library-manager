@@ -497,6 +497,27 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   `normalize_key` (outside the diff), one tag index shared with
   `count_matches` (minor).
 
+## Phase 7: personal hashtags (2026-12-11)
+
+- `analyze hashtags` learns the user's own User 2 tags. Learnable = hand
+  tags with 10+ tracks (12 today), minus every tool vocabulary, legacy mood
+  tags and `#kiz` (style uses it). Tags the family wrote are never examples.
+- Positive-unlabeled: your tracks vs everything else. One shared alpha
+  (chosen by mean AUC) picked 10000 and hurt most tags; a per-tag alpha
+  search up to 1e5 (`fit_linear_per_output`, one gram, 0.7 s) lifted Mellow
+  0.81 → 0.85, rnb 0.76 → 0.83, Tribal 0.81 → 0.83, HighEnergy 0.72 → 0.78.
+- Threshold: the score half your own tracks reach, capped at the top 3%
+  (10% first: ~1,500 tracks per tag, far too broad for 20-40 examples).
+- Result (preview): #ClearBeat 472, #Mellow 554, #neo 496, #rnb 471,
+  #Traditional 349, #Tribal 503 written; #HighEnergy (0.78), #Desi (0.78)
+  and the rest need more examples → `#tag: suggestions` queue. Not applied.
+- `/simplify`: shared `cached_model_with_inputs` (style + hashtags),
+  `Calibrated` protocol instead of a growing union, `_cv_design` /
+  `_linear_model` shared by both fitters (alpha stays a float),
+  `LabelStore.answers_by_tag` (one query), `norm_tag`, CLI `_sample_tables`
+  and `--untagged` before the run. Skipped: elements' sample table (own
+  layout), deriving `HashtagLabels.counts` (it includes unlearnable tags).
+
 ## Resume checkpoint (2026-12-10)
 
 **State:** branch `feature/dance-tagging-elements`, all work pushed.

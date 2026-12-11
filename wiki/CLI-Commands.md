@@ -294,6 +294,24 @@ Options:
   --local / --mynvme
 ```
 
+### `analyze hashtags`
+
+Learns your own User 2 hashtags (Phase 7): every hand tag with at least 10 examples (`#ClearBeat`, `#Tribal`, `#Mellow`, ...) gets a model trained on the tracks you tagged plus yes/no answers from the Labeling tab's hashtag queues. A tag is written only when its cross-validated AUC is at least 0.8, to the top 3% of the library at most, in your spelling. Your hand tags are never removed, and tags this tool wrote never count as examples. Settings: `config.HASHTAG_RULES`.
+
+```bash
+vdj-manager analyze hashtags [OPTIONS]
+
+Options:
+  --tag TAG        Only learn this hand tag (repeatable)
+  --apply          Write personal tags (default: preview)
+  --untagged       Only tracks without personal tags from this tool yet
+  --recalibrate    Refit the models
+  --sample N / --seed N / --limit N
+  --examples N     Random model-tagged examples per tag (default 8)
+  --report PATH    Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
 ### `analyze tag-history`
 
 List tagging runs (vocabulary, features version, models, calibration, strictness, database), or every tag change for one track with `--track PATH`.

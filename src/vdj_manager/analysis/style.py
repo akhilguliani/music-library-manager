@@ -29,10 +29,9 @@ from ..core.models import Song
 from .audio_features import FEATURES_ANALYSIS_TYPE
 from .dance_vocab import TrackTags, Vocabulary
 from .elements import user2_words
-from .energy_scale import load_inputs
 from .linear_model import LinearModel, TrackInput, auc, fit_linear, share_offsets
 from .tag_history import TagHistory
-from .vocab_tagging import VocabRun, cached_calibration, labeled_model_key, plan_tracks
+from .vocab_tagging import VocabRun, cached_model_with_inputs, labeled_model_key, plan_tracks
 
 STYLE_VOCAB = Vocabulary("style", STYLE_VERSION, {"tags": STYLES}, {})
 
@@ -224,19 +223,16 @@ def current_style_model(
 ) -> tuple[StyleModel, int, bool, dict[str, TrackInput]]:
     """``(model, model_id, newly_fitted, inputs of scope or every candidate)``.
     Fitting reads only the labeled tracks."""
-    loaded: dict[str, TrackInput] = {}
-
-    def fit() -> StyleModel:
-        loaded.update(load_inputs(cache, [p for p, lab in labels.items() if lab.style], False))
-        return fit_style(loaded, labels, models, n_tracks=len(candidates))
-
-    model, model_id, newly = cached_calibration(
-        history, model_key(models, labels), StyleModel.from_dict, fit, recalibrate=recalibrate
+    return cached_model_with_inputs(
+        history,
+        model_key(models, labels),
+        StyleModel.from_dict,
+        lambda inputs: fit_style(inputs, labels, models, n_tracks=len(candidates)),
+        cache,
+        [p for p, lab in labels.items() if lab.style],
+        [local for _, local in (candidates if scope is None else scope)],
+        recalibrate=recalibrate,
     )
-    wanted = [local for _, local in (candidates if scope is None else scope)]
-    missing = [p for p in wanted if p not in loaded]
-    inputs = {**loaded, **load_inputs(cache, missing, with_mik=False)} if missing else loaded
-    return model, model_id, newly, {p: inputs[p] for p in wanted if p in inputs}
 
 
 def prepare_style(

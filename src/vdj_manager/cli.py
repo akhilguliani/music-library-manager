@@ -1031,9 +1031,11 @@ def _model_tag_options(what: str, examples: int):
     return decorate
 
 
-def _model_tag_scope(db_choice, sample, seed, limit, untagged, has_tag, answer_kind):
+def _model_tag_scope(db_choice, sample, seed, limit, untagged, has_tag, load_answers, what):
     """``(db, candidates, scope, answers)`` for a label-trained tag command,
-    or None when the database can't be opened."""
+    or None when the database can't be opened. ``has_tag(scope)`` -> the
+    database paths that already carry the command's tag (for --untagged);
+    ``load_answers(LabelStore)`` -> the Labeling answers it trains on."""
     from .analysis.labels import LabelStore
     from .analysis.track_filter import narrow_tracks
 
@@ -1043,11 +1045,35 @@ def _model_tag_scope(db_choice, sample, seed, limit, untagged, has_tag, answer_k
     candidates, _ = _choose_and_report(db, None, 0, None)
     scope = narrow_tracks(candidates, sample, seed, limit)
     if untagged:
-        scope = [(song, local) for song, local in scope if not has_tag(song)]
-    answers = LabelStore().answers_by_source(answer_kind)
-    if answers:
-        console.print(f"Using {len(answers)} {answer_kind} labels from the Labeling tab")
+        tagged = has_tag(scope)
+        scope = [(song, local) for song, local in scope if song.file_path not in tagged]
+    answers = load_answers(LabelStore())
+    count = sum(len(v) if isinstance(v, dict) else 1 for v in answers.values())
+    if count:
+        console.print(f"Using {count} {what} labels from the Labeling tab")
     return db, candidates, scope, answers
+
+
+def _tagged_paths(has_tag):
+    """``has_tag(song)`` predicate -> ``_model_tag_scope``'s scope form."""
+    return lambda scope: {song.file_path for song, _ in scope if has_tag(song)}
+
+
+def _sample_tables(rng, groups: dict[str, list], examples: int, columns: dict) -> None:
+    """``examples`` random plans per group, one table each; ``columns``
+    = name -> (plan -> text)."""
+    for title, plans in groups.items() if examples > 0 else ():
+        picks = rng.sample(plans, min(examples, len(plans)))
+        table = Table(title=f"{title}: {len(picks)} random tracks")
+        for name in columns:
+            table.add_column(name, max_width=58 if name == "Track" else 28)
+        for p in picks:
+            table.add_row(*(fn(p) for fn in columns.values()))
+        console.print(table)
+
+
+def _folder(plan) -> str:
+    return plan.song.file_path.replace("\\", "/").rsplit("/", 2)[-2]
 
 
 def _finish_vocab_run(db, db_choice: str, run, history, report_path, apply_changes, what: str):
@@ -1244,7 +1270,16 @@ def analyze_elements(
     from .analysis.tag_history import TagHistory
     from .config import ELEMENTS
 
-    found = _model_tag_scope(db_choice, sample, seed, limit, untagged, has_element_tag, "elements")
+    found = _model_tag_scope(
+        db_choice,
+        sample,
+        seed,
+        limit,
+        untagged,
+        _tagged_paths(has_element_tag),
+        lambda store: store.answers_by_source("elements"),
+        "elements",
+    )
     if found is None:
         return
     db, candidates, scope, answers = found
@@ -1356,7 +1391,16 @@ def analyze_style(
     from .analysis.tag_history import TagHistory
     from .config import STYLES
 
-    found = _model_tag_scope(db_choice, sample, seed, limit, untagged, has_style_tag, "style")
+    found = _model_tag_scope(
+        db_choice,
+        sample,
+        seed,
+        limit,
+        untagged,
+        _tagged_paths(has_style_tag),
+        lambda store: store.answers_by_source("style"),
+        "style",
+    )
     if found is None:
         return
     db, candidates, scope, answers = found
@@ -1407,22 +1451,131 @@ def analyze_style(
     console.print("  label sources: " + ", ".join(f"{k} {v}" for k, v in sources.most_common()))
     console.print(f"  {len(run.changed)} of {len(plans)} tracks would change")
 
-    rng = random.Random(seed)
-    for style in STYLES if examples > 0 else ():
-        pool = [p for p in plans if p.tags.tags[0] == style and p.tags.notes["source"] == "model"]
-        picks = rng.sample(pool, min(examples, len(pool)))
-        sample_table = Table(title=f"{style.title()} (model): {len(picks)} random tracks")
-        sample_table.add_column("Track", max_width=58)
-        sample_table.add_column("Genre", max_width=18)
-        sample_table.add_column("Folder", max_width=28)
-        for p in picks:
-            folder = p.song.file_path.replace("\\", "/").rsplit("/", 2)[-2]
-            sample_table.add_row(
-                p.song.display_name, (p.song.tags.genre or "") if p.song.tags else "", folder
-            )
-        console.print(sample_table)
-
+    model_tagged = {
+        f"{style.title()} (model)": [
+            p for p in plans if p.tags.tags[0] == style and p.tags.notes["source"] == "model"
+        ]
+        for style in STYLES
+    }
+    _sample_tables(
+        random.Random(seed),
+        model_tagged,
+        examples,
+        {
+            "Track": lambda p: p.song.display_name,
+            "Genre": lambda p: (p.song.tags.genre or "") if p.song.tags else "",
+            "Folder": _folder,
+        },
+    )
     _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "style tags")
+
+
+@analyze.command("hashtags")
+@_model_tag_options("personal tags", examples=8)
+@click.option(
+    "--tag",
+    "only",
+    multiple=True,
+    help="Only learn this hand tag (repeatable, e.g. --tag Tribal); default: every tag "
+    "with enough examples",
+)
+def analyze_hashtags(
+    apply_changes: bool,
+    untagged: bool,
+    recalibrate: bool,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    examples: int,
+    report_path: Path | None,
+    db_choice: str,
+    only: tuple[str, ...],
+):
+    """Learn your own User 2 hashtags (#ClearBeat, #Tribal, ...) and suggest them.
+
+    Trained on the tracks you tagged by hand plus yes/no answers from the
+    Labeling tab's hashtag queues. A tag is written only when the model
+    separates your tracks well (cross-validated AUC), to at most the top
+    few percent of the library. Your hand tags are never removed. Previews
+    by default.
+    """
+    import random
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.hashtags import FAMILY, HashtagModel, hashtag_answers, prepare_hashtags
+    from .analysis.model_suite import ModelSuite
+    from .analysis.tag_history import TagHistory
+    from .config import HASHTAG_RULES
+
+    history = TagHistory()
+
+    def owned_here(scope):
+        owned = history.owned_tags(FAMILY, [song.file_path for song, _ in scope])
+        return {path for path, tags in owned.items() if tags}
+
+    found = _model_tag_scope(
+        db_choice, sample, seed, limit, untagged, owned_here, hashtag_answers, "hashtag"
+    )
+    if found is None:
+        return
+    db, candidates, scope, answers = found
+    try:
+        run, labels = prepare_hashtags(
+            candidates,
+            scope,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            ModelSuite().required_models(),
+            answers,
+            only=list(only) or None,
+            recalibrate=recalibrate,
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    model = run.calibration
+    assert isinstance(model, HashtagModel)
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Fitted on {model.n_tracks} tracks (model #{run.calibration_id})[/cyan]"
+        )
+    plans = run.plans
+    added: dict[str, list] = {tag: [] for tag in model.tags}
+    for p in plans:
+        for tag in p.plan.added:
+            added.setdefault(tag, []).append(p)
+    table = Table(title=f"Personal tags ({run.vocab.version})")
+    for column in ("Tag", "Your tracks", "AUC", "Recall", "Written", "Model adds"):
+        table.add_column(column, justify="left" if column in ("Tag", "Written") else "right")
+    for tag in model.tags:
+        st = model.cv["tags"][tag]
+        written = tag in model.written
+        table.add_row(
+            tag,
+            str(st["positives"]),
+            f"{st['auc']:.2f}",
+            f"{st['recall']:.0%}",
+            "yes" if written else f"[dim]no (AUC < {HASHTAG_RULES['min_auc']})[/dim]",
+            str(len(added[tag])) if written else "-",
+        )
+    console.print(table)
+    few = sorted(t for t, n in labels.counts.items() if 0 < n < HASHTAG_RULES["min_positives"])
+    if few:
+        console.print(
+            f"  [dim]fewer than {HASHTAG_RULES['min_positives']} examples: {' '.join(few)}[/dim]"
+        )
+    console.print(
+        '  [dim]Grow a tag with the Labeling tab\'s "#tag: suggestions" queue; '
+        "answers retrain the model.[/dim]"
+    )
+    console.print(f"  {len(run.changed)} of {len(plans)} tracks would change")
+    _sample_tables(
+        random.Random(seed),
+        {f"{tag} (model)": added[tag] for tag in model.written},
+        examples,
+        {"Track": lambda p: p.song.display_name, "Folder": _folder},
+    )
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "personal tags")
 
 
 @analyze.command("energy-scale")

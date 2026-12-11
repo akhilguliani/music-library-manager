@@ -35,7 +35,7 @@ from .elements import (
     read_vdjfolder_paths,
     user2_words,
 )
-from .labels import LabelStore, LabelTask, QueueItem, make_options
+from .labels import LabelStore, LabelTask, QueueItem, make_options, norm_tag
 from .linear_model import TrackInput, ridge_oof
 from .mik_data import path_key
 from .style import StyleModel
@@ -236,7 +236,7 @@ def _yes_no_task(name: str, tag: str) -> LabelTask:
 def hashtag_check(ctx: LabelContext, tag: str, n: int = 50, seed: int = 0) -> Built:
     """Half tracks that carry ``#tag`` now, half that don't, shuffled; the
     current tags are hidden while labeling. Measures precision and recall."""
-    tag = tag.lstrip("#").lower()
+    tag = norm_tag(tag)[1:]
     rng = random.Random(seed)
     have: list[Song] = []
     lack: list[Song] = []
@@ -251,7 +251,7 @@ def hashtag_check(ctx: LabelContext, tag: str, n: int = 50, seed: int = 0) -> Bu
 def hashtag_suggestions(ctx: LabelContext, tag: str, n: int = 50) -> Built:
     """Untagged tracks that sound most like the ones already carrying
     ``#tag`` (ridge on the embedding). Grows a personal tag quickly."""
-    tag = tag.lstrip("#").lower()
+    tag = norm_tag(tag)[1:]
     pool, vectors = [], []
     for song, local in ctx.candidates:
         vector = ctx.inputs[local].embedding if local in ctx.inputs else None
