@@ -16,7 +16,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | 2 | Energy learned from MIK, two calibrations, compare mode | Applied: spread + overwrite (run #2) |
 | 3 | Dance mood vocabulary, per-class thresholds | Applied (run #1) |
 | 4 | Elements (`analyze elements`) + GUI sub-tab | Applied (run #3, `elements-v2`); GUI sub-tab pending |
-| 5 | VirtualDJ nested folder export | Planned |
+| 5 | VirtualDJ nested folder export | Filter folders applied (`export folders`); ordered play lists + style split after Phase 6 |
 | 6 | Label-trained classifiers on cached EffNet embeddings (style, set moment, valence/speech, personal tags) | Planned (user-approved 2026-11-29) |
 
 ## Decisions
@@ -402,6 +402,18 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   lists missed much of the library and classifications seemed off (one-off
   script; Phase 5 replaces it). Next after Phase 4/5: analyse the
   classification models and decide what to label.
+
+### Phase 5: filter-folder export (2026-12-10)
+- Field name test in VDJ: `user 2 contains "#earth"` works, `user2`
+  matches nothing (genre control works). VDJ's own folder files use CRLF,
+  `<VirtualFolder />` containers and an `order` file for display order.
+- `export folders` applied to MyNVMe Folders (backup
+  `folders_mynvme_20261210_205214`): `VDJ Manager Tags` with Elements (16),
+  Feelings (14), Pace (3), Combos (12) = 45 live filters, 63 files. Test
+  folder removed.
+- Not yet: style split (zouk / kizomba / other) needs the Phase 6 style
+  classifier written as a tag; ordered play-path lists (felt BPM, Camelot)
+  come with it. The gig-day static lists stay until then.
 
 ## Resume checkpoint (2026-11-29 14:00)
 

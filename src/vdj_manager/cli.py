@@ -2344,6 +2344,87 @@ def export():
     pass
 
 
+@export.command("folders")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write the folders (default: preview)")
+@click.option("--root", default=None, help="Root folder name (default: VDJ_FOLDERS_ROOT)")
+@click.option(
+    "--folders",
+    "folders_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="VirtualDJ Folders directory (default: next to the chosen database)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database's Folders")
+@click.option("--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe Folders")
+def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | None, db_choice: str):
+    """Write VirtualDJ filter folders that browse the library by our tags.
+
+    Elements (with tiers), Feelings, Pace and curated Combos, as live
+    filters on User 2, under one root folder the tool owns. Previews by
+    default; --apply refuses while VirtualDJ runs and backs up Folders first.
+    Folders you created are never overwritten.
+    """
+    from .config import BACKUP_DIR, VDJ_FOLDERS_ROOT
+    from .core.database import virtualdj_running
+    from .export.vdj_folders import (
+        FolderOwnershipError,
+        apply_export,
+        backup_folders,
+        build_tree,
+        count_matches,
+        plan_export,
+    )
+
+    db_path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    folders_dir = folders_dir or db_path.parent / "Folders"
+    root = root or VDJ_FOLDERS_ROOT
+    if not folders_dir.is_dir():
+        console.print(f"[red]Folders directory not found: {folders_dir}[/red]")
+        raise SystemExit(1)
+    if apply_changes and virtualdj_running():
+        console.print("[red]VirtualDJ is running: close it first (it rewrites its folders).[/red]")
+        raise SystemExit(1)
+    tree = build_tree()
+    try:
+        plan = plan_export(folders_dir, root, tree)
+    except FolderOwnershipError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+
+    db = _open_db(db_choice)
+    counts = count_matches(
+        tree, [s.tags.user2 or "" for s in db.songs.values() if s.tags] if db else []
+    )
+
+    def show(nodes, prefix: str = "", depth: int = 0) -> None:
+        for node in nodes:
+            path = f"{prefix}{node.name}"
+            if node.children:
+                console.print(f"  {'  ' * depth}[bold]{node.name}[/bold]")
+                show(node.children, f"{path}/", depth + 1)
+            else:
+                console.print(f"  {'  ' * depth}{node.name:22s} {counts[path]:6d}")
+
+    console.print(f"[bold]{root}[/bold] in {folders_dir} (tracks per folder now)")
+    show(tree)
+    console.print(
+        f"  write {len(plan.write)}, unchanged {len(plan.unchanged)}, "
+        f"remove {len(plan.remove)}, left alone (not ours) {len(plan.blocked)}"
+    )
+    for rel in plan.blocked:
+        console.print(f"  [yellow]not ours, kept: {rel}[/yellow]")
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write folders[/yellow]")
+        return
+    if not plan.changed:
+        console.print("[green]✓[/green] Folders already up to date")
+        return
+    backup = backup_folders(folders_dir, BACKUP_DIR, db_choice)
+    console.print(f"Backed up Folders to {backup}")
+    apply_export(plan)
+    console.print(f"[green]✓[/green] Wrote {len(plan.write)} files, removed {len(plan.remove)}")
+
+
 @export.command("serato")
 @click.option("--all", "export_all", is_flag=True, help="Export entire library")
 @click.option("--playlist", help="Export specific playlist")

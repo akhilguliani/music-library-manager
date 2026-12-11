@@ -262,6 +262,27 @@ ELEMENT_RULES: dict = {
     "second_share": 0.20,
 }
 
+# ---------------------------------------------------------------------------
+# VirtualDJ folder export (Phase 5, `export folders`)
+# ---------------------------------------------------------------------------
+
+VDJ_FOLDERS_ROOT = "VDJ Manager Tags"
+# Curated filter folders: (name, tags that must all be in User 2).
+VDJ_FOLDER_COMBOS: list[tuple[str, tuple[str, ...]]] = [
+    ("Sensual Earth", ("earth", "sensual")),
+    ("Percussive Earth", ("earth", "percussive")),
+    ("Romantic Water", ("water", "romantic")),
+    ("Melancholic Water", ("water", "melancholic")),
+    ("Female Vocal Water", ("water", "female-vocal")),
+    ("Crowd Pleaser Fire", ("fire", "crowd-pleaser")),
+    ("Dark Fire", ("fire", "dark")),
+    ("Dreamy Wind", ("wind", "dreamy")),
+    ("Uplifting Wind", ("wind", "uplifting")),
+    ("Instrumental Wind", ("wind", "instrumental")),
+    ("Deep Cut Groove", ("groove", "deep-cut")),
+    ("Sensual Chill", ("chill", "sensual")),
+]
+
 # MTG-Jamendo classes deliberately left out of every mapping above (non-dance
 # themes): advertising, background, commercial, corporate, documentary, film,
 # movie, trailer, christmas, holiday, children, game, sport, travel, retro,

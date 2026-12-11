@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1490 tests)
+pytest tests/ -v                    # Run all tests (1503 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -71,7 +71,7 @@ vdj_manager/
 │   ├── http.py         # JsonClient (429/5xx backoff, Retry-After) + shared RateLimiter per service
 │   └── resolver.py     # resolve_identity → enrich → resolve_and_cache (per-source freshness)
 ├── normalize/          # LUFS loudness normalization via ffmpeg
-├── export/             # Serato format conversion
+├── export/             # Serato format conversion; vdj_folders.py = Phase 5 VDJ filter-folder export
 ├── player/             # Audio playback (API-ready architecture)
 │   ├── engine.py       # PlaybackEngine (pure Python, no Qt) - VLC control, queue, history
 │   ├── bridge.py       # PlaybackBridge (Qt Signal adapter for engine callbacks)
@@ -155,6 +155,11 @@ vdj_manager/
 - `analyze elements` = ridge one-vs-rest on features:v2 (named + embedding) trained on the user's Elements tier lists, blended with `config.ELEMENTS` axes (`ELEMENT_RULES["axes_weight"]`); scores standardised over the library
 - Seeds snapshotted to `~/.vdj_manager/element_seeds.json` (the folder will be rebuilt from our output; never retrain on it); `--reseed` re-reads; model key includes a seeds fingerprint
 - Tags `#<element> #<tier> [#<secondary>]`; weakest `none_share` and least seed-like `unfamiliar_share` (kNN cosine to seed embeddings stored in the model) get no element; tiers = energy thirds within the element; family `elements`, written via `vocab_tagging.plan_tracks`/`apply_run`
+
+**VDJ folder export (Phase 5):**
+- `export folders` writes filter folders (`<FilterFolder filter="exists = 1 and user 2 contains &quot;#tag&quot;" scope="database" />`) under `VDJ_FOLDERS_ROOT`; field is spelled `user 2` (verified in VDJ; `user2` matches nothing)
+- VDJ's own format: CRLF, container = `Name.vdjfolder` (`<VirtualFolder />`) + `Name.subfolders/`, display order from an `order` file (names, CRLF)
+- Manifest `.vdj_manager.json` in the root's subfolders = files we own; root without manifest refused; user files never touched; Folders backed up (`folders_<db>_<stamp>`)
 
 **Mixed In Key data:**
 - `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)

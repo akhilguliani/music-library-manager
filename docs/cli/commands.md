@@ -434,6 +434,20 @@ vdj-manager normalize apply -14 --destructive
 
 ## Export Commands (`export`)
 
+### `export folders`
+
+VirtualDJ filter folders that browse the library by our tags (Phase 5): Elements (each element + tiers), Feelings, Pace and curated Combos (`config.VDJ_FOLDER_COMBOS`), as live `user 2 contains "#tag"` filters under one root (`VDJ Manager Tags`). Previews the tree with current track counts; `--apply` refuses while VirtualDJ runs, backs up the Folders directory, and only replaces files listed in its manifest.
+
+```bash
+vdj-manager export folders [OPTIONS]
+
+Options:
+  --apply          Write the folders (default: preview)
+  --root NAME      Root folder name (default: VDJ Manager Tags)
+  --folders PATH   VirtualDJ Folders directory (default: next to the database)
+  --local / --mynvme
+```
+
 ### `export serato`
 
 Export library to Serato format.

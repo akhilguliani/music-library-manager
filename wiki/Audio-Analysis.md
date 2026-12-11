@@ -235,6 +235,24 @@ tags (`#energetic`, `#bright`, ... ) are replaced once, on a track's first
 run. Hand tags, including hand-typed `#chill`, are never removed.
 `files remap` keeps the history in step with renamed paths.
 
+## VirtualDJ Folders from Tags (Phase 5)
+
+`vdj-manager export folders` writes a `VDJ Manager Tags` folder to
+VirtualDJ's Folders directory (next to the database) with live filter
+folders on `User 2`:
+
+| Folder | Contents |
+|--------|----------|
+| Elements | Earth / Water / Fire / Wind: "All" (incl. secondary) + 3 tiers each |
+| Feelings | one folder per dance tag (#sensual, #romantic, ...) |
+| Pace | chill / groove / drive |
+| Combos | curated pairs, e.g. Sensual Earth (#earth + #sensual) |
+
+Filters update as tags change, so re-export only when the tree changes.
+The tool owns only that root: a manifest lists the files it wrote, a root
+it didn't create is refused, and folders you add inside are kept. Close
+VirtualDJ before `--apply`; the Folders directory is backed up first.
+
 ## Energy Analysis
 
 Calculate energy levels (1-10) for tracks using audio features:
