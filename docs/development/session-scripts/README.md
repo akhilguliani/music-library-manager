@@ -16,6 +16,7 @@ package installed (`pip install -e .`).
 | `elements_proto.py` | Phase 4 prototype: element + tier for 1,000 tracks, timed |
 | `build_lists.py OUT` | Gig-day starter playlists (`VDJ Manager` folder) |
 | `build_house.py OUT` | House folder split by type |
+| `model_analysis.py` | Model analysis report data (`model_analysis.json`, `element_seed_disagreements.json`), 2026-12-10 |
 | `fix_mojibake.py ROOT [--apply]` | Repair UTF-8-as-cp1252 text in `.vdjfolder` attributes |
 
 The `build_*` scripts write into `OUT`. Copy the result into

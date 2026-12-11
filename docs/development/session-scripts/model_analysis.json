@@ -1,0 +1,419 @@
+{
+ "inventory": {
+  "tracks": 15195,
+  "with_genre_field": 12422,
+  "genre_top": [
+   [
+    "pop",
+    1954
+   ],
+   [
+    "zouk",
+    1229
+   ],
+   [
+    "r&b",
+    836
+   ],
+   [
+    "other",
+    758
+   ],
+   [
+    "electro",
+    442
+   ],
+   [
+    "bhangra",
+    407
+   ],
+   [
+    "rock",
+    398
+   ],
+   [
+    "hip-hop",
+    363
+   ],
+   [
+    "african music",
+    362
+   ],
+   [
+    "punjabi",
+    342
+   ],
+   [
+    "dance",
+    278
+   ],
+   [
+    "zoukable chill",
+    262
+   ],
+   [
+    "kizomba",
+    251
+   ],
+   [
+    "world",
+    250
+   ],
+   [
+    "rap",
+    239
+   ],
+   [
+    "zouk remix",
+    230
+   ],
+   [
+    "alternative",
+    217
+   ],
+   [
+    "www.songs.pk",
+    217
+   ],
+   [
+    "hip hop",
+    216
+   ],
+   [
+    "electronic",
+    212
+   ],
+   [
+    "bollywood music",
+    198
+   ],
+   [
+    "blues",
+    186
+   ],
+   [
+    "country",
+    181
+   ],
+   [
+    "reggaeton",
+    164
+   ],
+   [
+    "asian music",
+    159
+   ]
+  ],
+  "genre_zouk": 1938,
+  "genre_kizomba_family": 268,
+  "element_seeds": {
+   "earth": 150,
+   "water": 150,
+   "fire": 150,
+   "wind": 150
+  },
+  "lastfm_tagged_confirmed": 1127,
+  "reccobeats_tempo_verified": 4774,
+  "hand_tags_mixed_case": [
+   [
+    "#ClearBeat",
+    100
+   ],
+   [
+    "#Emotional",
+    83
+   ],
+   [
+    "#Mellow",
+    43
+   ],
+   [
+    "#HighEnergy",
+    34
+   ],
+   [
+    "#Tribal",
+    23
+   ],
+   [
+    "#Pop",
+    12
+   ],
+   [
+    "#Desi",
+    12
+   ],
+   [
+    "#Cineamatic",
+    11
+   ],
+   [
+    "#Trap",
+    11
+   ],
+   [
+    "#Kiz",
+    11
+   ],
+   [
+    "#Traditional",
+    10
+   ],
+   [
+    "#Violin",
+    5
+   ]
+  ]
+ },
+ "elements": {
+  "cv_accuracy": 0.6733333333333333,
+  "confusion": [
+   [
+    119,
+    7,
+    16,
+    8
+   ],
+   [
+    19,
+    76,
+    8,
+    47
+   ],
+   [
+    22,
+    11,
+    110,
+    7
+   ],
+   [
+    3,
+    47,
+    1,
+    99
+   ]
+  ],
+  "per_list": {
+   "1 Soil - slow and low": [
+    0.76,
+    50
+   ],
+   "3 Quake - heavy and tribal": [
+    0.78,
+    50
+   ],
+   "2 Roots - grounded groove": [
+    0.84,
+    50
+   ],
+   "3 Storm Tide - big emotion": [
+    0.36,
+    50
+   ],
+   "2 River - flowing": [
+    0.6,
+    50
+   ],
+   "1 Still Water - calm and tender": [
+    0.56,
+    50
+   ],
+   "3 Wildfire - peak": [
+    0.74,
+    50
+   ],
+   "1 Embers - slow burn": [
+    0.52,
+    50
+   ],
+   "2 Flame - passion": [
+    0.94,
+    50
+   ],
+   "3 Gale - lift and sweep": [
+    0.52,
+    50
+   ],
+   "2 Breeze - light and bright": [
+    0.74,
+    50
+   ],
+   "1 Breath - airy and spacious": [
+    0.72,
+    50
+   ]
+  },
+  "learning_curve": {
+   "0.25": [
+    0.614,
+    0.034
+   ],
+   "0.5": [
+    0.648,
+    0.02
+   ],
+   "0.75": [
+    0.66,
+    0.016
+   ],
+   "1.0": [
+    0.676,
+    0.007
+   ]
+  },
+  "assigned": 11561,
+  "close_pairs": [
+   [
+    [
+     "water",
+     "wind"
+    ],
+    986
+   ],
+   [
+    [
+     "earth",
+     "fire"
+    ],
+    893
+   ],
+   [
+    [
+     "earth",
+     "water"
+    ],
+    365
+   ],
+   [
+    [
+     "fire",
+     "water"
+    ],
+    290
+   ],
+   [
+    [
+     "fire",
+     "wind"
+    ],
+    225
+   ],
+   [
+    [
+     "earth",
+     "wind"
+    ],
+    132
+   ]
+  ],
+  "seed_disagreements": 196
+ },
+ "dance": {
+  "female-vocal": {
+   "lastfm_auc": 0.8276170468187275,
+   "lastfm_pos": 175
+  },
+  "acoustic": {
+   "lastfm_auc": 0.825255338904364,
+   "lastfm_pos": 50,
+   "reccobeats_spearman": 0.569
+  },
+  "instrumental": {
+   "lastfm_auc": 0.9341463414634147,
+   "lastfm_pos": 20,
+   "reccobeats_spearman": 0.488
+  },
+  "melancholic": {
+   "lastfm_auc": null,
+   "lastfm_pos": 0,
+   "reccobeats_spearman": 0.509
+  },
+  "romantic": {
+   "lastfm_auc": 0.6111111111111112,
+   "lastfm_pos": 9
+  },
+  "dark": {
+   "lastfm_auc": 0.9813499111900533,
+   "lastfm_pos": 1,
+   "reccobeats_spearman": 0.395
+  },
+  "uplifting": {
+   "lastfm_auc": 0.15008880994671403,
+   "lastfm_pos": 1,
+   "reccobeats_spearman": 0.392
+  },
+  "sensual": {
+   "lastfm_auc": 0.3564650059311981,
+   "lastfm_pos": 3
+  },
+  "dreamy": {
+   "lastfm_auc": 0.8068683362261344,
+   "lastfm_pos": 37
+  },
+  "epic": {
+   "lastfm_auc": null,
+   "lastfm_pos": 0
+  },
+  "playful": {
+   "lastfm_auc": 0.6642984014209592,
+   "lastfm_pos": 1,
+   "reccobeats_spearman": 0.482
+  },
+  "percussive": {
+   "reccobeats_spearman": 0.5
+  },
+  "pace(drive)": {
+   "reccobeats_energy_spearman": 0.701
+  },
+  "#mellow->chill": {
+   "hand_auc": 0.8063714054173522,
+   "n": 43
+  },
+  "#highenergy->drive": {
+   "hand_auc": 0.5010107202303123,
+   "n": 34
+  },
+  "#tribal->percussive": {
+   "hand_auc": 0.3709522117401621,
+   "n": 23
+  },
+  "#emotional->melancholic": {
+   "hand_auc": 0.6924473967867234,
+   "n": 83
+  }
+ },
+ "heads": {
+  "gender vs Last.fm female vocalists": 0.8150060024009604,
+  "voice_instrumental vs Last.fm instrumental": 0.9340108401084011,
+  "gender vs Last.fm male vocalists (lower = more male)": 0.6134036806733245,
+  "voice_instrumental vs RB instrumentalness": 0.488,
+  "mood_happy vs RB valence": 0.558,
+  "valence vs RB valence": 0.427,
+  "arousal vs RB energy": 0.655,
+  "danceability vs RB danceability": 0.473,
+  "mood_acoustic vs RB acousticness": 0.569
+ },
+ "style": {
+  "zouk": {
+   "positives": 1937,
+   "embedding_cv_auc": 0.912,
+   "discogs_zouk_head_auc": 0.611
+  },
+  "kizomba family": {
+   "positives": 268,
+   "embedding_cv_auc": 0.946
+  },
+  "house": {
+   "positives": 170,
+   "embedding_cv_auc": 0.859
+  },
+  "bollywood/desi": {
+   "positives": 1090,
+   "embedding_cv_auc": 0.93
+  },
+  "reggaeton/latin": {
+   "positives": 318,
+   "embedding_cv_auc": 0.905
+  }
+ }
+}

@@ -415,6 +415,16 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   classifier written as a tag; ordered play-path lists (felt BPM, Camelot)
   come with it. The gig-day static lists stay until then.
 
+### Model analysis (2026-12-10)
+- Full report: [model-analysis-2026-12.md](model-analysis-2026-12.md).
+- Energy and pace are solid; female-vocal/instrumental/acoustic/dreamy
+  verified by Last.fm (AUC 0.81-0.93); sensual/romantic/epic have no
+  external check. Elements 68% CV, limited mainly by label noise in
+  title-picked lists (Storm Tide 36%) and Water↔Wind. Style from the
+  Genre field is very learnable (zouk 0.91, kizomba 0.95): build it next.
+- The user's `#HighEnergy`/`#Tribal` don't match our drive/percussive but
+  are learnable from sound (0.69/0.83) → personal-tag models pay off.
+
 ## Resume checkpoint (2026-11-29 14:00)
 
 **State:**
