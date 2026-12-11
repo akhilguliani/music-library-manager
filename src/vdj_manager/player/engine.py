@@ -6,6 +6,7 @@ for a web frontend or used directly from tests.
 
 import dataclasses
 import logging
+import os
 import random
 import threading
 import time
@@ -130,6 +131,7 @@ class PlaybackEngine:
         self._on_position_change: list[Callable] = []
         self._on_queue_change: list[Callable] = []
         self._on_track_finished: list[Callable] = []
+        self._on_error: list[Callable] = []
 
         # Position polling thread
         self._poll_thread: threading.Thread | None = None
@@ -148,6 +150,7 @@ class PlaybackEngine:
             # Register VLC end-reached event
             em = self._media_player.event_manager()  # type: ignore[attr-defined]
             em.event_attach(vlc.EventType.MediaPlayerEndReached, self._on_vlc_end_reached)
+            em.event_attach(vlc.EventType.MediaPlayerEncounteredError, self._on_vlc_error)
 
             self._initialized = True
             return True
@@ -495,6 +498,10 @@ class PlaybackEngine:
         """Register callback for track completion. Receives (TrackInfo)."""
         self._on_track_finished.append(callback)
 
+    def on_error(self, callback: Callable) -> None:
+        """Register callback for playback failures. Receives (TrackInfo, str)."""
+        self._on_error.append(callback)
+
     # --- Internal ---
 
     def _load_track(self, track: TrackInfo) -> None:
@@ -532,6 +539,29 @@ class PlaybackEngine:
         if self._state != new_state:
             self._state = new_state
             self._fire_state_callbacks()
+
+    def _on_vlc_error(self, event) -> None:
+        """VLC event: the track could not be played (called from VLC event thread).
+
+        Without this the UI stayed in "playing" with nothing audible.
+        """
+        with self._lock:
+            track = self._current_track
+            callbacks = list(self._on_error)
+            # State only: calling into VLC from its event thread deadlocks.
+            self._set_state(PlaybackState.STOPPED)
+        if track is None:
+            return
+        if os.path.exists(media_path(track.file_path)):
+            message = f"Cannot play {track.file_path}: the file could not be decoded"
+        else:
+            message = f"Cannot play {track.file_path}: file not found (is the drive connected?)"
+        logger.warning(message)
+        for cb in callbacks:
+            try:
+                cb(track, message)
+            except Exception:
+                logger.warning("error callback error", exc_info=True)
 
     def _on_vlc_end_reached(self, event) -> None:
         """VLC event: track ended (called from VLC event thread)."""

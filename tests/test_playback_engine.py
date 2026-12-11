@@ -430,3 +430,43 @@ class TestPlaybackEngineVLC:
         assert engine.current_track.file_path == "/b.mp3"
         assert engine.state == PlaybackState.PLAYING
         engine.shutdown()
+
+
+class TestPlaybackErrors:
+    """A track VLC cannot open must not leave the player "playing" in silence."""
+
+    def test_error_event_is_attached(self):
+        mock_vlc = MagicMock()
+        player = mock_vlc.Instance.return_value.media_player_new.return_value
+        with patch.dict("sys.modules", {"vlc": mock_vlc}):
+            engine = PlaybackEngine()
+            engine.initialize()
+        attached = [c.args for c in player.event_manager.return_value.event_attach.call_args_list]
+        assert (mock_vlc.EventType.MediaPlayerEncounteredError, engine._on_vlc_error) in attached
+
+    def test_error_stops_and_reports_missing_file(self):
+        engine = PlaybackEngine()
+        engine._current_track = TrackInfo(file_path="/nonexistent/song.mp3")
+        engine._state = PlaybackState.PLAYING
+        states, errors = [], []
+        engine.on_state_change(states.append)
+        engine.on_error(lambda track, message: errors.append((track.file_path, message)))
+
+        engine._on_vlc_error(None)
+
+        assert engine.state == PlaybackState.STOPPED
+        assert states == [PlaybackState.STOPPED]
+        assert errors[0][0] == "/nonexistent/song.mp3"
+        assert "file not found" in errors[0][1]
+
+    def test_error_reports_undecodable_file(self, tmp_path):
+        bad = tmp_path / "bad.mp3"
+        bad.write_bytes(b"not audio")
+        engine = PlaybackEngine()
+        engine._current_track = TrackInfo(file_path=str(bad))
+        errors = []
+        engine.on_error(lambda track, message: errors.append(message))
+
+        engine._on_vlc_error(None)
+
+        assert "could not be decoded" in errors[0]

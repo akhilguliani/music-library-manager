@@ -349,3 +349,38 @@ class TestPlayerPanel:
             cue_points=[{"pos": 1.0, "name": "A", "num": 1}],
         )
         assert panel._default_cue_filename() == "My Song_cues.csv"
+
+
+class TestWaveformLoading:
+    """Changing track must never wait for a decode (it froze the UI for 1 s)."""
+
+    def test_only_latest_request_runs_after_the_current_decode(self, player_panel):
+        panel, _ = player_panel
+        with patch("vdj_manager.ui.workers.player_workers.WaveformWorker") as worker_cls:
+            panel._load_waveform("/a.mp3")
+            panel._load_waveform("/b.mp3")
+            panel._load_waveform("/c.mp3")
+
+            assert [c.args[0] for c in worker_cls.call_args_list] == ["/a.mp3"]
+            running = worker_cls.return_value
+            running.wait.assert_not_called()
+            running.quit.assert_not_called()
+
+            panel._on_waveform_worker_finished()
+            assert [c.args[0] for c in worker_cls.call_args_list] == ["/a.mp3", "/c.mp3"]
+
+            panel._on_waveform_worker_finished()
+            assert worker_cls.call_count == 2
+            assert panel._waveform_worker is None
+
+    def test_real_worker_is_released_when_done(self, qapp, player_panel):
+        panel, _ = player_panel
+        with patch(
+            "vdj_manager.player.waveform.WaveformCache", side_effect=RuntimeError("no cache")
+        ):
+            panel._load_waveform("/missing.mp3")
+            worker = panel._waveform_worker
+            assert worker is not None and worker.parent() is panel
+            worker.wait(5000)
+            qapp.processEvents()
+        assert panel._waveform_worker is None

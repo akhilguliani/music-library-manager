@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
 from vdj_manager.ui.widgets.star_rating_widget import StarRatingWidget
 from vdj_manager.ui.widgets.waveform_widget import WaveformWidget
 
+logger = logging.getLogger(__name__)
+
 
 class PlayerPanel(QWidget):
     """Full player tab with metadata, waveform, queue, and history.
@@ -64,6 +67,8 @@ class PlayerPanel(QWidget):
         self._bridge = bridge
         self._current_track: TrackInfo | None = None
         self._waveform_worker: WaveformWorker | None = None
+        # Track whose waveform is wanted next, while a decode is still running
+        self._waveform_wanted: str | None = None
         self._duration_s = 0.0
         self._syncing_cues = False
         self._setup_ui()
@@ -499,18 +504,35 @@ class PlayerPanel(QWidget):
         self.album_art.setText("\u266b")
 
     def _load_waveform(self, file_path: str) -> None:
-        """Load waveform peaks in a background thread."""
+        """Load waveform peaks in a background thread.
+
+        Never blocks: one decode runs at a time, and while it does only the
+        latest request is remembered (skipping through tracks decodes the
+        one you land on, not every track in between).
+        """
+        self._waveform_wanted = file_path
+        if self._waveform_worker is None:
+            self._start_waveform_worker()
+
+    def _start_waveform_worker(self) -> None:
         from vdj_manager.ui.workers.player_workers import WaveformWorker
 
-        # Cancel any existing worker
-        if self._waveform_worker and self._waveform_worker.isRunning():
-            self._waveform_worker.quit()
-            self._waveform_worker.wait(1000)
+        file_path, self._waveform_wanted = self._waveform_wanted, None
+        if file_path is None:
+            return
+        # Parented, so Qt owns the thread until it has finished.
+        worker = WaveformWorker(file_path, self.waveform.width() or 800, parent=self)
+        worker.peaks_ready.connect(self._on_waveform_ready)
+        worker.error.connect(self._on_waveform_error)
+        worker.finished.connect(self._on_waveform_worker_finished)
+        worker.finished.connect(worker.deleteLater)
+        self._waveform_worker = worker
+        worker.start()
 
-        self._waveform_worker = WaveformWorker(file_path, self.waveform.width() or 800)
-        self._waveform_worker.peaks_ready.connect(self._on_waveform_ready)
-        self._waveform_worker.error.connect(self._on_waveform_error)
-        self._waveform_worker.start()
+    @Slot()
+    def _on_waveform_worker_finished(self) -> None:
+        self._waveform_worker = None
+        self._start_waveform_worker()
 
     @Slot(str, object)
     def _on_waveform_ready(self, file_path: str, peaks) -> None:
@@ -519,4 +541,4 @@ class PlayerPanel(QWidget):
 
     @Slot(str, str)
     def _on_waveform_error(self, file_path: str, error: str) -> None:
-        pass  # Silently handle — waveform is optional
+        logger.debug("No waveform for %s: %s", file_path, error)  # waveform is optional

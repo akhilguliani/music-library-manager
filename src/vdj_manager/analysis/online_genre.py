@@ -12,8 +12,8 @@ from .online_mood import (
     _clean_artist,
     _clean_title,
     _lastfm_limiter,
-    _musicbrainz_limiter,
     _retry_on_network_error,
+    search_musicbrainz_recording_tags,
 )
 
 logger = logging.getLogger(__name__)
@@ -422,20 +422,8 @@ class MusicBrainzGenreLookup:
             return None
 
         def _do_lookup():
-            _musicbrainz_limiter.wait()
-            musicbrainzngs.set_useragent("VDJ-Manager", "0.1.0", "")
-            result = musicbrainzngs.search_recordings(artist=artist, recording=title, limit=1)
-            recordings = result.get("recording-list", [])
-            if not recordings:
-                return None
-
-            recording = recordings[0]
-            genres: list[str] = []
-            for tag in recording.get("tag-list", []):
-                name = tag.get("name", "")
-                if name:
-                    genres.append(name)
-            return self._mapper.map_genres(genres)
+            genres = search_musicbrainz_recording_tags(artist, title)
+            return None if genres is None else self._mapper.map_genres([g for g in genres if g])
 
         try:
             return _retry_on_network_error(

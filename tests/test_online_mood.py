@@ -716,3 +716,29 @@ class TestMusicBrainzRetryIntegration:
             lookup = MusicBrainzLookup()
             result = lookup.get_mood("Artist", "Title")
             assert result is None
+
+
+class TestMusicBrainzTimeout:
+    """musicbrainzngs sets no socket timeout: a stalled server hung the worker."""
+
+    def test_search_runs_with_a_socket_timeout_and_restores_it(self):
+        import socket
+
+        from vdj_manager.analysis import online_mood
+
+        seen = []
+
+        def fake_search(**kwargs):
+            seen.append(socket.getdefaulttimeout())
+            return {"recording-list": [{"tag-list": [{"name": "zouk"}]}]}
+
+        before = socket.getdefaulttimeout()
+        with (
+            patch("musicbrainzngs.search_recordings", side_effect=fake_search),
+            patch.object(online_mood._musicbrainz_limiter, "wait"),
+        ):
+            tags = online_mood.search_musicbrainz_recording_tags("Artist", "Title")
+
+        assert tags == ["zouk"]
+        assert seen == [online_mood.MUSICBRAINZ_TIMEOUT_S]
+        assert socket.getdefaulttimeout() == before

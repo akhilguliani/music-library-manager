@@ -97,3 +97,16 @@ class TestPlaybackBridge:
         bridge = PlaybackBridge()
         assert bridge.engine is not None
         assert isinstance(bridge.engine.state, PlaybackState)
+
+
+class TestPlaybackErrorSignal:
+    def test_engine_error_becomes_qt_signal(self, qapp):
+        bridge = PlaybackBridge()
+        received = []
+        bridge.playback_error.connect(lambda track, message: received.append(message))
+
+        bridge.engine._current_track = TrackInfo(file_path="/nonexistent/x.mp3")
+        bridge.engine._on_vlc_error(None)
+        qapp.processEvents()
+
+        assert len(received) == 1 and "file not found" in received[0]

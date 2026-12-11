@@ -138,6 +138,9 @@ class MainWindow(QMainWindow):
         self.player_panel.cues_changed.connect(self._on_cues_changed)
         self.player_panel.tracks_dropped.connect(self._on_tracks_dropped)
         self._playback_bridge.track_finished.connect(self._on_track_playback_finished)
+        self._playback_bridge.playback_error.connect(
+            lambda _track, message: self.statusBar().showMessage(message, 15000)
+        )
 
     def _create_workflow_tab(self) -> None:
         """Create the workflow dashboard tab."""

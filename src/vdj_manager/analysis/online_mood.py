@@ -331,6 +331,33 @@ def _retry_on_network_error(
 _lastfm_limiter = LASTFM_LIMITER
 _musicbrainz_limiter = MUSICBRAINZ_LIMITER
 
+MUSICBRAINZ_TIMEOUT_S = 30.0
+
+
+def search_musicbrainz_recording_tags(artist: str, title: str) -> list[str] | None:
+    """Tag names of the best MusicBrainz recording match (None if no match).
+
+    musicbrainzngs opens its connection with no timeout, so a stalled
+    server would hang the worker for good (and Cancel with it); the socket
+    default timeout is set for the duration of the call.
+    """
+    import socket
+
+    import musicbrainzngs
+
+    _musicbrainz_limiter.wait()
+    musicbrainzngs.set_useragent("VDJ-Manager", "0.1.0", "")
+    previous = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(MUSICBRAINZ_TIMEOUT_S)
+    try:
+        result = musicbrainzngs.search_recordings(artist=artist, recording=title, limit=1)
+    finally:
+        socket.setdefaulttimeout(previous)
+    recordings = result.get("recording-list", [])
+    if not recordings:
+        return None
+    return [tag.get("name", "") for tag in recordings[0].get("tag-list", [])]
+
 
 # ---------------------------------------------------------------------------
 # Last.fm lookup
@@ -445,19 +472,8 @@ class MusicBrainzLookup:
             return None
 
         def _do_lookup():
-            _musicbrainz_limiter.wait()
-            musicbrainzngs.set_useragent("VDJ-Manager", "0.1.0", "")
-            result = musicbrainzngs.search_recordings(artist=artist, recording=title, limit=1)
-            recordings = result.get("recording-list", [])
-            if not recordings:
-                return None
-
-            # Extract genres/tags from the first match
-            recording = recordings[0]
-            genres: list[str] = []
-            for tag in recording.get("tag-list", []):
-                genres.append(tag.get("name", ""))
-            return self._mapper.map_genres(genres)
+            genres = search_musicbrainz_recording_tags(artist, title)
+            return None if genres is None else self._mapper.map_genres(genres)
 
         try:
             return _retry_on_network_error(
