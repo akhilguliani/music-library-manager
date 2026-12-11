@@ -28,6 +28,19 @@ def _isolated_labels(tmp_path, monkeypatch):
     monkeypatch.setattr("vdj_manager.analysis.labels.LABELS_DB", tmp_path / "labels.db")
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _isolated_qsettings(tmp_path_factory):
+    """Keep QSettings (e.g. the last database source) out of the user's prefs."""
+    from PySide6.QtCore import QCoreApplication, QSettings
+
+    QCoreApplication.setOrganizationName("VDJ Manager Tests")
+    QCoreApplication.setApplicationName("VDJ Manager Tests")
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(
+        QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path_factory.mktemp("qs"))
+    )
+
+
 @pytest.fixture(autouse=True)
 def _qt_cleanup():
     """Clean up Qt state after each test to prevent cross-test segfaults.

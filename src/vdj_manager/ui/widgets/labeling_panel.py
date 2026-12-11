@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -365,6 +366,9 @@ class LabelingPanel(QWidget):
         self._worker = None
         self.new_btn.setEnabled(True)
         task, queue = result
+        if self._database is not None:
+            source = {**task.source, "database": str(self._database.db_path)}
+            task = dataclasses.replace(task, source=source)
         self.add_task(task, queue)
 
     def _on_build_error(self, message: str) -> None:
@@ -432,8 +436,8 @@ class LabelingPanel(QWidget):
         self._set_card_enabled(True)
         song = self._song(item.file_path)
         if song is None:
-            self.title_label.setText(item.file_path)
-            self.details_label.setText("(load the database this task was built from)")
+            self.title_label.setText(Path(item.file_path.replace("\\", "/")).stem)
+            self.details_label.setText(self._missing_database_text())
         else:
             from vdj_manager.player.engine import TrackInfo
 
@@ -456,6 +460,18 @@ class LabelingPanel(QWidget):
         self._preview_step = 0
         if autoplay and self.autoplay_check.isChecked():
             self._play()
+
+    def _missing_database_text(self) -> str:
+        """Why the card has no track details, and what to do about it."""
+        from vdj_manager.config import LOCAL_VDJ_DB, MYNVME_VDJ_DB
+
+        assert self._task is not None
+        built_from = str(self._task.source.get("database", ""))
+        names = {str(LOCAL_VDJ_DB): "the Local database", str(MYNVME_VDJ_DB): "the MyNVMe database"}
+        which = names.get(built_from) or built_from or "the database this task was built from"
+        if self._database is None:
+            return f"No database loaded: load {which} on the Database tab to hear this track."
+        return f"Track not in the loaded database: load {which} on the Database tab."
 
     def answer(self, value: str) -> None:
         item = self.current_item()

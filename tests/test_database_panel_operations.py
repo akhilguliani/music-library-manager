@@ -573,3 +573,20 @@ class TestDatabasePanelOperationLog:
             panel._on_validate_finished(report)
         assert panel.operation_log.count() == 1
         assert "Validation" in panel.operation_log.item(0).text()
+
+
+class TestLastSource:
+    """The source loaded last time is selected on the next launch."""
+
+    def test_remembers_mynvme(self, qapp):
+        from PySide6.QtCore import QSettings
+
+        from vdj_manager.config import LOCAL_VDJ_DB, MYNVME_VDJ_DB
+
+        QSettings().remove(DatabasePanel._LAST_SOURCE_KEY)
+        assert DatabasePanel().db_combo.currentData() == LOCAL_VDJ_DB  # default
+        DatabasePanel()._remember_source(MYNVME_VDJ_DB)
+        assert DatabasePanel().db_combo.currentText() == "MyNVMe"
+        DatabasePanel()._remember_source(Path("/tmp/other.xml"))  # custom paths ignored
+        assert DatabasePanel().db_combo.currentText() == "MyNVMe"
+        QSettings().remove(DatabasePanel._LAST_SOURCE_KEY)

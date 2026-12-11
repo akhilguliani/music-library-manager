@@ -193,3 +193,32 @@ def test_keys_inside_main_window_are_not_ambiguous(qapp, tmp_path):
     panel.open_task("check")
     assert all(b.focusPolicy() == Qt.FocusPolicy.NoFocus for b in panel._option_buttons)
     window.close()
+
+
+def test_card_says_which_database_to_load(qapp, tmp_path):
+    """Regression: with no (or the wrong) database the card showed a bare path."""
+    from vdj_manager.config import MYNVME_VDJ_DB
+
+    store = LabelStore(tmp_path / "l.db")
+    source = {"kind": "custom", "database": str(MYNVME_VDJ_DB)}
+    store.create_task(
+        LabelTask("t", "Q?", make_options(["a", "b"]), source), [QueueItem("D:/m/x.mp3")]
+    )
+    panel = LabelingPanel(None, store=store)
+    panel.open_task("t")
+    assert panel.title_label.text() == "x"
+    assert panel.details_label.text().startswith("No database loaded: load the MyNVMe database")
+    panel.set_database(_db())  # loaded, but the track isn't in it
+    assert "Track not in the loaded database: load the MyNVMe" in panel.details_label.text()
+
+
+def test_built_task_records_its_database(qapp, tmp_path):
+    from pathlib import Path
+
+    panel = LabelingPanel(None, store=LabelStore(tmp_path / "l.db"))
+    db = _db()
+    db.db_path = Path("/x/database.xml")
+    panel.set_database(db)
+    task = LabelTask("t", "Q?", make_options(["a"]), {"kind": "custom"})
+    panel._on_built((task, [QueueItem("D:/m/0.mp3")]))
+    assert panel._store.task("t").source["database"] == "/x/database.xml"

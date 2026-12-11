@@ -453,6 +453,11 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   window and the panel, so Qt treated it as ambiguous and ran neither. The
   main window's Space now calls the panel's `toggle_play()` while Labeling
   is shown; option buttons take no keyboard focus.
+- "Tracks don't load" after a relaunch: the app starts on the Local source,
+  which fails to parse (VirtualDJ's trailing bytes, left alone), so the
+  Labeling tab had no database. The Database tab now selects the source
+  loaded last (QSettings), new tasks record their database, and the card
+  says which database to load instead of showing a bare path.
 
 ## Resume checkpoint (2026-11-29 14:00)
 

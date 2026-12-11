@@ -3,7 +3,16 @@
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QPoint, QSortFilterProxyModel, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import (
+    QModelIndex,
+    QPoint,
+    QSettings,
+    QSortFilterProxyModel,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -192,6 +201,7 @@ class DatabasePanel(QWidget):
         self.db_combo.addItem("Local", LOCAL_VDJ_DB)
         self.db_combo.addItem("MyNVMe", MYNVME_VDJ_DB)
         self.db_combo.addItem("Custom...", None)
+        self._restore_last_source()
         self.db_combo.currentIndexChanged.connect(self._on_db_selection_changed)
         layout.addWidget(self.db_combo)
 
@@ -354,6 +364,21 @@ class DatabasePanel(QWidget):
                 # Cancelled - revert to first item
                 self.db_combo.setCurrentIndex(0)
 
+    _LAST_SOURCE_KEY = "database/last_source"
+
+    def _restore_last_source(self) -> None:
+        """Select the database loaded last time (Local or MyNVMe)."""
+        last = QSettings().value(self._LAST_SOURCE_KEY, "")
+        for i in range(self.db_combo.count()):
+            data = self.db_combo.itemData(i)
+            if data is not None and str(data) == last:
+                self.db_combo.setCurrentIndex(i)
+                return
+
+    def _remember_source(self, path) -> None:
+        if str(path) in (str(LOCAL_VDJ_DB), str(MYNVME_VDJ_DB)):
+            QSettings().setValue(self._LAST_SOURCE_KEY, str(path))
+
     def _on_load_clicked(self) -> None:
         """Handle load button click."""
         db_path = self.db_combo.currentData()
@@ -428,6 +453,8 @@ class DatabasePanel(QWidget):
             self.validate_btn.setEnabled(True)
             self.clean_btn.setEnabled(True)
 
+            if self._database is not None:
+                self._remember_source(self._database.db_path)
             # Emit signal
             self.database_loaded.emit(self._database)
         else:
