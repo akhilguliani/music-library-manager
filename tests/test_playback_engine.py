@@ -384,3 +384,49 @@ class TestPlaybackEngineVLC:
             mock_instance.media_new.assert_called_with("/missing.mp3")  # unresolved: as is
             media.add_option.assert_not_called()
             engine.shutdown()
+
+    def _vlc_engine(self):
+        mock_vlc = MagicMock()
+        mock_instance = MagicMock()
+        mock_vlc.Instance.return_value = mock_instance
+        mock_vlc.EventType.MediaPlayerEndReached = "end_reached"
+        player = mock_instance.media_player_new.return_value
+        player.get_time.return_value = 0
+        player.get_length.return_value = 0  # VLC reports nothing once Ended
+        with patch.dict("sys.modules", {"vlc": mock_vlc}):
+            engine = PlaybackEngine()
+            engine.initialize()
+        return engine, mock_instance, player
+
+    def test_track_end_without_next_stops_so_play_restarts(self):
+        """Regression: after the last track ended, play/seek did nothing."""
+        engine, instance, player = self._vlc_engine()
+        engine.play(TrackInfo(file_path="/a.mp3", duration_s=200.0))
+        engine._advance_after_end()  # what VLC's end event triggers
+        assert engine.state == PlaybackState.STOPPED
+        instance.media_new.reset_mock()
+        engine.toggle_play_pause()
+        instance.media_new.assert_called_once_with("/a.mp3")  # reloaded
+        assert engine.state == PlaybackState.PLAYING
+        engine.shutdown()
+
+    def test_seek_after_track_end_reloads_at_position(self):
+        engine, instance, player = self._vlc_engine()
+        engine.play(TrackInfo(file_path="/a.mp3", duration_s=200.0))
+        engine._advance_after_end()
+        media = instance.media_new.return_value
+        media.add_option.reset_mock()
+        engine.seek(120.0)
+        media.add_option.assert_called_once_with(":start-time=120.0")
+        assert engine.state == PlaybackState.PLAYING
+        assert engine.current_track.file_path == "/a.mp3"
+        engine.shutdown()
+
+    def test_track_end_with_queue_advances(self):
+        engine, instance, player = self._vlc_engine()
+        engine.set_queue([TrackInfo(file_path="/a.mp3"), TrackInfo(file_path="/b.mp3")], 0)
+        engine.play(TrackInfo(file_path="/a.mp3"))
+        engine._advance_after_end()
+        assert engine.current_track.file_path == "/b.mp3"
+        assert engine.state == PlaybackState.PLAYING
+        engine.shutdown()

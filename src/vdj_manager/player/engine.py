@@ -4,6 +4,7 @@ This module has ZERO Qt dependencies. It can be wrapped by FastAPI
 for a web frontend or used directly from tests.
 """
 
+import dataclasses
 import logging
 import random
 import threading
@@ -227,6 +228,12 @@ class PlaybackEngine:
         with self._lock:
             if not self._initialized or self._media_player is None:
                 return
+            if self._state == PlaybackState.STOPPED and self._current_track is not None:
+                # Stopped (e.g. the track ended): reload and start at the position
+                self.play(dataclasses.replace(self._current_track, start_s=max(0.0, position_s)))
+                self._position_s = position_s
+                self._fire_position_callbacks()
+                return
             duration_ms = self._media_player.get_length()
             if duration_ms > 0:
                 pos_ms = int(position_s * 1000)
@@ -342,11 +349,11 @@ class PlaybackEngine:
             self._queue_index = -1
             self._fire_queue_callbacks()
 
-    def next_track(self) -> None:
-        """Advance to the next track in the queue."""
+    def next_track(self) -> bool:
+        """Advance to the next track in the queue; False when there is none."""
         with self._lock:
             if not self._queue:
-                return
+                return False
             if self._shuffle:
                 remaining = [i for i in range(len(self._queue)) if i != self._queue_index]
                 if remaining:
@@ -354,15 +361,16 @@ class PlaybackEngine:
                 elif self._repeat_mode == "all":
                     self._queue_index = random.randint(0, len(self._queue) - 1)
                 else:
-                    return
+                    return False
             elif self._queue_index + 1 < len(self._queue):
                 self._queue_index += 1
             elif self._repeat_mode == "all":
                 self._queue_index = 0
             else:
-                return
+                return False
             self.play(self._queue[self._queue_index])
             self._fire_queue_callbacks()
+            return True
 
     def previous_track(self) -> None:
         """Go to the previous track in the queue."""
@@ -566,7 +574,10 @@ class PlaybackEngine:
     def _advance_after_end(self) -> None:
         """Advance to next track after end reached (called from thread)."""
         time.sleep(0.1)  # Small delay to avoid VLC race
-        self.next_track()
+        if not self.next_track():
+            # Nothing follows: VLC sits in its Ended state, where play/pause and
+            # seeks do nothing. Mark the track stopped so play() reloads it.
+            self.stop()
 
     def _start_position_polling(self) -> None:
         """Start polling VLC for position every 100ms."""

@@ -445,6 +445,10 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   replacing a seek timer in the panel.
 - Refactor check: `analyze elements` preview after the change: 0 of 15,195
   tracks would change.
+- First real use: once a track played to the end with nothing queued, play
+  and seek did nothing (engine stayed PLAYING while VLC sat in Ended). The
+  engine now stops when nothing follows; play reloads, seek reloads at the
+  position. Affected every tab, not only Labeling.
 
 ## Resume checkpoint (2026-11-29 14:00)
 
