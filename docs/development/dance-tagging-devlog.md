@@ -15,7 +15,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | — | Mixed In Key 11 on untagged tracks | In progress |
 | 2 | Energy learned from MIK, two calibrations, compare mode | Applied: spread + overwrite (run #2) |
 | 3 | Dance mood vocabulary, per-class thresholds | Applied (run #1) |
-| 4 | Elements (`analyze elements`) + GUI sub-tab | CLI built, preview at checkpoint |
+| 4 | Elements (`analyze elements`) + GUI sub-tab | Applied (run #3, `elements-v2`); GUI sub-tab pending |
 | 5 | VirtualDJ nested folder export | Planned |
 | 6 | Label-trained classifiers on cached EffNet embeddings (style, set moment, valence/speech, personal tags) | Planned (user-approved 2026-11-29) |
 
@@ -394,6 +394,10 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   Country still tops Gale because the Gale seed list is acoustic covers
   and singer-songwriter songs; without negative examples the model can't
   separate them. First item for the labeling round.
+- **Applied** (run #3, model #8, user-approved 2026-12-10): 11,561 tracks.
+  Checked against `database_mynvme_pre_elements_tags_20261210_204159.xml`:
+  only `User2` differs, CRLF/declaration/footer intact. Element hashtags
+  incl. secondaries: earth 3,579, water 3,449, fire 3,165, wind 2,333.
 - User feedback (2026-12-10): House folder good ("well worth it"); gig-day
   lists missed much of the library and classifications seemed off (one-off
   script; Phase 5 replaces it). Next after Phase 4/5: analyse the
