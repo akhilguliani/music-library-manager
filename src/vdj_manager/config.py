@@ -165,7 +165,7 @@ DANCE_VOCAB: dict[str, dict] = {
 # Elements (Phase 4, `analyze elements`)
 # ---------------------------------------------------------------------------
 
-ELEMENTS_VERSION = "elements-v1"
+ELEMENTS_VERSION = "elements-v2"
 # The user's hand-built Elements folder: its tier lists seed the classifier.
 # Seeds are snapshotted to ELEMENT_SEEDS_FILE on first use, so rebuilding the
 # folder from our own output never feeds back into training (--reseed re-reads).
@@ -256,6 +256,8 @@ ELEMENT_RULES: dict = {
     "axes_weight": 0.25,
     # Share of the library left without an element (weakest best score).
     "none_share": 0.15,
+    # Share of the library too unlike every seed to trust (no element).
+    "unfamiliar_share": 0.12,
     # Share of tracks whose runner-up is close enough to be tagged too.
     "second_share": 0.20,
 }

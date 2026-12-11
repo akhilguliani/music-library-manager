@@ -62,12 +62,32 @@ def test_fit_learns_the_seeded_elements(fitted):
     assert np.mean([a == b for a, b in placed]) > 0.95
 
 
-def test_weakest_share_gets_no_element(fitted):
+def test_weakest_and_unfamiliar_get_no_element(fitted):
     inputs, energies, _, model = fitted
     tagged = model.assign(inputs, energies)
     none = sum(not t.tags for t in tagged.values())
-    assert none == pytest.approx(0.15 * len(inputs), abs=3)
+    # none_share 0.15 and unfamiliar_share 0.12 overlap
+    assert 0.15 * len(inputs) - 3 <= none <= 0.27 * len(inputs) + 3
     assert all(set(ELEMENT_NAMES) <= set(t.scores) for t in tagged.values())
+
+
+def test_track_unlike_every_seed_gets_no_element(fitted):
+    _, _, _, model = fitted
+    # Strongly "earth" by the linear classifier, but in a direction no seed covers.
+    far = np.zeros(8, dtype=np.float32)
+    far[0], far[7] = 8.0, -40.0
+    odd = TrackInput({"arousal": 0.0}, far, None, None)
+    near = TrackInput({"arousal": 0.0}, np.eye(8, dtype=np.float32)[0] * 5.0, None, None)
+    tagged = model.assign({"/odd.mp3": odd, "/near.mp3": near}, {})
+    assert tagged["/odd.mp3"].tags == []
+    assert tagged["/odd.mp3"].scores["familiarity"] < model.unfamiliar_cut
+    assert tagged["/near.mp3"].tags[0] == "earth"
+
+
+def test_no_embedding_means_unfamiliar(fitted):
+    _, _, _, model = fitted
+    tagged = model.assign({"/x.mp3": TrackInput({"arousal": 0.0}, None, None, None)}, {})
+    assert tagged["/x.mp3"].tags == []
 
 
 def test_tiers_follow_energy_within_element(fitted):

@@ -387,7 +387,17 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
 - Full library: fit + tag in ~5 s. Spot check: kizomba/zouk lands in
   Earth, R&B ballads in Still Water, pop/bhangra peaks in Fire, chill
   covers in Breath; misses include rock (Rob Zombie, Linkin Park) in Gale.
-- Checkpoint pending: user reviews 15 tracks per element before `--apply`.
+- Gale's strongest tracks were country and rock. Fix (`elements-v2`, model
+  #8): tracks unlike every seed (lowest 12% of mean cosine similarity to
+  the 5 nearest seeds) get no element. Rob Zombie, The Police, Berlin and
+  Linkin Park drop out; Wind falls 3,056 → 2,058, no element 3,634 (24%).
+  Country still tops Gale because the Gale seed list is acoustic covers
+  and singer-songwriter songs; without negative examples the model can't
+  separate them. First item for the labeling round.
+- User feedback (2026-12-10): House folder good ("well worth it"); gig-day
+  lists missed much of the library and classifications seemed off (one-off
+  script; Phase 5 replaces it). Next after Phase 4/5: analyse the
+  classification models and decide what to label.
 
 ## Resume checkpoint (2026-11-29 14:00)
 

@@ -14,6 +14,11 @@ the runner-up is close, a *secondary* element:
 * **No clear element**: the weakest ``none_share`` of best scores get no
   element tag. **Secondary**: the runner-up is tagged too when it is within
   the margin that the closest ``second_share`` of tracks reach.
+* **Unfamiliar**: tracks whose embedding is far from every seed (mean
+  cosine similarity to the 5 nearest seeds in the lowest
+  ``unfamiliar_share``) get no element either: the linear classifier
+  extrapolates badly into genres the seeds never covered (country and rock
+  landed in Wind's top tier).
 * **Tier**: energy (Grouping) plus an arousal tie-break, cut into thirds
   among the library tracks of that element (Embers = the calmest Fire).
 
@@ -61,6 +66,7 @@ from .energy_scale import (
     standardised_design,
 )
 from .mik_data import path_key
+from .model_suite import decode_embedding, encode_embedding
 from .tag_history import TagHistory
 from .vocab_tagging import VocabRun, plan_tracks
 
@@ -79,6 +85,7 @@ _ALPHAS = (100.0, 300.0, 1000.0, 3000.0, 10000.0)
 _UNIFORM_STD = (1.0 / 12.0) ** 0.5  # std of a library percentile
 _CHUNK = 2000  # rows per design-matrix block when scoring the library
 _NEUTRAL_ENERGY = 5.5
+_NEIGHBOURS = 5  # seeds averaged for familiarity
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +206,18 @@ def _spec_score(pct: dict[str, np.ndarray], compiled, n: int) -> np.ndarray:
     return weighted / total if total else half
 
 
+def _embedding(inp: TrackInput, dim: int) -> np.ndarray | None:
+    """The track's embedding when it has the model's size, else None."""
+    emb = inp.embedding
+    return emb if emb is not None and len(emb) == dim else None
+
+
+def _unit(m: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(m, axis=1, keepdims=True)
+    result: np.ndarray = m / np.where(norms > 0, norms, 1.0)
+    return result
+
+
 def _tier_values(
     inputs: list[TrackInput], energies: list[int | None], arousal_q: list[float]
 ) -> np.ndarray:
@@ -227,6 +246,8 @@ class ElementModel:
     n_train: int
     axes_weight: float
     n_tracks: int = 0  # library tracks the score distributions came from
+    seed_embeddings: list[str] = field(default_factory=list)  # unit vectors, base64 f16
+    unfamiliar_cut: float = float("-inf")
     clf_mean: list[float] = field(default_factory=list)
     clf_std: list[float] = field(default_factory=list)
     axis_inputs: dict[str, list[float]] = field(default_factory=dict)
@@ -275,6 +296,23 @@ class ElementModel:
         result: np.ndarray = (1.0 - self.axes_weight) * z + self.axes_weight * za
         return result
 
+    def familiarity(self, inputs: list[TrackInput]) -> np.ndarray:
+        """Mean cosine similarity to the nearest seeds (-1 without embedding)."""
+        out = np.full(len(inputs), -1.0)
+        if not self.seed_embeddings:
+            return out
+        seeds = np.stack([decode_embedding(e) for e in self.seed_embeddings])
+        k = min(_NEIGHBOURS, len(seeds))
+        found = [(i, _embedding(inp, seeds.shape[1])) for i, inp in enumerate(inputs)]
+        rows = [(i, e) for i, e in found if e is not None]
+        for start in range(0, len(rows), _CHUNK):
+            block = rows[start : start + _CHUNK]
+            idx = [i for i, _ in block]
+            emb = _unit(np.stack([e for _, e in block]))
+            sims = emb @ seeds.T
+            out[idx] = np.partition(sims, -k, axis=1)[:, -k:].mean(axis=1)
+        return out
+
     def scores(self, inputs: list[TrackInput]) -> np.ndarray:
         """Combined, library-standardised score per element (n, elements)."""
         return self._blend(self._classifier(inputs), self._axes(inputs))
@@ -286,14 +324,18 @@ class ElementModel:
         paths = list(inputs)
         listed = [inputs[p] for p in paths]
         combined = self.scores(listed)
+        familiar = self.familiarity(listed)
         ranks = np.argsort(-combined, axis=1)[:, :2]
         values = _tier_values(
             listed, [energies.get(p) for p in paths], self.axis_inputs.get("arousal", [])
         )
         out = {}
-        for path, row, (top, second), value in zip(paths, combined, ranks.tolist(), values):
+        for path, row, (top, second), value, fam in zip(
+            paths, combined, ranks.tolist(), values, familiar
+        ):
             scores = {e: round(float(v), 3) for e, v in zip(ELEMENT_NAMES, row)}
-            if row[top] < self.none_cut:
+            scores["familiarity"] = round(float(fam), 3)
+            if row[top] < self.none_cut or fam < self.unfamiliar_cut:
                 out[path] = TrackTags(tags=[], scores=scores)
                 continue
             element = ELEMENT_NAMES[top]
@@ -366,10 +408,14 @@ def fit_elements(
     )
 
     # Library calibration: classifier and axis distributions, then the
-    # none / secondary cuts and per-element tier thirds.
+    # none / unfamiliar / secondary cuts and per-element tier thirds.
     paths = list(inputs)
     everyone = [inputs[p] for p in paths]
     model.n_tracks = len(everyone)
+    seed_vectors = [e for e in (_embedding(inp, emb_dim) for inp in train) if e is not None]
+    model.seed_embeddings = [encode_embedding(v) for v in _unit(np.stack(seed_vectors))]
+    familiar = model.familiarity(everyone)
+    model.unfamiliar_cut = float(np.quantile(familiar, rules["unfamiliar_share"]))
     clf = model._classifier(everyone)
     model.clf_mean = clf.mean(axis=0).tolist()
     std = clf.std(axis=0)
@@ -389,7 +435,7 @@ def fit_elements(
     values = _tier_values(
         everyone, [energies.get(p) for p in paths], model.axis_inputs.get("arousal", [])
     )
-    assigned = top >= model.none_cut
+    assigned = (top >= model.none_cut) & (familiar >= model.unfamiliar_cut)
     for i, e in enumerate(ELEMENT_NAMES):
         mine = values[assigned & (primary == i)]
         if len(mine):

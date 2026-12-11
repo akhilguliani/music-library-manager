@@ -153,7 +153,7 @@ touched. Legacy `Energy N` values are always rewritten as plain `N` (same
 value). Every write backs up first, refuses while VirtualDJ is running, and
 is recorded in `tags.db` (family `energy`, scale in the run's params).
 
-## Elements (`elements-v1`)
+## Elements (`elements-v2`)
 
 `analyze elements` tags each track with an element, a tier inside it and,
 when two elements are close, a secondary element, written to `Tags/@User2`
@@ -181,7 +181,10 @@ trained on the tier lists of the hand-built `Folders/Elements.subfolders`
 never feeds back into training; `--reseed` re-reads it. The stated axes in
 `config.ELEMENTS` are blended in with a small weight (`ELEMENT_RULES`).
 
-**Decisions.** The weakest 15% of best scores get no element. A secondary
+**Decisions.** The weakest 15% of best scores get no element, and so do
+tracks unlike every seed (the 12% with the lowest mean cosine similarity
+to their 5 nearest seed tracks): the classifier extrapolates badly into
+genres the lists never covered. A secondary
 element is added when the runner-up is about as close as the closest 20%
 of tracks. Tiers are thirds of energy (with an arousal tie-break) among the
 tracks of that element, so Embers is the calmest Fire, not low energy.
