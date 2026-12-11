@@ -518,14 +518,26 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   and `--untagged` before the run. Skipped: elements' sample table (own
   layout), deriving `HashtagLabels.counts` (it includes unlearnable tags).
 
-## Resume checkpoint (2026-12-10)
+## Resume checkpoint (2026-12-11)
 
 **State:** branch `feature/dance-tagging-elements`, all work pushed.
 Applied to MyNVMe: dance tags (run #1), energy spread (run #2), Elements v2
 (run #3), filter folders `VDJ Manager Tags` (63 files). The Labeling tab
 works with playback (D:/ paths resolve; Space, end-of-track, last database
-source all fixed). In progress this session: Phase 6 style, ordered
-play-path lists, personal-tag models (see their entries above).
+source all fixed).
+
+**Built, preview only (nothing written):**
+- Phase 6 `analyze style` (cb23fa5): fusion 10,763 / zouk 3,562 /
+  kizomba 870, CV 87%. To write: VDJ closed → `analyze style --mynvme
+  --apply`. Optional first: "Style: review" Labeling queue (disagreements).
+- Styles filters + Play Paths in `export folders` (4096936). Play Paths need
+  the style tags applied first; then `export folders --mynvme --apply`
+  (adds Styles/ + Play Paths/, ~78 new files; existing 62 untouched).
+- Phase 7 `analyze hashtags` (c9a15de): writes #ClearBeat #Mellow #neo #rnb
+  #Traditional #Tribal (350-550 tracks each). #HighEnergy (AUC 0.78) and
+  #Desi need more examples: Labeling "#tag: suggestions" then re-run.
+- Suggested order when the user says apply: style → export folders →
+  hashtags (folders filter on style; hashtags are independent).
 
 **Parked: (1) the user's labeling**
 - Start with "Elements: review disagreements" (191 tracks, the 12-10 task
