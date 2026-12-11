@@ -12,7 +12,9 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+
+from vdj_manager.player.paths import media_path
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +105,6 @@ class PlaybackEngine:
         self._vlc_instance = None
         self._media_player = None
         self._lock = threading.RLock()
-        self._resolver: Any = None  # TrackResolver, built on first load
 
         # State
         self._state = PlaybackState.STOPPED
@@ -506,7 +507,7 @@ class PlaybackEngine:
             self._add_to_history(self._current_track)
 
         self._current_track = track
-        media = self._vlc_instance.media_new(self._media_path(track.file_path))
+        media = self._vlc_instance.media_new(media_path(track.file_path))
         if track.start_s > 0:
             media.add_option(f":start-time={track.start_s:.1f}")
         self._media_player.set_media(media)
@@ -519,16 +520,6 @@ class PlaybackEngine:
         self._media_player.set_rate(self._speed)
 
         self._fire_track_callbacks()
-
-    def _media_path(self, file_path: str) -> str:
-        """Readable local file for a database path (``D:/...`` on the external
-        drive); the track keeps its database path so play counts, ratings and
-        cues still find the song."""
-        if self._resolver is None:
-            from vdj_manager.analysis.track_filter import TrackResolver
-
-            self._resolver = TrackResolver()
-        return self._resolver.local_path(file_path) or file_path
 
     def _add_to_history(self, track: TrackInfo) -> None:
         """Add a track to play history."""

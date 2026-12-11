@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1536 tests)
+pytest tests/ -v                    # Run all tests (1539 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -188,7 +188,7 @@ vdj_manager/
 - `PlaybackEngine` (pure Python, no Qt) → `PlaybackBridge` (Qt signals) → UI widgets
 - Engine uses callbacks/observer pattern, bridge converts to Qt Signals for thread safety
 - VLC graceful degradation: `engine.initialize()` returns False if VLC not found
-- `TrackInfo.from_song()` bridges Song model to player-specific dataclass; `file_path` stays the database path (play counts, ratings, cues), `PlaybackEngine._media_path()` resolves `D:/` to the local file via `TrackResolver`; `TrackInfo.start_s` opens VLC at a position (`:start-time`)
+- `TrackInfo.from_song()` bridges Song model to player-specific dataclass; `file_path` stays the database path (play counts, ratings, cues), `player/paths.media_path()` resolves `D:/` to the local file (engine, album art, waveform worker); `TrackInfo.start_s` opens VLC at a position (`:start-time`)
 - Play count + last played updated on `track_finished` signal via `update_song_infos()`
 - Debounced save: `QTimer.singleShot(5000)` batches rapid changes during playback
 - WaveformCache (SQLite at `~/.vdj_manager/waveforms.db`) caches peak data
