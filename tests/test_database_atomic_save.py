@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from vdj_manager.core.database import VDJDatabase
+from vdj_manager.core.database import VDJDatabase, _verify_output
 
 
 @pytest.fixture
@@ -94,9 +94,7 @@ class TestSaveVerification:
 
     def test_song_count_mismatch_refused(self, db_with_song):
         with pytest.raises(RuntimeError, match="0 songs in output, expected 1"):
-            db_with_song._verify_output(
-                b'<?xml version="1.0" encoding="UTF-8"?><VirtualDJ_Database />'
-            )
+            _verify_output(b'<?xml version="1.0" encoding="UTF-8"?><VirtualDJ_Database />', 1)
 
 
 def _syntax_error():
@@ -168,3 +166,20 @@ class TestDirtyFlag:
             with pytest.raises(RuntimeError):
                 db_with_song.save()
         assert db_with_song.dirty
+
+    def test_edit_during_background_write_stays_dirty(self, db_with_song):
+        """The GUI writes a snapshot in a worker: later edits must not be lost."""
+        from vdj_manager.core.database import write_snapshot
+
+        db_with_song.update_song_tags("/test/song.mp3", Title="First")
+        snapshot = db_with_song.snapshot()
+        db_with_song.update_song_tags("/test/song.mp3", Title="Second")  # while writing
+        write_snapshot(snapshot)
+        db_with_song.mark_saved(snapshot)
+
+        assert db_with_song.dirty
+        on_disk = VDJDatabase(db_with_song.db_path)
+        on_disk.load()
+        assert on_disk.get_song("/test/song.mp3").tags.title == "First"
+        db_with_song.save()
+        assert not db_with_song.dirty

@@ -84,25 +84,34 @@ class TestPlaybackIntegration:
 
         # Save should be pending but not yet executed
         assert window._save_pending is True
-        mock_db.save.assert_not_called()
+        mock_db.snapshot.assert_not_called()
 
-        # Force the timer
-        window._flush_save()
-        mock_db.save.assert_called_once()
+        # Force the timer: one snapshot, written by a background worker
+        with patch("vdj_manager.ui.main_window.DatabaseSaveWorker") as worker_cls:
+            window._flush_save()
+            window._flush_save()  # a second tick while writing starts nothing
+            mock_db.snapshot.assert_called_once()
+            worker_cls.assert_called_once()
+            worker_cls.return_value.start.assert_called_once()
+
+            mock_db.dirty = False
+            window._on_save_written(True)
+        mock_db.mark_saved.assert_called_once_with(mock_db.snapshot.return_value)
         assert window._save_pending is False
 
     def test_close_flushes_save(self, qapp):
         """Closing the window should flush any pending saves."""
         window = MainWindow()
         mock_db = MagicMock()
+        mock_db.dirty = True
         window._database = mock_db
         window._save_pending = True
 
-        # Simulate close
-        window._save_timer.stop()
-        window._flush_save()
+        with patch.object(window._playback_bridge, "shutdown"):
+            window.close()
 
         mock_db.save.assert_called_once()
+        window._database = None  # nothing left for teardown to save
 
     def test_mini_player_and_player_panel_exist(self, qapp):
         """MainWindow should have both MiniPlayer and PlayerPanel."""

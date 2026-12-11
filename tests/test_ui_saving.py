@@ -7,7 +7,7 @@ from PySide6.QtCore import QThread
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from vdj_manager.core.database import VirtualDJRunningError
+from vdj_manager.core.database import VDJDatabase, VirtualDJRunningError
 from vdj_manager.ui.main_window import MainWindow
 from vdj_manager.ui.saving import ready_to_write, save_database
 
@@ -26,6 +26,22 @@ def window(qapp):
     # Leave nothing that would make closing the window save or ask.
     win._database = None
     win._save_timer.stop()
+
+
+@pytest.fixture
+def real_db(tmp_path):
+    path = tmp_path / "database.xml"
+    path.write_bytes(
+        b'<?xml version="1.0" encoding="UTF-8"?>\r\n'
+        b'<VirtualDJ_Database Version="2024">\r\n'
+        b' <Song FilePath="/test/song.mp3">\r\n'
+        b'  <Tags Author="Artist" Title="Title" />\r\n'
+        b" </Song>\r\n"
+        b"</VirtualDJ_Database>\r\n"
+    )
+    db = VDJDatabase(path)
+    db.load()
+    return db
 
 
 class TestReadyToWrite:
@@ -89,15 +105,80 @@ class TestPanelsSurviveFailedSave:
 
 
 class TestDebouncedSave:
-    def test_virtualdj_running_keeps_edit_pending_and_retries(self, window):
-        window._database = MagicMock()
-        window._database.save.side_effect = VirtualDJRunningError()
+    """Rating/cue/play-count edits are written by a worker thread."""
+
+    def _wait_for_write(self, window, qapp):
+        worker = window._saving[0]
+        assert worker.wait(5000)
+        qapp.processEvents()
+
+    def test_write_happens_off_the_main_thread_and_clears_pending(self, window, real_db, qapp):
+        window._database = real_db
+        real_db.update_song_tags("/test/song.mp3", Title="Rated")
+        window._save_pending = True
+
+        with patch.object(real_db, "save") as blocking_save:
+            window._flush_save()
+            assert window._saving is not None
+            self._wait_for_write(window, qapp)
+            blocking_save.assert_not_called()
+
+        assert window._saving is None
+        assert not window._save_pending
+        assert not real_db.dirty
+        assert b'Title="Rated"' in real_db.db_path.read_bytes()
+
+    def test_edit_during_write_is_saved_by_a_follow_up(self, window, real_db, qapp):
+        window._database = real_db
+        real_db.update_song_tags("/test/song.mp3", Title="First")
         window._save_pending = True
 
         window._flush_save()
+        real_db.update_song_tags("/test/song.mp3", Title="Second")
+        self._wait_for_write(window, qapp)
 
-        assert window._save_pending
+        assert real_db.dirty and window._save_pending
         assert window._save_timer.isActive()
+
+    def test_virtualdj_running_keeps_edit_pending_and_retries(self, window, real_db, qapp):
+        window._database = real_db
+        real_db.update_song_tags("/test/song.mp3", Title="Rated")
+        before = real_db.db_path.read_bytes()
+        window._save_pending = True
+
+        with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+            window._flush_save()
+            self._wait_for_write(window, qapp)
+
+        assert window._save_pending and real_db.dirty
+        assert window._save_timer.isActive()
+        assert "VirtualDJ is running" in window.statusBar().currentMessage()
+        assert real_db.db_path.read_bytes() == before
+
+    def test_write_failure_is_reported_and_stays_pending(self, window, real_db, qapp):
+        window._database = real_db
+        real_db.update_song_tags("/test/song.mp3", Title="Rated")
+        window._save_pending = True
+
+        with patch("vdj_manager.core.database.os.replace", side_effect=OSError("disk full")):
+            window._flush_save()
+            self._wait_for_write(window, qapp)
+
+        assert "Failed to save" in window.statusBar().currentMessage()
+        assert window._save_pending and real_db.dirty
+        real_db.save()  # leave nothing for teardown to ask about
+
+    def test_quit_waits_for_the_write_in_progress(self, window, real_db, qapp):
+        window._database = real_db
+        real_db.update_song_tags("/test/song.mp3", Title="Rated")
+        window._save_pending = True
+        window._flush_save()
+
+        with patch.object(window._playback_bridge, "shutdown"):
+            window.closeEvent(QCloseEvent())
+
+        assert not real_db.dirty
+        assert b'Title="Rated"' in real_db.db_path.read_bytes()
 
     def test_loading_another_database_saves_the_current_one_first(self, window, tmp_path):
         panel = window.database_panel

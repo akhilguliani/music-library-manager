@@ -1,8 +1,10 @@
 """VirtualDJ database XML parser and writer using lxml."""
 
+import dataclasses
 import functools
 import os
 import re
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -19,7 +21,7 @@ def _mutates(method):
     def wrapper(self, *args, **kwargs):
         result = method(self, *args, **kwargs)
         if result is not False:
-            self.dirty = True
+            self._generation += 1
         return result
 
     return wrapper
@@ -35,8 +37,14 @@ class VDJDatabase:
         self._songs: dict[str, Song] = {}
         self._playlists: list[Playlist] = []
         self._filepath_to_elem: dict[str, etree._Element] = {}
-        # True while the in-memory database has changes not yet in db_path
-        self.dirty = False
+        # Mutation counter, and its value at the last save to db_path
+        self._generation = 0
+        self._saved_generation = 0
+
+    @property
+    def dirty(self) -> bool:
+        """True while the in-memory database has changes not yet in db_path."""
+        return self._generation != self._saved_generation
 
     @property
     def is_loaded(self) -> bool:
@@ -471,97 +479,37 @@ class VDJDatabase:
         return song_elem
 
     def save(self, output_path: Path | None = None) -> None:
-        """Save the database to file.
+        """Save the database to file (``db_path`` unless ``output_path`` is given).
 
-        VDJ database format (verified from actual VDJ-created files):
-        - Double quotes in XML declaration
-        - UTF-8 encoding (uppercase)
-        - CRLF line endings
-        - Space before /> in self-closing tags
-        - Apostrophes as &apos; entities in attribute values
-        - Trailing CRLF after root element
+        Refuses to write ``db_path`` while VirtualDJ is running. The work is
+        ``snapshot`` + ``write_snapshot`` + ``mark_saved``; the GUI runs the
+        middle step in a worker thread.
         """
+        snapshot = self.snapshot(output_path)
+        write_snapshot(snapshot)
+        self.mark_saved(snapshot)
+
+    def snapshot(self, output_path: Path | None = None) -> "SaveSnapshot":
+        """Serialise the current state (the only step that reads the tree)."""
         if not self.is_loaded:
             raise RuntimeError("Database not loaded")
-        if output_path is None:
-            # Every writer (CLI and GUI) passes through here.
-            require_virtualdj_closed()
-
-        path = output_path or self.db_path
-
-        # lxml produces single quotes and no space before />, so we post-process
-        xml_bytes = etree.tostring(
+        xml: bytes = etree.tostring(  # type: ignore[assignment]
             self._tree,  # type: ignore[arg-type]
             encoding="UTF-8",
             xml_declaration=True,
             pretty_print=False,
         )
-
-        xml_str: str = xml_bytes.decode("utf-8") if isinstance(xml_bytes, bytes) else xml_bytes
-
-        # Fix XML declaration: single quotes → double quotes
-        xml_str = xml_str.replace(
-            "<?xml version='1.0' encoding='UTF-8'?>",
-            '<?xml version="1.0" encoding="UTF-8"?>',
+        return SaveSnapshot(
+            xml=xml,
+            songs=len(self._root.findall("Song")),  # type: ignore[union-attr]
+            path=output_path or self.db_path,
+            generation=self._generation if output_path is None else None,
         )
 
-        # Restore &apos; entities in attribute values.
-        # lxml unescapes &apos; on parse and outputs raw ' (valid XML but
-        # differs from VDJ's format). [^"<>] prevents matching across tags.
-        def _escape_apos_in_attrs(match: re.Match) -> str:
-            return match.group(0).replace("'", "&apos;")
-
-        xml_str = re.sub(r'"[^"<>]*\'[^"<>]*"', _escape_apos_in_attrs, xml_str)
-
-        # Restore entities in text content (between > and <).
-        # lxml unescapes &quot; and &apos; in text content.
-        def _fix_text_content(match: re.Match) -> str:
-            text = match.group(1)
-            if not text.strip():
-                return match.group(0)
-            text = text.replace("'", "&apos;")
-            text = text.replace('"', "&quot;")
-            return ">" + text + "<"
-
-        xml_str = re.sub(r">([^<]+)<", _fix_text_content, xml_str)
-
-        # Add space before /> in self-closing tags (VDJ format).
-        # Target "/> (end of attribute value + tag close) which is safe because
-        # lxml escapes internal " as &quot; — unescaped " always ends a value.
-        xml_str = xml_str.replace('"/>', '" />')
-
-        # Convert LF to CRLF
-        xml_str = xml_str.replace("\r\n", "\n").replace("\n", "\r\n")
-
-        # Ensure trailing CRLF
-        if not xml_str.endswith("\r\n"):
-            xml_str += "\r\n"
-
-        # Atomic write: write to temp file, then rename.
-        # os.replace() is atomic on POSIX when src/dst are on the same
-        # filesystem, so the database is never left partially written.
-        data = xml_str.encode("utf-8")
-        self._verify_output(data)
-        tmp_path = path.with_suffix(".xml.tmp")
-        try:
-            tmp_path.write_bytes(data)
-            os.replace(str(tmp_path), str(path))
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
-        if output_path is None:
-            self.dirty = False
-
-    def _verify_output(self, data: bytes) -> None:
-        """Refuse to replace the database with output that does not parse
-        back to the same number of songs (the old file is left untouched)."""
-        expected = len(self._tree.getroot().findall("Song"))  # type: ignore[union-attr]
-        try:
-            written = len(etree.fromstring(data).findall("Song"))
-        except etree.XMLSyntaxError as e:
-            raise RuntimeError(f"Refusing to save: output is not valid XML ({e})") from e
-        if written != expected:
-            raise RuntimeError(f"Refusing to save: {written} songs in output, expected {expected}")
+    def mark_saved(self, snapshot: "SaveSnapshot") -> None:
+        """Record that ``snapshot`` is on disk; edits made since stay dirty."""
+        if snapshot.generation is not None:
+            self._saved_generation = max(self._saved_generation, snapshot.generation)
 
     @_mutates
     def merge_from(self, other: "VDJDatabase", prefer_other: bool = True) -> dict:
@@ -623,6 +571,108 @@ class VDJDatabase:
                     stats["added"] += 1
 
         return stats
+
+
+@dataclasses.dataclass(frozen=True)
+class SaveSnapshot:
+    """A serialised database, independent of the live tree (safe to write
+    from another thread)."""
+
+    xml: bytes
+    songs: int
+    path: Path
+    generation: int | None  # None for exports, which don't make db_path clean
+
+
+# One write at a time: the GUI's background save and a foreground save
+# share the temp file, and must land in the order they were started.
+_WRITE_LOCK = threading.Lock()
+
+
+def write_snapshot(snapshot: SaveSnapshot) -> None:
+    """Write a snapshot in VirtualDJ's own format, atomically.
+
+    VDJ database format (verified from actual VDJ-created files):
+    - Double quotes in XML declaration
+    - UTF-8 encoding (uppercase)
+    - CRLF line endings
+    - Space before /> in self-closing tags
+    - Apostrophes as &apos; entities in attribute values
+    - Trailing CRLF after root element
+    """
+    with _WRITE_LOCK:
+        _write_snapshot(snapshot)
+
+
+def _write_snapshot(snapshot: SaveSnapshot) -> None:
+    if snapshot.generation is not None:
+        # Every writer of database.xml (CLI and GUI) passes through here.
+        require_virtualdj_closed()
+
+    # lxml produces single quotes and no space before />, so we post-process
+    xml_str = snapshot.xml.decode("utf-8")
+
+    # Fix XML declaration: single quotes → double quotes
+    xml_str = xml_str.replace(
+        "<?xml version='1.0' encoding='UTF-8'?>",
+        '<?xml version="1.0" encoding="UTF-8"?>',
+    )
+
+    # Restore &apos; entities in attribute values.
+    # lxml unescapes &apos; on parse and outputs raw ' (valid XML but
+    # differs from VDJ's format). [^"<>] prevents matching across tags.
+    def _escape_apos_in_attrs(match: re.Match) -> str:
+        return match.group(0).replace("'", "&apos;")
+
+    xml_str = re.sub(r'"[^"<>]*\'[^"<>]*"', _escape_apos_in_attrs, xml_str)
+
+    # Restore entities in text content (between > and <).
+    # lxml unescapes &quot; and &apos; in text content.
+    def _fix_text_content(match: re.Match) -> str:
+        text = match.group(1)
+        if not text.strip():
+            return match.group(0)
+        text = text.replace("'", "&apos;")
+        text = text.replace('"', "&quot;")
+        return ">" + text + "<"
+
+    xml_str = re.sub(r">([^<]+)<", _fix_text_content, xml_str)
+
+    # Add space before /> in self-closing tags (VDJ format).
+    # Target "/> (end of attribute value + tag close) which is safe because
+    # lxml escapes internal " as &quot; — unescaped " always ends a value.
+    xml_str = xml_str.replace('"/>', '" />')
+
+    # Convert LF to CRLF
+    xml_str = xml_str.replace("\r\n", "\n").replace("\n", "\r\n")
+
+    # Ensure trailing CRLF
+    if not xml_str.endswith("\r\n"):
+        xml_str += "\r\n"
+
+    # Atomic write: write to temp file, then rename.
+    # os.replace() is atomic on POSIX when src/dst are on the same
+    # filesystem, so the database is never left partially written.
+    data = xml_str.encode("utf-8")
+    _verify_output(data, snapshot.songs)
+    tmp_path = snapshot.path.with_suffix(".xml.tmp")
+    try:
+        tmp_path.write_bytes(data)
+        os.replace(str(tmp_path), str(snapshot.path))
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _verify_output(data: bytes, expected: int) -> None:
+    """Refuse to replace the database with output that does not parse
+    back to the same number of songs (the old file is left untouched)."""
+    try:
+        written = len(etree.fromstring(data).findall("Song"))
+    except etree.XMLSyntaxError as e:
+        raise RuntimeError(f"Refusing to save: output is not valid XML ({e})") from e
+    if written != expected:
+        raise RuntimeError(f"Refusing to save: {written} songs in output, expected {expected}")
 
 
 class VirtualDJRunningError(RuntimeError):

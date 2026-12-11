@@ -1,6 +1,7 @@
 """Main window for VDJ Manager Desktop Application."""
 
 import logging
+from typing import Any
 
 from PySide6.QtCore import QCoreApplication, QDeadlineTimer, Qt, QThread, QTimer, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
@@ -15,7 +16,6 @@ from PySide6.QtWidgets import (
 
 logger = logging.getLogger(__name__)
 
-from vdj_manager.core.database import VirtualDJRunningError
 from vdj_manager.player.bridge import PlaybackBridge
 from vdj_manager.player.engine import TrackInfo
 from vdj_manager.ui.navigation import (
@@ -35,6 +35,7 @@ from vdj_manager.ui.widgets.normalization_panel import NormalizationPanel
 from vdj_manager.ui.widgets.player_panel import PlayerPanel
 from vdj_manager.ui.widgets.shortcuts_dialog import ShortcutsDialog
 from vdj_manager.ui.widgets.workflow_panel import WorkflowPanel
+from vdj_manager.ui.workers.database_worker import DatabaseSaveWorker
 
 
 class MainWindow(QMainWindow):
@@ -52,6 +53,8 @@ class MainWindow(QMainWindow):
 
         self._database = None
         self._save_pending = False
+        # Background write in progress: (worker, database, snapshot)
+        self._saving: tuple[DatabaseSaveWorker, Any, Any] | None = None
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._flush_save)
@@ -523,19 +526,54 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _flush_save(self) -> None:
-        """Perform the actual save; edits stay pending when it fails."""
-        if self._save_pending and self._database:
-            try:
-                self._database.save()
-                self._save_pending = False
-            except VirtualDJRunningError:
-                self.statusBar().showMessage(
-                    "VirtualDJ is running — changes will be saved once it is closed"
-                )
-                self._save_timer.start(self._SAVE_RETRY_MS)
-            except Exception:
-                logger.error("Failed to save database", exc_info=True)
-                self.statusBar().showMessage("Failed to save database!", 10000)
+        """Start the save: snapshot here, write in a worker thread.
+
+        Edits stay pending until the write succeeded; a write already in
+        progress picks up newer edits when it finishes.
+        """
+        if not (self._save_pending and self._database) or self._saving is not None:
+            return
+        try:
+            snapshot = self._database.snapshot()
+        except Exception:
+            self._on_save_error("could not serialise the database")
+            return
+        worker = DatabaseSaveWorker(snapshot, parent=self)
+        worker.finished_work.connect(self._on_save_written)
+        worker.error.connect(self._on_save_error)
+        worker.finished.connect(worker.deleteLater)
+        self._saving = (worker, self._database, snapshot)
+        worker.start()
+
+    @Slot(object)
+    def _on_save_written(self, written: bool) -> None:
+        if self._saving is None:
+            return
+        _, database, snapshot = self._saving
+        self._saving = None
+        if not written:
+            self.statusBar().showMessage(
+                "VirtualDJ is running — changes will be saved once it is closed"
+            )
+            self._save_timer.start(self._SAVE_RETRY_MS)
+            return
+        database.mark_saved(snapshot)
+        if database is self._database:
+            self._save_pending = database.dirty
+            if self._save_pending:  # edited while the write was running
+                self._save_timer.start(self._SAVE_DEBOUNCE_MS)
+
+    @Slot(str)
+    def _on_save_error(self, error: str) -> None:
+        self._saving = None
+        logger.error("Failed to save database: %s", error)
+        self.statusBar().showMessage(f"Failed to save database: {error}", 10000)
+
+    def _finish_background_save(self) -> None:
+        """Wait for a write in progress and record its result."""
+        if self._saving is not None:
+            self._saving[0].wait()
+            QCoreApplication.processEvents()
 
     def _running_workers(self) -> list[QThread]:
         """Background workers still running in any panel."""
@@ -611,6 +649,7 @@ class MainWindow(QMainWindow):
         self._stop_workers(workers)
 
         self._save_timer.stop()
+        self._finish_background_save()
         if self._database and self._database.dirty and not save_database(self, self._database):
             reply = QMessageBox.question(
                 self,

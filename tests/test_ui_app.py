@@ -1,6 +1,6 @@
 """Tests for VDJ Manager Desktop UI application."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -159,31 +159,6 @@ class TestMainWindow:
             args = mock_about.call_args
             assert args[0][0] is main_window
             assert "About VDJ Manager" in args[0][1]
-
-    def test_flush_save_shows_status_on_failure(self, main_window, app):
-        """Save failure should display error message in status bar."""
-        mock_db = MagicMock()
-        mock_db.save.side_effect = OSError("disk full")
-        main_window._database = mock_db
-        main_window._save_pending = True
-
-        main_window._flush_save()
-
-        assert "Failed to save" in main_window.statusBar().currentMessage()
-        # The edit stays pending; drop the database so teardown can close.
-        assert main_window._save_pending is True
-        main_window._database = None
-
-    def test_flush_save_clears_pending_on_success(self, main_window, app):
-        """Successful save should clear the pending flag."""
-        mock_db = MagicMock()
-        main_window._database = mock_db
-        main_window._save_pending = True
-
-        main_window._flush_save()
-
-        assert main_window._save_pending is False
-        mock_db.save.assert_called_once()
 
 
 class TestMainEntry:
