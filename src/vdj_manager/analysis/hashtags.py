@@ -17,7 +17,6 @@ what it wrote) and are written in your spelling.
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -136,7 +135,8 @@ class HashtagModel:
     tags: list[str]  # "#ClearBeat", ...
     linear: dict[str, Any]  # LinearModel.to_dict(), one output per tag
     thresholds: list[float]
-    cv: dict[str, Any]  # {"tags": {tag: auc, positives, recall, share, alpha}, "rules"}
+    # {"tags": {tag: auc, positives, recall, share, alpha}, "rules": fit_rules() as fitted}
+    cv: dict[str, Any]
     n_tracks: int
 
     def key(self) -> tuple[str, str, str]:
@@ -151,10 +151,9 @@ class HashtagModel:
 
     @property
     def written(self) -> list[str]:
-        """Tags good enough to write: cross-validated AUC >= the ``min_auc``
-        the model was fitted under (rules are part of the model key)."""
-        min_auc = self.cv.get("rules", HASHTAG_RULES)["min_auc"]
-        return [t for t in self.tags if self.cv["tags"][t]["auc"] >= min_auc]
+        """Tags good enough to write (cross-validated AUC >= ``min_auc``; the
+        rules are part of the model key, so a loaded model matches them)."""
+        return [t for t in self.tags if self.cv["tags"][t]["auc"] >= HASHTAG_RULES["min_auc"]]
 
     def scores(self, inputs: list[TrackInput]) -> np.ndarray:
         return LinearModel.from_dict(self.linear).scores(inputs)
@@ -167,8 +166,7 @@ def fit_rules() -> dict[str, Any]:
 
 def model_key(models: list[str], labels: HashtagLabels) -> tuple[str, str, str]:
     """A model, label or rule change forces a refit."""
-    rules = ("\0rules", json.dumps(fit_rules(), sort_keys=True), 0)
-    return labeled_model_key(HASHTAGS_VERSION, models, [*labels.items(), rules])
+    return labeled_model_key(HASHTAGS_VERSION, models, labels.items(), fit_rules())
 
 
 def fit_hashtags(

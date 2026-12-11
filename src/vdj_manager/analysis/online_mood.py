@@ -338,8 +338,9 @@ def search_musicbrainz_recording_tags(artist: str, title: str) -> list[str] | No
     """Tag names of the best MusicBrainz recording match (None if no match).
 
     musicbrainzngs opens its connection with no timeout, so a stalled
-    server would hang the worker for good (and Cancel with it); the socket
-    default timeout is set for the duration of the call.
+    server would hang the worker for good (and Cancel with it). The process
+    default is set once and left in place (swapping it per call would race
+    with other threads); it only affects sockets opened without a timeout.
     """
     import socket
 
@@ -347,16 +348,13 @@ def search_musicbrainz_recording_tags(artist: str, title: str) -> list[str] | No
 
     _musicbrainz_limiter.wait()
     musicbrainzngs.set_useragent("VDJ-Manager", "0.1.0", "")
-    previous = socket.getdefaulttimeout()
-    socket.setdefaulttimeout(MUSICBRAINZ_TIMEOUT_S)
-    try:
-        result = musicbrainzngs.search_recordings(artist=artist, recording=title, limit=1)
-    finally:
-        socket.setdefaulttimeout(previous)
+    if socket.getdefaulttimeout() is None:
+        socket.setdefaulttimeout(MUSICBRAINZ_TIMEOUT_S)
+    result = musicbrainzngs.search_recordings(artist=artist, recording=title, limit=1)
     recordings = result.get("recording-list", [])
     if not recordings:
         return None
-    return [tag.get("name", "") for tag in recordings[0].get("tag-list", [])]
+    return [tag["name"] for tag in recordings[0].get("tag-list", []) if tag.get("name")]
 
 
 # ---------------------------------------------------------------------------

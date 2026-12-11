@@ -42,10 +42,10 @@ from .feature_store import load_cached_batch
 from .linear_model import (
     TrackInput,
     design_matrix,
-    duplicate_groups,
     ridge_coefs,
     ridge_oof,
     standardised_design,
+    track_groups,
 )
 from .mik_data import load_mik_records
 from .model_suite import decode_embedding
@@ -191,8 +191,7 @@ def fit_energy(
 
     # Choose alpha by k-fold CV (out-of-fold predictions also give the report).
     gram = z.T @ z
-    groups = duplicate_groups([inp.embedding for inp in train])
-    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed, groups)
+    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed, track_groups(train))
     errors = np.abs(oof - y).mean(axis=1)
     best = int(np.argmin(errors))
     pred_cv = oof[best]

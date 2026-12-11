@@ -60,10 +60,10 @@ from .linear_model import (
     LinearModel,
     TrackInput,
     accuracy,
-    duplicate_groups,
     fit_linear,
     ridge_oof,
     standardised_design,
+    track_groups,
 )
 from .mik_data import path_key
 from .model_suite import decode_embedding, encode_embedding
@@ -533,6 +533,5 @@ def cv_predictions(
     train = [inputs[p] for p in paths]
     _, _, z, _, _ = standardised_design(train)
     y = np.eye(len(ELEMENT_NAMES))[classes]
-    groups = duplicate_groups([inp.embedding for inp in train])
-    oof = ridge_oof(z, y, z.T @ z, [alpha], folds, 0, groups)[0]
+    oof = ridge_oof(z, y, z.T @ z, [alpha], folds, 0, track_groups(train))[0]
     return {p: ELEMENT_NAMES[i] for p, i in zip(paths, oof.argmax(axis=1).tolist())}

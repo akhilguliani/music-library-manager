@@ -72,6 +72,11 @@ def duplicate_groups(
     return np.array([find(i) for i in range(n)])
 
 
+def track_groups(inputs: list[TrackInput]) -> np.ndarray:
+    """:func:`duplicate_groups` of the inputs' embeddings (CV fold groups)."""
+    return duplicate_groups([inp.embedding for inp in inputs])
+
+
 def ridge_oof(
     z: np.ndarray,
     y: np.ndarray,
@@ -200,7 +205,7 @@ def _cv_design(
     for each of ``repeats`` fold assignments (duplicates kept together)."""
     keys, emb_dim, z, center, scale = standardised_design(train)
     gram = z.T @ z
-    groups = duplicate_groups([inp.embedding for inp in train])
+    groups = track_groups(train)
     oofs = [ridge_oof(z, y, gram, alphas, folds, seed + r, groups) for r in range(repeats)]
     return keys, emb_dim, z, center, scale, gram, oofs
 

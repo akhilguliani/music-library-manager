@@ -6,7 +6,6 @@ import numpy as np
 
 from vdj_manager.analysis.hashtags import (
     FAMILY,
-    HashtagModel,
     fit_hashtags,
     hashtag_answers,
     hashtag_labels,
@@ -164,7 +163,7 @@ def test_written_tag_never_exceeds_max_share_of_the_library(tmp_path):
         assert 0 < count <= limit, (tag, count, limit)
 
 
-def test_rule_change_forces_a_refit_and_stored_model_keeps_its_gate(tmp_path):
+def test_rule_change_forces_a_refit(tmp_path):
     candidates, inputs = _library()
     labels = hashtag_labels(candidates, TagHistory(tmp_path / "t.db"))
     model = fit_hashtags(inputs, labels, [])
@@ -172,8 +171,7 @@ def test_rule_change_forces_a_refit_and_stored_model_keeps_its_gate(tmp_path):
     before = model_key([], labels)
     with patch.dict(HASHTAG_RULES, {"min_auc": 0.99999}):
         assert model_key([], labels) != before
-        # a model fitted under the old rule is judged by the old rule
-        assert HashtagModel.from_dict(model.to_dict()).written == model.written
+    assert model_key([], labels) == before
 
 
 def test_gate_auc_is_averaged_over_fold_assignments():

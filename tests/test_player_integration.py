@@ -96,7 +96,8 @@ class TestPlaybackIntegration:
 
             mock_db.dirty = False
             window._on_save_written(True)
-        mock_db.mark_saved.assert_called_once_with(mock_db.snapshot.return_value)
+        worker_cls.assert_called_once_with(mock_db.snapshot.return_value, parent=window)
+        mock_db.mark_saved.assert_called_once_with(worker_cls.return_value.snapshot)
         assert window._save_pending is False
 
     def test_close_flushes_save(self, qapp):

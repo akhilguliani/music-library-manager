@@ -285,6 +285,8 @@ def hashtag_suggestions(ctx: LabelContext, tag: str, n: int = 50) -> Built:
         raise ValueError(f"Need at least 5 tracks tagged #{tag} to suggest more")
     emb = np.stack(vectors).astype(np.float64)
     emb = (emb - emb.mean(axis=0)) / (emb.std(axis=0) + 1e-9)
+    # Folds are not grouped on purpose: an untagged copy of a track you
+    # tagged should score high and be suggested.
     score = ridge_oof(emb, y, emb.T @ emb, [3000.0], 5, 0)[0]
     order = [i for i in np.argsort(-score).tolist() if not y[i]][:n]
     task = _yes_no_task(f"#{tag}: suggestions {_today()}", tag)

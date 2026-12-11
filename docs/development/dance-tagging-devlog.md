@@ -626,3 +626,7 @@ searches get a socket timeout.
 | `e69debc` | Phase 3: threshold-based dance tags + tag version history |
 | `fadbda1` | MIK import v2 (tags cached, collection merged live) |
 | `52267f8` | Docs: Audio/Music Flamingo experiment setup |
+| `dcdaae1` | Audit P0: GUI data safety (file tags, offline drives, VirtualDJ guard, dirty flag) |
+| `a9e46ac` | Audit P0: non-blocking waveform, playback errors reported, MusicBrainz timeout |
+| `33d0e5e` | Audit P0: debounced database save in a worker thread |
+| `3f22022` | Audit P0: grouped CV folds, hashtag gate and cap, suggestion queue |

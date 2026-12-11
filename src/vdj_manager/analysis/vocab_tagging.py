@@ -114,11 +114,15 @@ def prepare_run(
 
 
 def labeled_model_key(
-    version: str, models: list[str], label_items: Iterable
+    version: str, models: list[str], label_items: Iterable, params: dict | None = None
 ) -> tuple[str, str, str]:
-    """Calibration key of a label-trained model: a model or label change
-    forces a refit (``label_items`` = sortable, JSON-able tuples)."""
-    labels_fp = hashlib.sha1(json.dumps(sorted(label_items)).encode()).hexdigest()[:12]
+    """Calibration key of a label-trained model: a model, label or fit
+    parameter change forces a refit (``label_items`` = sortable, JSON-able
+    tuples; ``params`` = the rule values the fit depends on)."""
+    payload = json.dumps(sorted(label_items))
+    if params:
+        payload += json.dumps(params, sort_keys=True)
+    labels_fp = hashlib.sha1(payload.encode()).hexdigest()[:12]
     return (version, FEATURES_ANALYSIS_TYPE, f"{models_fingerprint(models)}:{labels_fp}")
 
 

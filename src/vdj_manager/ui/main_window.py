@@ -53,8 +53,8 @@ class MainWindow(QMainWindow):
 
         self._database = None
         self._save_pending = False
-        # Background write in progress: (worker, database, snapshot)
-        self._saving: tuple[DatabaseSaveWorker, Any, Any] | None = None
+        # Background write in progress: (worker, the database it snapshotted)
+        self._saving: tuple[DatabaseSaveWorker, Any] | None = None
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._flush_save)
@@ -542,14 +542,14 @@ class MainWindow(QMainWindow):
         worker.finished_work.connect(self._on_save_written)
         worker.error.connect(self._on_save_error)
         worker.finished.connect(worker.deleteLater)
-        self._saving = (worker, self._database, snapshot)
+        self._saving = (worker, self._database)
         worker.start()
 
     @Slot(object)
     def _on_save_written(self, written: bool) -> None:
         if self._saving is None:
             return
-        _, database, snapshot = self._saving
+        worker, database = self._saving
         self._saving = None
         if not written:
             self.statusBar().showMessage(
@@ -557,7 +557,7 @@ class MainWindow(QMainWindow):
             )
             self._save_timer.start(self._SAVE_RETRY_MS)
             return
-        database.mark_saved(snapshot)
+        database.mark_saved(worker.snapshot)
         if database is self._database:
             self._save_pending = database.dirty
             if self._save_pending:  # edited while the write was running

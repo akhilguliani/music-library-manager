@@ -423,7 +423,7 @@ class MusicBrainzGenreLookup:
 
         def _do_lookup():
             genres = search_musicbrainz_recording_tags(artist, title)
-            return None if genres is None else self._mapper.map_genres([g for g in genres if g])
+            return None if genres is None else self._mapper.map_genres(genres)
 
         try:
             return _retry_on_network_error(
