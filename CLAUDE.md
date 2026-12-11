@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1539 tests)
+pytest tests/ -v                    # Run all tests (1568 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -63,6 +63,8 @@ vdj_manager/
 │   ├── energy_scale.py    # Phase 2: ridge model features→MIK energy; spread/mik 1-10 scales; plan/apply Grouping
 │   ├── elements.py        # Phase 4: seed-trained ridge classifier + axes → element/tier/secondary User2 tags
 │   └── tag_history.py     # TagHistory: ~/.vdj_manager/tags.db (calibrations, runs, events, owned)
+│   ├── linear_model.py    # The only ridge code: TrackInput, design_matrix, ridge_oof, standardised_design, LinearModel/fit_linear, share_offsets, auc
+│   ├── style.py           # Phase 6: style labels (title/genre/hand strong; genre/folder weak) + classifier → #zouk/#kizomba/#fusion
 │   ├── labels.py          # LabelStore: ~/.vdj_manager/labels.db (generic label tasks, queues, answers)
 │   ├── label_queues.py    # Queue builders (BUILDERS registry): element review/close calls/outliers, hashtag check/suggest, any VDJ list
 │   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
@@ -159,9 +161,16 @@ vdj_manager/
 - Seeds snapshotted to `~/.vdj_manager/element_seeds.json` (the folder will be rebuilt from our output; never retrain on it); `--reseed` re-reads; model key includes a seeds fingerprint
 - Tags `#<element> #<tier> [#<secondary>]`; weakest `none_share` and least seed-like `unfamiliar_share` (kNN cosine to seed embeddings stored in the model) get no element; tiers = energy thirds within the element; family `elements`, written via `vocab_tagging.plan_tracks`/`apply_run`
 
+**Style (Phase 6):**
+- `analyze style` previews by default; one exclusive tag per track from `config.STYLES` (zouk / kizomba / fusion), family `style`
+- `style.song_label()` reads `config.STYLE_RULES`: strong labels (title/file-name cue, explicit Genre, `#Kiz`, Labeling answers kind `style`) decide the tag; weak labels (other Genre → fusion, folder keywords) only train; Genre vs folder conflicts are left out of training
+- Classifier = `linear_model.fit_linear` one-hot ridge + `share_offsets` (per-class bias so predicted shares match label shares; ridge under-predicts kizomba); `StyleModel` only predicts, `style.tag_tracks` applies "strong label wins" and records `TrackTags.notes` (source, model)
+- Label-trained models share `vocab_tagging.labeled_model_key` (labels fingerprint in the key) and `cached_calibration` (stored-or-fit); a stored model loads only the scope's inputs
+- Genre "Pop" inside zouk folders is usually the original song (zoukable), not a remix; remixes say so in the title
+
 **Labeling (fine-tuning):**
 - `LabelStore` keeps any task: `LabelTask(name, question, options, source)` + queue + answers (keyed by database path); `source["kind"]` says how answers are used (`elements`, `hashtag`, `custom`); `"skip"` is reserved
-- `label_queues.BUILDERS` registers builders (`fn(ctx: LabelContext, **params)`, `params` defaults, `choices`, `needs` = ""/"inputs"/"model"); the GUI dialog is generated from it; `needs="model"` loads `elements.current_model()` (stored-or-fit, shared with `prepare_elements`)
+- `label_queues.BUILDERS` registers builders (`fn(ctx: LabelContext, **params)`, `params` defaults, `choices`, `prepare(ctx, store)` loader for model/inputs/labels); the GUI dialog is generated from it
 - Elements trains on `training_labels(seeds, answers_by_source("elements"), candidates)`: answers override seed lists, `"none"` = negative for every element; model key includes `labels_fingerprint`, so new answers force a refit
 - `LabelStore` and `TagHistory` share `tag_history.sqlite_connection()` / `open_store()`
 - Never register a key the main window already owns (Space): duplicate QShortcuts are ambiguous and Qt runs neither; the main window routes Space to `labeling_panel.toggle_play()`

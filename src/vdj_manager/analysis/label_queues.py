@@ -21,10 +21,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
+from ..config import STYLES
 from ..core.models import Song
 from .elements import (
     ELEMENT_NAMES,
@@ -34,9 +35,10 @@ from .elements import (
     read_vdjfolder_paths,
     user2_words,
 )
-from .energy_scale import TrackInput, ridge_oof
-from .labels import LabelTask, QueueItem, make_options
+from .labels import LabelStore, LabelTask, QueueItem, make_options
+from .linear_model import TrackInput, ridge_oof
 from .mik_data import path_key
+from .style import StyleModel
 
 Candidates = list[tuple[Song, str]]  # (song, local path)
 Built = tuple[LabelTask, list[QueueItem]]
@@ -44,13 +46,13 @@ Built = tuple[LabelTask, list[QueueItem]]
 
 @dataclass
 class LabelContext:
-    """What builders work from; ``model``/``inputs``/``labels`` are loaded
-    only for builders that declare they need them (:attr:`Builder.needs`)."""
+    """What builders work from; a builder's ``prepare`` fills ``model``,
+    ``inputs`` and ``labels`` when it needs them."""
 
     candidates: Candidates
-    model: ElementModel | None = None
+    model: ElementModel | StyleModel | None = None
     inputs: dict[str, TrackInput] = field(default_factory=dict)
-    labels: dict[str, str] = field(default_factory=dict)
+    labels: dict[str, Any] = field(default_factory=dict)  # local path -> label
 
     def unlabeled(self) -> Candidates:
         return [
@@ -60,8 +62,53 @@ class LabelContext:
         ]
 
     def element_model(self) -> ElementModel:
-        assert self.model is not None, "builder needs the element model"
+        assert isinstance(self.model, ElementModel), "builder needs the element model"
         return self.model
+
+    def style_model(self) -> StyleModel:
+        assert isinstance(self.model, StyleModel), "builder needs the style model"
+        return self.model
+
+
+# -- context loaders (Builder.prepare) -----------------------------------------------
+
+
+def _cache():
+    from .analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+
+    return AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+
+
+def _required_models() -> list[str]:
+    from .model_suite import ModelSuite
+
+    return ModelSuite().required_models()
+
+
+def load_element_model(ctx: LabelContext, store: LabelStore) -> None:
+    from .elements import current_model, load_seeds, training_labels
+    from .tag_history import TagHistory
+
+    ctx.labels = training_labels(load_seeds(), store.answers_by_source("elements"), ctx.candidates)
+    ctx.model, _, _, ctx.inputs = current_model(
+        ctx.candidates, TagHistory(), _cache(), _required_models(), ctx.labels
+    )
+
+
+def load_style_model(ctx: LabelContext, store: LabelStore) -> None:
+    from .style import current_style_model, style_labels
+    from .tag_history import TagHistory
+
+    ctx.labels = style_labels(ctx.candidates, store.answers_by_source("style"))
+    ctx.model, _, _, ctx.inputs = current_style_model(
+        ctx.candidates, TagHistory(), _cache(), _required_models(), ctx.labels
+    )
+
+
+def load_feature_inputs(ctx: LabelContext, store: LabelStore) -> None:
+    from .energy_scale import load_inputs
+
+    ctx.inputs = load_inputs(_cache(), [local for _, local in ctx.candidates], with_mik=False)
 
 
 def element_task(name: str, question: str, **source: Any) -> LabelTask:
@@ -139,6 +186,37 @@ def element_outliers(ctx: LabelContext, element: str, n: int = 50) -> Built:
         element=element,
     )
     return task, items
+
+
+# ---------------------------------------------------------------------------
+# Style
+# ---------------------------------------------------------------------------
+
+
+def review_style(ctx: LabelContext, n: int = 100) -> Built:
+    """Tracks where the style model and your labels disagree first, then the
+    model's closest calls on unlabeled tracks."""
+    from .style import tag_tracks
+
+    by_local = {local: song for song, local in ctx.candidates}
+    tagged = tag_tracks(ctx.style_model(), ctx.inputs, ctx.labels)
+    disagree, close = [], []
+    for local, t in tagged.items():
+        path, style, predicted = by_local[local].file_path, t.tags[0], t.notes["model"]
+        if t.notes["source"] != "model":
+            if predicted != style:
+                disagree.append(QueueItem(path, f"your label: {style} · model: {predicted}"))
+        else:
+            top, second = sorted(t.scores.values(), reverse=True)[:2]
+            close.append((top - second, QueueItem(path, f"model: {style} (close call)")))
+    items = disagree + [item for _, item in sorted(close, key=lambda c: c[0])]
+    task = LabelTask(
+        f"Style: review {_today()}",
+        "Which style is this track?",
+        make_options(list(STYLES)),
+        {"kind": "style"},
+    )
+    return task, items[:n]
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +308,7 @@ class Builder:
     fn: Callable[..., Built]
     params: dict[str, Any] = field(default_factory=dict)  # name -> default (type from default)
     choices: dict[str, tuple[str, ...]] = field(default_factory=dict)  # name -> allowed values
-    needs: Literal["", "inputs", "model"] = ""  # what LabelContext must carry
+    prepare: Callable[[LabelContext, LabelStore], None] | None = None  # loads ctx
 
 
 _ELEMENT_CHOICE = tuple(ELEMENT_NAMES)
@@ -241,7 +319,7 @@ BUILDERS: dict[str, Builder] = {
         "Tracks in your Elements lists (or earlier answers) the model disagrees with.",
         review_element_labels,
         {"n": 200},
-        needs="model",
+        prepare=load_element_model,
     ),
     "element_close_calls": Builder(
         "Elements: close calls",
@@ -249,7 +327,7 @@ BUILDERS: dict[str, Builder] = {
         element_close_calls,
         {"first": "water", "second": "wind", "n": 50},
         {"first": _ELEMENT_CHOICE, "second": _ELEMENT_CHOICE},
-        needs="model",
+        prepare=load_element_model,
     ),
     "element_outliers": Builder(
         "Elements: is it really …?",
@@ -257,7 +335,14 @@ BUILDERS: dict[str, Builder] = {
         element_outliers,
         {"element": "wind", "n": 50},
         {"element": _ELEMENT_CHOICE},
-        needs="model",
+        prepare=load_element_model,
+    ),
+    "review_style": Builder(
+        "Style: review",
+        "Tracks where the style model disagrees with your labels, then its closest calls.",
+        review_style,
+        {"n": 100},
+        prepare=load_style_model,
     ),
     "hashtag_check": Builder(
         "Hashtag: yes / no check",
@@ -270,7 +355,7 @@ BUILDERS: dict[str, Builder] = {
         "Untagged tracks that sound like your tagged ones: grow a personal tag.",
         hashtag_suggestions,
         {"tag": "HighEnergy", "n": 50},
-        needs="inputs",
+        prepare=load_feature_inputs,
     ),
     "from_vdj_list": Builder(
         "Any VirtualDJ list",

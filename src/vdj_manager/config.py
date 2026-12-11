@@ -268,6 +268,44 @@ ELEMENT_RULES: dict = {
 # VirtualDJ folder export (Phase 5, `export folders`)
 # ---------------------------------------------------------------------------
 
+# Style (Phase 6): one exclusive tag per track, from the user's own labels
+# (title cues, Genre field, folder names, hand tags) plus a classifier on
+# features:v2 for tracks without a clear label. Bump STYLE_VERSION when the
+# rules change.
+STYLE_VERSION = "style-v1"
+STYLES = ("zouk", "kizomba", "fusion")  # fusion = zoukable fusion & other
+STYLE_RULES: dict = {
+    # Title / file name cues: strong (decide the tag). Checked in order.
+    "title": [
+        (r"\bkizomba\b|\bkiz\b|tarraxinha|tarraxo|\bsemba\b|ghetto ?zouk|urban ?kiz", "kizomba"),
+        (r"\bzouk\b", "zouk"),
+    ],
+    # Genre field: substring -> style. Strong when matched here.
+    "genre_strong": [
+        ("zouk/kizomba", None),  # ambiguous (mostly Classic Zouk): no label
+        ("kizomba/zouk", None),
+        ("kizomba", "kizomba"),
+        ("semba", "kizomba"),
+        ("tarraxinha", "kizomba"),
+        ("urban kiz", "kizomba"),
+        ("ghetto zouk", "kizomba"),
+        ("zoukable", "fusion"),
+        ("zouk", "zouk"),
+    ],
+    # Genre values that carry no style information.
+    "genre_ignore": ["other", "unknown", "genre", "(0)", "african music", "misc"],
+    "genre_ignore_patterns": [r"www\.", r"\.com\b", r"\.pk\b", r"\.info\b"],
+    # Any other non-empty Genre is a weak "fusion" label (training only).
+    # Folder names: weak labels (training only). Checked in order.
+    "path": [
+        (r"kizomba|urban ?kiz|tarraxa|tarraxo|ghetto|semba|\bkiz\b", "kizomba"),
+        (r"zoukable|zouk\(able\)", "fusion"),
+        (r"\bzouk\b", "zouk"),
+    ],
+    # Hand tags (any case): strong.
+    "hand_tags": {"#kiz": "kizomba"},
+}
+
 VDJ_FOLDERS_ROOT = "VDJ Manager Tags"
 # Curated filter folders: (name, tags that must all be in User 2).
 VDJ_FOLDER_COMBOS: list[tuple[str, tuple[str, ...]]] = [

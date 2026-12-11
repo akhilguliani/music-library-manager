@@ -192,6 +192,7 @@ class TrackTags:
 
     tags: list[str]  # exclusive tag first, then threshold tags by margin
     scores: dict[str, float]  # score per tag (exclusive tag holds the axis score)
+    notes: dict[str, str] = field(default_factory=dict)  # e.g. where a style came from
 
 
 def calibrate(

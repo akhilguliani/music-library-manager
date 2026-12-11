@@ -31,7 +31,6 @@ family ``elements``.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from dataclasses import asdict, dataclass, field
@@ -55,20 +54,20 @@ from .dance_vocab import (
     Vocabulary,
     _compile,
     _quantiles,
-    models_fingerprint,
 )
-from .energy_scale import (
+from .energy_scale import load_inputs
+from .linear_model import (
+    LinearModel,
     TrackInput,
-    _design,
-    _ridge,
-    load_inputs,
+    accuracy,
+    fit_linear,
     ridge_oof,
     standardised_design,
 )
 from .mik_data import path_key
 from .model_suite import decode_embedding, encode_embedding
 from .tag_history import TagHistory
-from .vocab_tagging import VocabRun, plan_tracks
+from .vocab_tagging import VocabRun, cached_calibration, labeled_model_key, plan_tracks
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +80,6 @@ ELEMENTS_VOCAB = Vocabulary(
     {},
 )
 
-_ALPHAS = (100.0, 300.0, 1000.0, 3000.0, 10000.0)
 _UNIFORM_STD = (1.0 / 12.0) ** 0.5  # std of a library percentile
 _CHUNK = 2000  # rows per design-matrix block when scoring the library
 _NEUTRAL_ENERGY = 5.5
@@ -182,18 +180,9 @@ def training_labels(
     return labels
 
 
-def labels_fingerprint(labels: dict[str, str]) -> str:
-    blob = json.dumps(sorted(labels.items()))
-    return hashlib.sha1(blob.encode()).hexdigest()[:12]
-
-
 def model_key(models: list[str], labels: dict[str, str]) -> tuple[str, str, str]:
     """Calibration key: a model, seed or label change forces a refit."""
-    return (
-        ELEMENTS_VERSION,
-        FEATURES_ANALYSIS_TYPE,
-        f"{models_fingerprint(models)}:{labels_fingerprint(labels)}",
-    )
+    return labeled_model_key(ELEMENTS_VERSION, models, labels.items())
 
 
 # ---------------------------------------------------------------------------
@@ -298,15 +287,11 @@ class ElementModel:
     # -- scoring -------------------------------------------------------------
 
     def _classifier(self, inputs: list[TrackInput]) -> np.ndarray:
-        """Raw one-vs-rest scores (n, elements), scored in blocks."""
-        center = np.asarray(self.center)
-        w = np.asarray(self.coef) / np.asarray(self.scale)[:, None]
-        b = np.asarray(self.intercept) - center @ w
-        out = np.empty((len(inputs), len(ELEMENT_NAMES)))
-        for i in range(0, len(inputs), _CHUNK):
-            block = inputs[i : i + _CHUNK]
-            out[i : i + len(block)] = _design(block, self.keys, self.emb_dim, center) @ w + b
-        return out
+        """Raw one-vs-rest scores (n, elements)."""
+        linear = LinearModel(
+            self.keys, self.emb_dim, self.center, self.scale, self.coef, self.intercept, self.alpha
+        )
+        return linear.scores(inputs)
 
     def _axes(self, inputs: list[TrackInput]) -> np.ndarray:
         """Best axis score per element (weighted mean of input percentiles)."""
@@ -399,37 +384,33 @@ def fit_elements(
         raise ValueError(f"Need at least {2 * folds} seed tracks per element, got {have}")
 
     train = [inputs[p] for p in train_paths]
-    keys, emb_dim, z, center, scale = standardised_design(train)
     y = np.zeros((len(classes), len(ELEMENT_NAMES)))
     has_element = classes >= 0
     y[has_element, classes[has_element]] = 1.0
 
     # Alpha by k-fold CV accuracy on the element-labeled rows.
-    gram = z.T @ z
-    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed)[:, has_element]
-    element_classes = classes[has_element]
-    accuracy = (oof.argmax(axis=2) == element_classes).mean(axis=1)
-    best = int(np.argmax(accuracy))
-    pred_cv = oof[best].argmax(axis=1)
+    def element_accuracy(oof: np.ndarray, y: np.ndarray) -> float:
+        return accuracy(oof[has_element], y[has_element])
 
-    mu = y.mean(axis=0)
-    coef = _ridge(gram, z.T @ (y - mu), [_ALPHAS[best]])[0]
-    del z, gram
+    linear, oof, best_accuracy = fit_linear(train, y, element_accuracy, folds=folds, seed=seed)
+    element_classes = classes[has_element]
+    pred_cv = oof[has_element].argmax(axis=1)
+    emb_dim = linear.emb_dim
     model = ElementModel(
         version=ELEMENTS_VERSION,
         features_version=features_version,
         models_fp=model_key(models, labels)[2],
-        keys=keys,
-        emb_dim=emb_dim,
-        center=[float(v) for v in center],
-        scale=[float(v) for v in scale],
-        coef=coef.tolist(),
-        intercept=[float(v) for v in mu],
-        alpha=_ALPHAS[best],
+        keys=linear.keys,
+        emb_dim=linear.emb_dim,
+        center=linear.center,
+        scale=linear.scale,
+        coef=linear.coef,
+        intercept=linear.intercept,
+        alpha=linear.alpha,
         n_train=len(train),
         axes_weight=float(rules["axes_weight"]),
         cv={
-            "accuracy": round(float(accuracy[best]), 3),
+            "accuracy": round(best_accuracy, 3),
             "recall": {
                 e: round(float(np.mean(pred_cv[element_classes == i] == i)), 3)
                 for i, e in enumerate(ELEMENT_NAMES)
@@ -499,17 +480,24 @@ def current_model(
     labels: dict[str, str],
     *,
     recalibrate: bool = False,
+    scope: list[tuple[Song, str]] | None = None,
 ) -> tuple[ElementModel, int, bool, dict[str, TrackInput]]:
-    """``(model, model_id, newly_fitted, inputs of every candidate)``: the
-    stored model for these labels, fitted and stored if missing."""
-    inputs = load_inputs(cache, [local for _, local in candidates], with_mik=False)
-    stored = None if recalibrate else history.latest_calibration(model_key(models, labels))
-    if stored:
-        return ElementModel.from_dict(stored[1]), stored[0], False, inputs
-    energies = {local: song.energy for song, local in candidates}
-    model = fit_elements(inputs, labels, energies, FEATURES_ANALYSIS_TYPE, models)
-    model_id = history.save_calibration(model.key(), model.n_tracks, model.to_dict())
-    return model, model_id, True, inputs
+    """``(model, model_id, newly_fitted, inputs of scope or every candidate)``:
+    the stored model for these labels, fitted on every candidate if missing."""
+    loaded: dict[str, TrackInput] = {}
+
+    def fit() -> ElementModel:
+        loaded.update(load_inputs(cache, [local for _, local in candidates], with_mik=False))
+        energies = {local: song.energy for song, local in candidates}
+        return fit_elements(loaded, labels, energies, FEATURES_ANALYSIS_TYPE, models)
+
+    model, model_id, newly = cached_calibration(
+        history, model_key(models, labels), ElementModel.from_dict, fit, recalibrate=recalibrate
+    )
+    wanted = [local for _, local in (candidates if scope is None else scope)]
+    if loaded:
+        return model, model_id, newly, {p: loaded[p] for p in wanted if p in loaded}
+    return model, model_id, newly, load_inputs(cache, wanted, with_mik=False)
 
 
 def prepare_elements(
@@ -524,11 +512,9 @@ def prepare_elements(
 ) -> VocabRun:
     """Reuse the stored model for this key or fit one on every candidate;
     tag and plan the tracks in ``scope``. ``labels`` from :func:`training_labels`."""
-    model, model_id, newly, all_inputs = current_model(
-        candidates, history, cache, models, labels, recalibrate=recalibrate
+    model, model_id, newly, inputs = current_model(
+        candidates, history, cache, models, labels, recalibrate=recalibrate, scope=scope
     )
-    in_scope = {local for _, local in scope}
-    inputs = {p: v for p, v in all_inputs.items() if p in in_scope}
     tagged = model.assign(inputs, {local: song.energy for song, local in candidates})
     plans = plan_tracks(scope, tagged, ELEMENTS_VOCAB.name, history)
     return VocabRun(ELEMENTS_VOCAB, models, 1.0, model, model_id, newly, len(inputs), plans)

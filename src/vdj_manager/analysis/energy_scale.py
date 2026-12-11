@@ -26,7 +26,6 @@ by (energy version, features version, model-set fingerprint).
 
 from __future__ import annotations
 
-import math
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -40,6 +39,13 @@ from ..core.models import Song
 from .audio_features import FEATURES_ANALYSIS_TYPE
 from .dance_vocab import _percentile, _quantiles, _value_at, flatten, models_fingerprint
 from .feature_store import load_cached_batch
+from .linear_model import (
+    TrackInput,
+    design_matrix,
+    ridge_coefs,
+    ridge_oof,
+    standardised_design,
+)
 from .mik_data import load_mik_records
 from .model_suite import decode_embedding
 from .tag_history import TagHistory
@@ -47,14 +53,6 @@ from .tag_history import TagHistory
 _ALPHAS = (1.0, 10.0, 100.0, 300.0, 1000.0, 3000.0, 10000.0)
 # Nudge weights sum below 0.5 so every MIK track stays inside its MIK level.
 _DETAIL_WEIGHT, _TIE_WEIGHT = 0.4, 0.09
-
-
-@dataclass
-class TrackInput:
-    features: dict[str, float]
-    embedding: np.ndarray | None
-    mik: int | None
-    detail: float | None  # length-weighted mean of MIK energy segments
 
 
 @dataclass
@@ -100,34 +98,6 @@ def model_key(models: list[str]) -> tuple[str, str, str]:
     return (ENERGY_SCALE_VERSION, FEATURES_ANALYSIS_TYPE, models_fingerprint(models))
 
 
-def _ridge(gram: np.ndarray, zy: np.ndarray, alphas) -> list[np.ndarray]:
-    """Ridge coefficients for each alpha from Z'Z and Z'y (Z standardised)."""
-    eye = np.eye(gram.shape[0])
-    return [np.linalg.solve(gram + a * eye, zy) for a in alphas]
-
-
-def ridge_oof(
-    z: np.ndarray, y: np.ndarray, gram: np.ndarray, alphas, folds: int, seed: int
-) -> np.ndarray:
-    """Out-of-fold ridge predictions, shape ``(len(alphas), *y.shape)``.
-
-    ``y`` may be a vector or a one-hot matrix; each fold's Gram is the full
-    ``gram`` (Z'Z) minus its held-out rows.
-    """
-    order = np.random.default_rng(seed).permutation(len(y))
-    fold_of = np.empty(len(y), dtype=int)
-    fold_of[order] = np.arange(len(y)) % folds
-    oof = np.zeros((len(alphas), *y.shape))
-    for f in range(folds):
-        tr, te = fold_of != f, fold_of == f
-        mu = y[tr].mean(axis=0)
-        z_te = z[te]
-        coefs = _ridge(gram - z_te.T @ z_te, z[tr].T @ (y[tr] - mu), alphas)
-        for a, coef in enumerate(coefs):
-            oof[a, te] = z_te @ coef + mu
-    return oof
-
-
 def _spearman(a: np.ndarray, b: np.ndarray) -> float:
     ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
     return float(np.corrcoef(ra, rb)[0, 1])
@@ -167,7 +137,7 @@ class EnergyModel:
         # Standardisation folded into the weights (no full-size temporaries).
         center = np.asarray(self.center)
         w = np.asarray(self.coef) / np.asarray(self.scale)
-        x = _design(inputs, self.keys, self.emb_dim, center)
+        x = design_matrix(inputs, self.keys, self.emb_dim, center)
         return x @ w + (self.intercept - center @ w)
 
     def score(self, inputs: dict[str, TrackInput]) -> dict[str, EnergyScore]:
@@ -190,41 +160,6 @@ class EnergyModel:
                 source=source,
             )
         return out
-
-
-def _design(
-    inputs: list[TrackInput], keys: list[str], emb_dim: int, fill: np.ndarray
-) -> np.ndarray:
-    """Design matrix (named features then embedding); gaps take ``fill``."""
-    nan = math.nan
-    named = np.array([[inp.features.get(k, nan) for k in keys] for inp in inputs], dtype=np.float64)
-    named = named.reshape(len(inputs), len(keys))
-    emb = np.full((len(inputs), emb_dim), nan)
-    for i, inp in enumerate(inputs):
-        if inp.embedding is not None and len(inp.embedding) == emb_dim:
-            emb[i] = inp.embedding
-    x = np.hstack([named, emb])
-    return np.where(np.isfinite(x), x, fill)
-
-
-def standardised_design(
-    train: list[TrackInput],
-) -> tuple[list[str], int, np.ndarray, np.ndarray, np.ndarray]:
-    """(keys, embedding size, standardised design, centre, scale) for ``train``.
-
-    Centre = median of observed values (also the fill for missing ones).
-    """
-    keys = sorted({k for inp in train for k in inp.features})
-    emb_dim = max((len(inp.embedding) for inp in train if inp.embedding is not None), default=0)
-    z = _design(train, keys, emb_dim, np.full(len(keys) + emb_dim, np.nan))
-    center = np.nanmedian(z, axis=0)
-    center = np.where(np.isfinite(center), center, 0.0)
-    np.copyto(z, center, where=np.isnan(z))
-    scale = z.std(axis=0)
-    scale = np.where(scale > 1e-9, scale, 1.0)
-    z -= center  # standardised in place
-    z /= scale
-    return keys, emb_dim, z, center, scale
 
 
 def _combined(inp: TrackInput, pred: float) -> float:
@@ -261,7 +196,7 @@ def fit_energy(
     pred_cv = oof[best]
 
     mu = y.mean()
-    coef = _ridge(gram, z.T @ (y - mu), [_ALPHAS[best]])[0]
+    coef = ridge_coefs(gram, z.T @ (y - mu), [_ALPHAS[best]])[0]
     model = EnergyModel(
         version=ENERGY_SCALE_VERSION,
         features_version=features_version,

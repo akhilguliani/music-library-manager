@@ -277,6 +277,23 @@ Options:
   --local / --mynvme
 ```
 
+### `analyze style`
+
+One style tag per track, `#zouk`, `#kizomba` or `#fusion` (Phase 6), written to `Tags/@User2`. Clear labels you already wrote decide; a classifier trained on them plus Genre and folder names tags the rest. Previews label agreement, a style table (from your labels / from the model / model disagrees) and random model-tagged examples.
+
+```bash
+vdj-manager analyze style [OPTIONS]
+
+Options:
+  --apply          Write style tags (default: preview)
+  --untagged       Only tracks without a style tag yet
+  --recalibrate    Refit the style model
+  --sample N / --seed N / --limit N
+  --examples N     Random model-tagged examples per style (default 10)
+  --report PATH    Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
 ### `analyze tag-history`
 
 List tagging runs (vocabulary, features version, models, calibration, strictness, database), or every tag change for one track with `--track PATH`.

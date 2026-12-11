@@ -18,7 +18,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | 4 | Elements (`analyze elements`) + GUI sub-tab | Applied (run #3, `elements-v2`); GUI sub-tab pending |
 | 5 | VirtualDJ nested folder export | Filter folders applied (`export folders`); ordered play lists + style split after Phase 6 |
 | — | Labeling tab (generic label tasks; Elements trains on answers) | Done |
-| 6 | Label-trained classifiers on cached EffNet embeddings (style, set moment, valence/speech, personal tags) | Planned (user-approved 2026-11-29) |
+| 6 | Label-trained classifiers on cached EffNet embeddings (style, set moment, valence/speech, personal tags) | Style built (`analyze style`, preview); personal tags in progress; set moment / valence later |
 
 ## Decisions
 
@@ -459,51 +459,61 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   loaded last (QSettings), new tasks record their database, and the card
   says which database to load instead of showing a bare path.
 
-## Resume checkpoint (2026-11-29 14:00)
+### Phase 6: style (2026-12-10)
+- `analyze style`: `#zouk` / `#kizomba` / `#fusion`. Strong labels decide
+  (title cue 1,548, Genre 838, `#Kiz` 6); weak labels train only (Genre
+  "Pop" etc. → fusion 6,674, folder keywords 1,261); 1,984 Genre-vs-folder
+  conflicts left out (mostly Genre "Pop" in zouk folders = originals).
+- Fit on 10,323 labeled tracks: CV 87% (clear labels 81%), AUC zouk 0.93,
+  kizomba 0.93, fusion 0.95; recall kizomba 61% after the share-matching
+  offsets. Preview: fusion 10,763, zouk 3,562, kizomba 870; the model
+  disagrees with 329 clear labels → "Style: review" queue in the Labeling
+  tab. Not applied yet.
+- Possible v2 rule: "Zoukable Remix" in a title (DJ Kakah) is a zouk remix.
+- `/simplify`: ridge code now lives only in `linear_model.py` (energy scale
+  and elements import it; the elements refit is bit-identical: same
+  coefficients, 0 of 15,195 tags differ); `vocab_tagging.cached_calibration`
+  and `labeled_model_key` shared by elements and style (elements' key is
+  unchanged); scoped runs read only the scope (1.9 s vs 5.6 s); queue
+  builders carry their own context loader (`Builder.prepare`).
 
-**State:**
-- Branch `feature/dance-tagging-elements`, all work pushed. 1,470 tests
-  pass.
-- Done: Phase 0, 1, 1b (fast pass); MIK (97%); Phase 3 applied (run #1);
-  Phase 2 applied (spread + overwrite, run #2).
-- MyNVMe database checked: VDJ re-saved our output byte-identically.
-- Starter folders on the drive (`/Volumes/MyNVMe/VirtualDJ/Folders`):
-  `VDJ Manager` (7 lists), `House` (9 lists), `UrbanKiz` (11 UK lists
-  moved). Elements titles repaired.
-- Backups: `~/.vdj_manager/backups/` (database `*_pre_*`, folders
-  `folders_mynvme_*`).
+## Resume checkpoint (2026-12-10)
 
-**Next, in order:**
-1. Ask the user how the gig-day lists and the House folder worked; fix
-   misfiles.
-2. **Phase 4 Elements**:
-   - Explicit axes: Earth = rhythm/grounding, Fire = heat/peak, Water =
-     vocal emotion, Wind = space AND lightness.
-   - A "no clear element" outcome; secondary element when close.
-   - Tiers by energy plus feel (Embers needs warmth, not only low
-     energy).
-   - Seed and check with the strong lists (Breath, Still Water, Wildfire,
-     Soil).
-   - Reuse `Vocabulary`/`prepare_run`/`apply_run`; `analyze elements`
-     with preview, `--untagged`, `--apply`.
-   - Checkpoint: 15 tracks per element, then apply, then rebuild the
-     Elements folder (path+idx only, with a list of moves for approval).
-     The GUI sub-tab comes after.
-   - Prototype and timing: `docs/development/session-scripts/elements_proto.py`
-     (1,000 tracks in 5 s).
-3. Resume the slow metadata run (MusicBrainz/AcoustID/Last.fm):
-   `vdj-manager analyze metadata`, only while the user isn't playing.
-   MusicBrainz often returns 503.
-4. **Phase 6**: style classifier (Genre field, folders, #Kiz), then set
-   moment from VDJ History, then valence/speechiness from tempo-verified
-   ReccoBeats; plus `analyze validate` as a repeatable report.
-5. **Phase 5** exporter: filter folders (verify the `User 2` field name
-   with one test filter first) plus static ordered lists. It replaces
-   `session-scripts/build_*.py`.
+**State:** branch `feature/dance-tagging-elements`, all work pushed.
+Applied to MyNVMe: dance tags (run #1), energy spread (run #2), Elements v2
+(run #3), filter folders `VDJ Manager Tags` (63 files). The Labeling tab
+works with playback (D:/ paths resolve; Space, end-of-track, last database
+source all fixed). In progress this session: Phase 6 style, ordered
+play-path lists, personal-tag models (see their entries above).
+
+**Parked: (1) the user's labeling**
+- Start with "Elements: review disagreements" (191 tracks, the 12-10 task
+  already exists in `~/.vdj_manager/labels.db`, a few answered), then
+  "Elements: Water or Wind close calls", then "is it really Wind?".
+- After a session: `vdj-manager analyze elements --mynvme` (preview shows
+  the effect of the answers; the model refits because the labels
+  fingerprint changed) → `--apply` with VDJ closed → `export folders
+  --apply` only if the tree changed (filters update by themselves).
+- Measure: CV accuracy in the report (68% before labeling; Storm Tide 36%,
+  Water 53%).
+
+**Parked: (5) smaller items**
+- Elements sub-tab in the Analysis panel (GUI for `analyze elements`).
+- Local database (`~/Library/Application Support/VirtualDJ/database.xml`)
+  does not parse: trailing bytes after `</VirtualDJ_Database>` written by
+  VirtualDJ. User decision needed; never repair without asking. The app now
+  remembers MyNVMe as the last source.
+- Slow metadata run: `vdj-manager analyze metadata`, only while the user
+  isn't playing (MusicBrainz 503s are server-side).
+- Tests write to the real `~/.vdj_manager/logs/vdj_manager.log` (noise in
+  the app log); isolate logging in conftest.
+- GUI remap doesn't call `TagHistory`/`LabelStore.remap_path` yet (CLI does).
 
 **Rules:** VDJ closed for every database or folder write; back up first;
-stage explicit file paths only (the user has untracked drafts in docs/,
-wiki/ and the repo root); `/simplify` + dev log + push per piece.
+stage explicit file paths only (untracked drafts: `Screenshots/`,
+`docs/development/ui-ux-research.md`, `presentation*.html`,
+`wiki/UI-UX-Research.md`, `.claude/settings.local.json`); `/simplify` + dev
+log + push per piece.
 
 ## Commits
 

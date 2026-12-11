@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 
 from vdj_manager.analysis.elements import fit_elements, training_labels
-from vdj_manager.analysis.energy_scale import TrackInput
 from vdj_manager.analysis.label_queues import BUILDERS, LabelContext, build
 from vdj_manager.analysis.labels import SKIP, LabelStore, LabelTask, QueueItem, make_options
+from vdj_manager.analysis.linear_model import TrackInput
 from vdj_manager.core.models import Song, Tags
 
 
@@ -195,3 +195,29 @@ def test_every_builder_is_registered_with_defaults():
     for name, spec in BUILDERS.items():
         assert spec.title and spec.description and isinstance(spec.params, dict), name
         assert set(spec.choices) <= set(spec.params), name
+        assert spec.prepare is None or callable(spec.prepare), name
+
+
+def test_review_style_lists_disagreements_first():
+    from vdj_manager.analysis.style import StyleLabel, fit_style
+
+    rng = np.random.default_rng(1)
+    cands, inputs, labels = [], {}, {}
+    for i in range(120):
+        cls = i % 3
+        centre = np.zeros(4)
+        centre[cls] = 4.0
+        local = f"/s/{i}.mp3"
+        cands.append((Song(FilePath=f"D:/s/{i}.mp3", tags=Tags()), local))
+        inputs[local] = TrackInput(
+            {}, np.asarray(centre + rng.normal(size=4), np.float32), None, None
+        )
+        if i % 2 == 0:
+            labels[local] = StyleLabel(("zouk", "kizomba", "fusion")[cls], True, "genre")
+    model = fit_style(inputs, labels, ["m"])
+    labels["/s/0.mp3"] = StyleLabel("fusion", True, "answer")  # really zouk
+    ctx = LabelContext(cands, model=model, inputs=inputs, labels=labels)
+    task, queue = build("review_style", ctx, {"n": 10})
+    assert task.source == {"kind": "style", "builder": "review_style"}
+    assert queue[0] == QueueItem("D:/s/0.mp3", "your label: fusion · model: zouk")
+    assert len(queue) == 10 and all("close call" in q.hint for q in queue[1:])

@@ -12,19 +12,31 @@ up the database, records the changes in the tag history, writes and saves.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..core.models import Song
 from .audio_features import FEATURES_ANALYSIS_TYPE
-from .dance_vocab import Calibration, Scorer, TrackTags, Vocabulary, calibrate, flatten
+from .dance_vocab import (
+    Calibration,
+    Scorer,
+    TrackTags,
+    Vocabulary,
+    calibrate,
+    flatten,
+    models_fingerprint,
+)
 from .feature_store import load_cached_batch
 from .tag_history import TagHistory
 from .user2_tags import User2Plan, plan_user2
 
 if TYPE_CHECKING:
     from .elements import ElementModel
+    from .style import StyleModel
 
 
 @dataclass
@@ -39,7 +51,7 @@ class VocabRun:
     vocab: Vocabulary
     models: list[str]
     strictness: float
-    calibration: Calibration | ElementModel
+    calibration: Calibration | ElementModel | StyleModel
     calibration_id: int
     newly_calibrated: bool
     with_features: int  # tracks in scope that have model outputs
@@ -92,6 +104,32 @@ def prepare_run(
     tagged = {local: scorer.tag(v) for local, v in values.items()}
     plans = plan_tracks(scope, tagged, vocab.name, history, legacy)
     return VocabRun(vocab, models, strictness, cal, cal_id, newly, len(values), plans)
+
+
+def labeled_model_key(
+    version: str, models: list[str], label_items: Iterable
+) -> tuple[str, str, str]:
+    """Calibration key of a label-trained model: a model or label change
+    forces a refit (``label_items`` = sortable, JSON-able tuples)."""
+    labels_fp = hashlib.sha1(json.dumps(sorted(label_items)).encode()).hexdigest()[:12]
+    return (version, FEATURES_ANALYSIS_TYPE, f"{models_fingerprint(models)}:{labels_fp}")
+
+
+def cached_calibration(
+    history: TagHistory,
+    key: tuple[str, str, str],
+    from_dict: Callable[[dict], Any],
+    fit: Callable[[], Any],
+    *,
+    recalibrate: bool = False,
+) -> tuple[Any, int, bool]:
+    """``(model, model_id, newly_fitted)``: the stored model for ``key``, or
+    ``fit()`` stored under its own key."""
+    stored = None if recalibrate else history.latest_calibration(key)
+    if stored:
+        return from_dict(stored[1]), stored[0], False
+    model = fit()
+    return model, history.save_calibration(model.key(), model.n_tracks, model.to_dict()), True
 
 
 def plan_tracks(

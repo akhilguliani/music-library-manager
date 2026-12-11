@@ -235,6 +235,34 @@ tags (`#energetic`, `#bright`, ... ) are replaced once, on a track's first
 run. Hand tags, including hand-typed `#chill`, are never removed.
 `files remap` keeps the history in step with renamed paths.
 
+## Style (Phase 6)
+
+`vdj-manager analyze style` gives every track one style tag: `#zouk`,
+`#kizomba` (kizomba family: kizomba, urbankiz, tarraxinha, semba) or
+`#fusion` (zoukable fusion and everything else).
+
+Your own data decides where it is clear:
+
+| Source | Example | Effect |
+|--------|---------|--------|
+| Title / file name | "Waves - Zouk Remix", "Despacito Kizomba Remix" | decides |
+| Genre field | Zouk, Zouk Remix, Kizomba, Zoukable Chill (→ fusion) | decides |
+| Hand tag | `#Kiz` | decides |
+| Labeling tab | "Style: review" answers | decides (overrides all) |
+| Other Genre | Pop, R&B, Bhangra → fusion | trains the model only |
+| Folder name | "ZOUK 2022", "Urban Kiz", "Zoukable songs" | trains the model only |
+
+Genre values with no style information ("Other", "Unknown", "African
+Music", "Zouk/Kizomba", download-site names) are ignored. When Genre and
+folder disagree (Genre "Pop" in a zouk folder: the original or a remix?)
+the track is left out of training and the model decides from the sound.
+
+On the MyNVMe library: 87% agreement with the labels (5-fold CV), AUC
+0.93-0.95 per style; about 2,400 tracks have a clear label and the model
+tags the other ~12,800. The "Style: review" task in the Labeling tab lists
+tracks where the model disagrees with a clear label first, then its
+closest calls.
+
 ## Labeling (fine-tuning the models)
 
 The **Labeling** tab (Ctrl+8) asks you about one track at a time and stores
@@ -246,6 +274,7 @@ pick a source:
 |--------|--------------|------------------|
 | Elements: review disagreements | tracks in your Elements lists the model disagrees with | element model training (move, keep or "none") |
 | Elements: close calls | tracks the model can barely split between two elements (e.g. Water vs Wind) | element model training |
+| Style: review | tracks where the style model disagrees with your labels, then its closest calls | style model training |
 | Elements: is it really …? | tracks given an element that sound unlike every example of it | element model training ("none" = negative example) |
 | Hashtag: yes / no check | half tagged, half untagged tracks, tags hidden | measuring any User 2 tag (ours or yours) |
 | Hashtag: suggest more | untagged tracks that sound like your tagged ones | growing a personal tag (e.g. #HighEnergy) |

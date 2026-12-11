@@ -18,7 +18,7 @@ from vdj_manager.analysis.elements import (
     read_seed_folder,
     training_labels,
 )
-from vdj_manager.analysis.energy_scale import TrackInput
+from vdj_manager.analysis.linear_model import TrackInput
 from vdj_manager.analysis.tag_history import TagHistory
 from vdj_manager.config import ELEMENTS
 from vdj_manager.core.models import Song, Tags

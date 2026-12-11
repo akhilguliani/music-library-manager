@@ -993,6 +993,63 @@ def analyze_metadata(
         console.print(f"Report written to {report_path}")
 
 
+def _model_tag_options(what: str, examples: int):
+    """Options shared by the label-trained tag commands (elements, style)."""
+    options = [
+        click.option(
+            "--apply", "apply_changes", is_flag=True, help=f"Write {what} to database.xml"
+        ),
+        click.option("--untagged", is_flag=True, help=f"Only tracks without {what} yet"),
+        click.option("--recalibrate", is_flag=True, help="Refit the model"),
+        click.option("--sample", type=int, help="Only consider N tracks spread across folders"),
+        click.option("--seed", type=int, default=0, show_default=True),
+        click.option("--limit", type=int, help="Only consider the first N tracks"),
+        click.option(
+            "--examples",
+            type=int,
+            default=examples,
+            show_default=True,
+            help="Random examples per tag",
+        ),
+        click.option(
+            "--report",
+            "report_path",
+            type=click.Path(dir_okay=False, path_type=Path),
+            help="Write per-track before/after tags and scores to this JSON file",
+        ),
+        click.option("--local", "db_choice", flag_value="local", help="Use local database"),
+        click.option(
+            "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+        ),
+    ]
+
+    def decorate(f):
+        for option in reversed(options):
+            f = option(f)
+        return f
+
+    return decorate
+
+
+def _model_tag_scope(db_choice, sample, seed, limit, untagged, has_tag, answer_kind):
+    """``(db, candidates, scope, answers)`` for a label-trained tag command,
+    or None when the database can't be opened."""
+    from .analysis.labels import LabelStore
+    from .analysis.track_filter import narrow_tracks
+
+    db = _open_db(db_choice)
+    if db is None:
+        return None
+    candidates, _ = _choose_and_report(db, None, 0, None)
+    scope = narrow_tracks(candidates, sample, seed, limit)
+    if untagged:
+        scope = [(song, local) for song, local in scope if not has_tag(song)]
+    answers = LabelStore().answers_by_source(answer_kind)
+    if answers:
+        console.print(f"Using {len(answers)} {answer_kind} labels from the Labeling tab")
+    return db, candidates, scope, answers
+
+
 def _finish_vocab_run(db, db_choice: str, run, history, report_path, apply_changes, what: str):
     """Shared tail of tag-vocabulary commands: JSON report, then preview
     notice or apply (backup, history, User2 write, save)."""
@@ -1010,6 +1067,7 @@ def _finish_vocab_run(db, db_choice: str, run, history, report_path, apply_chang
                         "after": p.plan.after,
                         "tags": p.tags.tags,
                         "scores": p.tags.scores,
+                        **({"notes": p.tags.notes} if p.tags.notes else {}),
                     }
                     for p in run.plans
                 ],
@@ -1145,31 +1203,11 @@ def analyze_dance_tags(
 
 
 @analyze.command("elements")
-@click.option("--apply", "apply_changes", is_flag=True, help="Write element tags to database.xml")
-@click.option("--untagged", is_flag=True, help="Only tracks without an element tag yet")
-@click.option(
-    "--recalibrate", is_flag=True, help="Refit the element model from the seeds and all tracks"
-)
+@_model_tag_options("element tags", examples=15)
 @click.option(
     "--reseed",
     is_flag=True,
     help="Re-read the seed lists from the Elements folder (implies --recalibrate)",
-)
-@click.option("--sample", type=int, help="Only consider N tracks spread across folders")
-@click.option("--seed", type=int, default=0, show_default=True)
-@click.option("--limit", type=int, help="Only consider the first N tracks")
-@click.option(
-    "--examples", type=int, default=15, show_default=True, help="Random examples per element"
-)
-@click.option(
-    "--report",
-    "report_path",
-    type=click.Path(dir_okay=False, path_type=Path),
-    help="Write per-track before/after tags and scores to this JSON file",
-)
-@click.option("--local", "db_choice", flag_value="local", help="Use local database")
-@click.option(
-    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
 def analyze_elements(
     apply_changes: bool,
@@ -1202,27 +1240,19 @@ def analyze_elements(
         prepare_elements,
         training_labels,
     )
-    from .analysis.labels import LabelStore
     from .analysis.model_suite import ModelSuite
     from .analysis.tag_history import TagHistory
-    from .analysis.track_filter import narrow_tracks
     from .config import ELEMENTS
 
-    db = _open_db(db_choice)
-    if db is None:
+    found = _model_tag_scope(db_choice, sample, seed, limit, untagged, has_element_tag, "elements")
+    if found is None:
         return
-    candidates, _ = _choose_and_report(db, None, 0, None)
-    scope = narrow_tracks(candidates, sample, seed, limit)
-    if untagged:
-        scope = [(song, local) for song, local in scope if not has_element_tag(song)]
+    db, candidates, scope, answers = found
     try:
         seeds = load_seeds(reseed=reseed)
     except (OSError, ValueError) as e:
         console.print(f"[red]Cannot read element seeds: {e}[/red]")
         raise SystemExit(1) from e
-    answers = LabelStore().answers_by_source("elements")
-    if answers:
-        console.print(f"Using {len(answers)} element labels from the Labeling tab")
     history = TagHistory()
     try:
         run = prepare_elements(
@@ -1295,6 +1325,104 @@ def analyze_elements(
         console.print(sample_table)
 
     _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "element tags")
+
+
+@analyze.command("style")
+@_model_tag_options("style tags", examples=10)
+def analyze_style(
+    apply_changes: bool,
+    untagged: bool,
+    recalibrate: bool,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    examples: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Tag tracks with a style: #zouk, #kizomba or #fusion.
+
+    Clear labels you already wrote decide (title cues like "Zouk Remix",
+    Genre Zouk/Kizomba/Zoukable, #Kiz, Labeling answers); a classifier
+    trained on those plus Genre and folder names tags every other track.
+    Previews by default.
+    """
+    import random
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.model_suite import ModelSuite
+    from .analysis.style import StyleModel, has_style_tag, prepare_style
+    from .analysis.tag_history import TagHistory
+    from .config import STYLES
+
+    found = _model_tag_scope(db_choice, sample, seed, limit, untagged, has_style_tag, "style")
+    if found is None:
+        return
+    db, candidates, scope, answers = found
+    history = TagHistory()
+    try:
+        run = prepare_style(
+            candidates,
+            scope,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            ModelSuite().required_models(),
+            answers,
+            recalibrate=recalibrate,
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    model = run.calibration
+    assert isinstance(model, StyleModel)
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Fitted on {model.n_train} labeled tracks of {model.n_tracks} "
+            f"(model #{run.calibration_id})[/cyan]"
+        )
+    cv = model.cv
+    recall = "  ".join(f"{s} {v:.0%}" for s, v in cv["recall"].items())
+    console.print(
+        f"Label agreement ({cv['folds']}-fold CV): {cv['accuracy']:.0%} "
+        f"(clear labels {cv['strong_accuracy']:.0%}); recall {recall}"
+    )
+    if not run.plans:
+        console.print("[yellow]No feature vectors in scope (run `analyze features`).[/yellow]")
+        return
+
+    plans = run.plans
+    table = Table(title=f"Style ({run.vocab.version})")
+    for column in ("Style", "Tracks", "From your labels", "From the model", "Model disagrees"):
+        table.add_column(column, justify="left" if column == "Style" else "right")
+    for style in STYLES:
+        mine = [p for p in plans if p.tags.tags[0] == style]
+        from_model = sum(p.tags.notes["source"] == "model" for p in mine)
+        disagree = sum(p.tags.notes["model"] != style for p in mine)
+        table.add_row(
+            style, str(len(mine)), str(len(mine) - from_model), str(from_model), str(disagree)
+        )
+    console.print(table)
+    sources = Counter(p.tags.notes["source"] for p in plans)
+    console.print("  label sources: " + ", ".join(f"{k} {v}" for k, v in sources.most_common()))
+    console.print(f"  {len(run.changed)} of {len(plans)} tracks would change")
+
+    rng = random.Random(seed)
+    for style in STYLES if examples > 0 else ():
+        pool = [p for p in plans if p.tags.tags[0] == style and p.tags.notes["source"] == "model"]
+        picks = rng.sample(pool, min(examples, len(pool)))
+        sample_table = Table(title=f"{style.title()} (model): {len(picks)} random tracks")
+        sample_table.add_column("Track", max_width=58)
+        sample_table.add_column("Genre", max_width=18)
+        sample_table.add_column("Folder", max_width=28)
+        for p in picks:
+            folder = p.song.file_path.replace("\\", "/").rsplit("/", 2)[-2]
+            sample_table.add_row(
+                p.song.display_name, (p.song.tags.genre or "") if p.song.tags else "", folder
+            )
+        console.print(sample_table)
+
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "style tags")
 
 
 @analyze.command("energy-scale")

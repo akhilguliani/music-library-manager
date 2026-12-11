@@ -44,31 +44,16 @@ PREVIEW_POINTS = (0.30, 0.60, 0.85)  # J cycles through these
 
 
 def build_task(songs: list, store: LabelStore, builder: str, params: dict[str, Any]):
-    """Build a task + queue from the library songs (slow parts: features, model)."""
+    """Build a task + queue from the library songs (slow part: the builder's
+    ``prepare``, which loads features and models)."""
     from vdj_manager.analysis.label_queues import LabelContext, build
     from vdj_manager.analysis.track_filter import choose_tracks
 
     candidates, _ = choose_tracks(songs)
     ctx = LabelContext(candidates)
-    needs = BUILDERS[builder].needs
-    if needs:
-        from vdj_manager.analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
-        from vdj_manager.analysis.energy_scale import load_inputs
-
-        cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
-        if needs == "model":
-            from vdj_manager.analysis.elements import current_model, load_seeds, training_labels
-            from vdj_manager.analysis.model_suite import ModelSuite
-            from vdj_manager.analysis.tag_history import TagHistory
-
-            ctx.labels = training_labels(
-                load_seeds(), store.answers_by_source("elements"), candidates
-            )
-            ctx.model, _, _, ctx.inputs = current_model(
-                candidates, TagHistory(), cache, ModelSuite().required_models(), ctx.labels
-            )
-        else:
-            ctx.inputs = load_inputs(cache, [local for _, local in candidates], with_mik=False)
+    prepare = BUILDERS[builder].prepare
+    if prepare is not None:
+        prepare(ctx, store)
     return build(builder, ctx, params)
 
 
