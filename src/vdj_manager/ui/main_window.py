@@ -2,7 +2,7 @@
 
 import logging
 
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import QCoreApplication, QDeadlineTimer, Qt, QThread, QTimer, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 logger = logging.getLogger(__name__)
 
+from vdj_manager.core.database import VirtualDJRunningError
 from vdj_manager.player.bridge import PlaybackBridge
 from vdj_manager.player.engine import TrackInfo
 from vdj_manager.ui.navigation import (
@@ -22,6 +23,7 @@ from vdj_manager.ui.navigation import (
     SidebarNavigationProvider,
     SidebarWidget,
 )
+from vdj_manager.ui.saving import save_database
 from vdj_manager.ui.widgets.analysis_panel import AnalysisPanel
 from vdj_manager.ui.widgets.command_palette import CommandItem, CommandPalette
 from vdj_manager.ui.widgets.database_panel import DatabasePanel
@@ -39,6 +41,8 @@ class MainWindow(QMainWindow):
     """Main application window with sidebar navigation and mini player."""
 
     _SAVE_DEBOUNCE_MS = 5000
+    _SAVE_RETRY_MS = 30000  # while VirtualDJ is open
+    _WORKER_STOP_MS = 30000  # how long quitting waits for workers to stop
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -411,6 +415,9 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _on_database_loaded(self, database) -> None:
         """Handle database loaded event."""
+        # DatabasePanel saved the previous database before loading this one.
+        self._save_timer.stop()
+        self._save_pending = False
         self._database = database
         # Reuse the track list already built by DatabasePanel (avoids double iter_songs)
         tracks = self.database_panel.tracks or list(database.iter_songs())
@@ -513,14 +520,53 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _flush_save(self) -> None:
-        """Perform the actual save."""
+        """Perform the actual save; edits stay pending when it fails."""
         if self._save_pending and self._database:
             try:
                 self._database.save()
                 self._save_pending = False
+            except VirtualDJRunningError:
+                self.statusBar().showMessage(
+                    "VirtualDJ is running — changes will be saved once it is closed"
+                )
+                self._save_timer.start(self._SAVE_RETRY_MS)
             except Exception:
                 logger.error("Failed to save database", exc_info=True)
                 self.statusBar().showMessage("Failed to save database!", 10000)
+
+    def _running_workers(self) -> list[QThread]:
+        """Background workers still running in any panel."""
+        panels = (
+            self.database_panel,
+            self.normalization_panel,
+            self.files_panel,
+            self.analysis_panel,
+            self.export_panel,
+            self.workflow_panel,
+            self.labeling_panel,
+            self.player_panel,
+        )
+        return [
+            worker
+            for panel in panels
+            for worker in vars(panel).values()
+            if isinstance(worker, QThread) and worker.isRunning()
+        ]
+
+    def _stop_workers(self, workers: list[QThread]) -> None:
+        """Cancel workers and wait for them, then apply what they produced."""
+        for worker in workers:
+            cancel = getattr(worker, "cancel", None)
+            if cancel is not None:
+                cancel()
+        deadline = QDeadlineTimer(self._WORKER_STOP_MS)
+        for worker in workers:
+            if not worker.wait(deadline):
+                logger.warning("%s did not stop; terminating", type(worker).__name__)
+                worker.terminate()
+                worker.wait(2000)
+        # Deliver results the workers queued for the main thread.
+        QCoreApplication.processEvents()
 
     @Slot()
     def _on_about(self) -> None:
@@ -539,8 +585,40 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Flush pending saves and clean up player resources on close."""
+        """Stop workers, save what they produced and clean up the player.
+
+        Quitting never drops work silently: a running operation needs a
+        confirmation, and unsaved changes must be saved or given up explicitly.
+        """
+        workers = self._running_workers()
+        # The waveform worker only fills a cache: no need to ask about it.
+        asking = [w for w in workers if w is not self.player_panel._waveform_worker]
+        if asking:
+            reply = QMessageBox.question(
+                self,
+                "Operation Running",
+                "An operation is still running. Stop it and quit?\n\n"
+                "Results so far will be saved.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        self._stop_workers(workers)
+
         self._save_timer.stop()
-        self._flush_save()
+        if self._database and self._database.dirty and not save_database(self, self._database):
+            reply = QMessageBox.question(
+                self,
+                "Unsaved Changes",
+                "The database was not saved. Quit and lose these changes?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+
         self._playback_bridge.shutdown()
         super().closeEvent(event)

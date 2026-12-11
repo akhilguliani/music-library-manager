@@ -170,6 +170,9 @@ class TestMainWindow:
         main_window._flush_save()
 
         assert "Failed to save" in main_window.statusBar().currentMessage()
+        # The edit stays pending; drop the database so teardown can close.
+        assert main_window._save_pending is True
+        main_window._database = None
 
     def test_flush_save_clears_pending_on_success(self, main_window, app):
         """Successful save should clear the pending flag."""

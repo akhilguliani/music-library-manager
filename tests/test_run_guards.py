@@ -3,10 +3,10 @@
 from vdj_manager.analysis.run_guards import (
     CooldownScheduler,
     thermal_pressure,
-    volume_root,
     wait_for_thermals,
     wait_for_volume,
 )
+from vdj_manager.files.validator import volume_root
 
 NORMAL = """Note: No thermal warning level has been recorded
 Note: No performance warning level has been recorded

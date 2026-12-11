@@ -283,16 +283,21 @@ class TestWorkflowPanelRunLogic:
         assert "No eligible" in panel.status_label.text()
 
     def test_save_failure_shows_error_status(self, qapp):
-        """_save_if_needed should catch OSError and update status label."""
+        """A failed save is reported, keeps the changes and is not overwritten."""
         panel = WorkflowPanel()
         db = MagicMock()
         db.save.side_effect = OSError("disk full")
         panel._database = db
         panel._unsaved_count = 5
 
-        panel._save_if_needed()
+        with patch.object(
+            QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel
+        ) as warning:
+            panel._check_all_done()
 
-        assert "Failed to save" in panel.status_label.text()
+        assert "disk full" in warning.call_args[0][2]
+        assert "NOT saved" in panel.status_label.text()
+        assert panel._unsaved_count == 5
 
     def test_energy_finished_with_failures_shows_status(self, qapp):
         """Progress should show failure count when energy analysis has failures."""

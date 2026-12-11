@@ -8,7 +8,7 @@ These helpers let a run:
 * wait while macOS reports thermal pressure (:func:`thermal_pressure`,
   parsed from ``pmset -g therm``, which needs no admin rights);
 * wait while the external volume holding the music is unmounted instead
-  of failing every track (:func:`volume_root`, :func:`wait_for_volume`).
+  of failing every track (:func:`wait_for_volume`).
 """
 
 from __future__ import annotations
@@ -47,14 +47,6 @@ def thermal_pressure(pmset_output: str | None = None) -> str | None:
     if speed and int(speed.group(1)) < 100:
         reasons.append(f"CPU speed limited to {speed.group(1)}%")
     return "; ".join(reasons) or None
-
-
-def volume_root(path: str) -> str | None:
-    """Return ``/Volumes/<name>`` for paths on an external macOS volume."""
-    parts = path.split("/")
-    if len(parts) > 2 and parts[1] == "Volumes" and parts[2]:
-        return f"/Volumes/{parts[2]}"
-    return None
 
 
 def wait_for_volume(

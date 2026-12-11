@@ -49,6 +49,7 @@ from vdj_manager.ui.delegates.tag_edit_delegates import (
 )
 from vdj_manager.ui.models.multi_column_filter import MultiColumnFilterProxyModel
 from vdj_manager.ui.models.track_model import TrackTableModel
+from vdj_manager.ui.saving import ready_to_write, save_database
 from vdj_manager.ui.theme import ThemeManager
 from vdj_manager.ui.widgets.column_browser import ColumnBrowser
 from vdj_manager.ui.widgets.column_filter_row import ColumnFilterRow
@@ -77,6 +78,20 @@ class DatabasePanel(QWidget):
         track_double_clicked: Emitted when a track is double-clicked (Song)
     """
 
+    # File Tags tab: tag name -> ``file_tag_<name>`` line edit
+    _FILE_TAG_FIELDS = (
+        "title",
+        "artist",
+        "album",
+        "genre",
+        "year",
+        "track_number",
+        "bpm",
+        "key",
+        "composer",
+        "comment",
+    )
+
     database_loaded = Signal(object)  # VDJDatabase
     track_selected = Signal(object)  # Song
     track_double_clicked = Signal(object)  # Song
@@ -102,6 +117,13 @@ class DatabasePanel(QWidget):
         self._validate_worker: ValidateWorker | None = None
         self._clean_worker: CleanWorker | None = None
         self._editing_track: Song | None = None
+        # Path whose embedded tags the File Tags fields currently show
+        self._file_tags_path: str | None = None
+        # Read file tags only for the track the selection settles on
+        self._file_tag_timer = QTimer(self)
+        self._file_tag_timer.setSingleShot(True)
+        self._file_tag_timer.setInterval(150)
+        self._file_tag_timer.timeout.connect(lambda: self._on_file_tag_read(quiet=True))
 
         self._setup_ui()
 
@@ -400,6 +422,11 @@ class DatabasePanel(QWidget):
                 "A database is already being loaded. Please wait.",
             )
             return
+
+        # Loading replaces the in-memory database: save its edits first.
+        if self._database is not None and self._database.dirty:
+            if not save_database(self, self._database):
+                return
 
         # Update UI
         self.load_btn.setEnabled(False)
@@ -1027,6 +1054,13 @@ class DatabasePanel(QWidget):
         self.file_tag_sync_vdj_btn.setEnabled(is_local)
         self.file_tag_import_btn.setEnabled(is_local)
 
+        # The File Tags fields belong to one file: never leave another track's
+        # values on screen (Save to File would write them into this track).
+        if self._file_tags_path != track.file_path:
+            self._show_file_tags({}, None)
+            if is_local and self.tag_tabs.currentIndex() == self._file_tags_tab_index:
+                self._file_tag_timer.start()
+
     def _on_tag_revert_clicked(self) -> None:
         """Revert tag fields to the current track's saved values."""
         if self._editing_track is not None:
@@ -1115,21 +1149,32 @@ class DatabasePanel(QWidget):
         if index == self._file_tags_tab_index and self._editing_track is not None:
             self._on_file_tag_read()
 
-    def _on_file_tag_read(self) -> None:
-        """Read embedded tags from the audio file."""
+    def _show_file_tags(self, file_tags: dict, path: str | None) -> None:
+        """Fill the File Tags fields and remember which file they came from."""
+        for name in self._FILE_TAG_FIELDS:
+            getattr(self, f"file_tag_{name}").setText(file_tags.get(name) or "")
+        self._file_tags_path = path
+
+    def _on_file_tag_read(self, _checked: bool = False, quiet: bool = False) -> None:
+        """Read embedded tags from the audio file.
+
+        ``quiet`` skips the dialogs (used when a selection change re-reads).
+        """
         if self._editing_track is None:
             return
 
         track = self._editing_track
         if track.is_windows_path:
-            QMessageBox.information(
-                self, "Not Available", "Cannot read file tags for Windows-path tracks."
-            )
+            if not quiet:
+                QMessageBox.information(
+                    self, "Not Available", "Cannot read file tags for Windows-path tracks."
+                )
             return
 
         file_path = track.file_path
         if not Path(file_path).exists():
-            QMessageBox.warning(self, "File Not Found", f"File not found:\n{file_path}")
+            if not quiet:
+                QMessageBox.warning(self, "File Not Found", f"File not found:\n{file_path}")
             return
 
         try:
@@ -1138,19 +1183,11 @@ class DatabasePanel(QWidget):
             editor = FileTagEditor()
             file_tags = editor.read_tags(file_path)
         except Exception as e:
-            QMessageBox.warning(self, "Read Error", f"Failed to read file tags:\n{e}")
+            if not quiet:
+                QMessageBox.warning(self, "Read Error", f"Failed to read file tags:\n{e}")
             return
 
-        self.file_tag_title.setText(file_tags.get("title") or "")
-        self.file_tag_artist.setText(file_tags.get("artist") or "")
-        self.file_tag_album.setText(file_tags.get("album") or "")
-        self.file_tag_genre.setText(file_tags.get("genre") or "")
-        self.file_tag_year.setText(file_tags.get("year") or "")
-        self.file_tag_track_number.setText(file_tags.get("track_number") or "")
-        self.file_tag_bpm.setText(file_tags.get("bpm") or "")
-        self.file_tag_key.setText(file_tags.get("key") or "")
-        self.file_tag_composer.setText(file_tags.get("composer") or "")
-        self.file_tag_comment.setText(file_tags.get("comment") or "")
+        self._show_file_tags(file_tags, file_path)
 
     def _on_file_tag_save(self) -> None:
         """Write file tag fields to the audio file."""
@@ -1160,18 +1197,16 @@ class DatabasePanel(QWidget):
         file_path = self._editing_track.file_path
         if self._editing_track.is_windows_path or not Path(file_path).exists():
             return
+        if self._file_tags_path != file_path:
+            # Fields were never read from this file: writing them would replace
+            # its tags with blanks or with another track's values.
+            self.status_label.setText("Read the file's tags before saving")
+            self._set_status_color("error")
+            return
 
         file_tags = {
-            "title": self.file_tag_title.text().strip() or None,
-            "artist": self.file_tag_artist.text().strip() or None,
-            "album": self.file_tag_album.text().strip() or None,
-            "genre": self.file_tag_genre.text().strip() or None,
-            "year": self.file_tag_year.text().strip() or None,
-            "track_number": self.file_tag_track_number.text().strip() or None,
-            "bpm": self.file_tag_bpm.text().strip() or None,
-            "key": self.file_tag_key.text().strip() or None,
-            "composer": self.file_tag_composer.text().strip() or None,
-            "comment": self.file_tag_comment.text().strip() or None,
+            name: getattr(self, f"file_tag_{name}").text().strip() or None
+            for name in self._FILE_TAG_FIELDS
         }
 
         try:
@@ -1368,6 +1403,10 @@ class DatabasePanel(QWidget):
         netsearch = report.get("netsearch", 0)
         if netsearch > 0:
             detail_lines.append(f"Streaming entries: {netsearch}")
+        offline = report.get("audio_offline", 0)
+        if offline > 0:
+            drives = ", ".join(report.get("offline_volumes", []))
+            detail_lines.append(f"Drive not connected ({drives}): {offline}")
 
         QMessageBox.information(self, "Validation Results", "\n".join(detail_lines))
         self._log_operation(summary)
@@ -1395,11 +1434,15 @@ class DatabasePanel(QWidget):
 
         non_audio = categories.get("non_audio", [])
         missing = categories.get("audio_missing", [])
+        offline = categories.get("audio_offline", [])
         to_remove = non_audio + missing
+        offline_note = f"\n\n{validator.offline_note(len(offline))}" if offline else ""
 
         if not to_remove:
             QMessageBox.information(
-                self, "Nothing to Clean", "No invalid entries found in the database."
+                self,
+                "Nothing to Clean",
+                f"No invalid entries found in the database.{offline_note}",
             )
             return
 
@@ -1407,7 +1450,7 @@ class DatabasePanel(QWidget):
         msg = (
             f"Found {len(to_remove)} entries to remove:\n"
             f"  - {len(non_audio)} non-audio entries\n"
-            f"  - {len(missing)} missing files\n\n"
+            f"  - {len(missing)} missing files{offline_note}\n\n"
             f"A backup will be created first. Continue?"
         )
         reply = QMessageBox.question(
@@ -1419,14 +1462,7 @@ class DatabasePanel(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        # Create backup first
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            manager = BackupManager()
-            manager.create_backup(self._database.db_path, label="pre_clean")
-        except Exception as e:
-            QMessageBox.warning(self, "Backup Failed", f"Could not create backup: {e}")
+        if not ready_to_write(self, self._database, "pre_clean"):
             return
 
         self.clean_btn.setEnabled(False)

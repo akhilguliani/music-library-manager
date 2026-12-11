@@ -25,6 +25,7 @@ from vdj_manager.analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
 from vdj_manager.config import AUDIO_EXTENSIONS, get_lastfm_api_key
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
+from vdj_manager.ui.saving import ready_to_write, save_database
 from vdj_manager.ui.theme import ThemeManager
 from vdj_manager.ui.widgets.empty_state import EmptyStateWidget
 from vdj_manager.ui.widgets.progress_widget import ProgressWidget
@@ -678,13 +679,8 @@ class AnalysisPanel(QWidget):
             QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
             return
 
-        # Auto-backup before modifying
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_energy")
-        except Exception:
-            logger.warning("Auto-backup failed before analysis", exc_info=True)
+        if not ready_to_write(self, self._database, "pre_energy", require_backup=False):
+            return
 
         self.energy_all_btn.setEnabled(False)
         self.energy_untagged_btn.setEnabled(False)
@@ -737,11 +733,13 @@ class AnalysisPanel(QWidget):
         self._database.update_song_tags(result["file_path"], **tag_updates)
         self._unsaved_count += 1
 
-    def _save_if_needed(self) -> None:
-        """Save database if there are pending changes."""
+    def _save_if_needed(self) -> bool:
+        """Save database if there are pending changes. False if they stay unsaved."""
         if self._unsaved_count > 0 and self._database is not None:
-            self._database.save()
+            if not save_database(self, self._database):
+                return False
             self._unsaved_count = 0
+        return True
 
     @staticmethod
     def _format_failure_summary(results: list[dict], failed_count: int) -> str:
@@ -805,13 +803,8 @@ class AnalysisPanel(QWidget):
             QMessageBox.information(self, "No Tracks", "No tracks to scan.")
             return
 
-        # Auto-backup before modifying
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_mik")
-        except Exception:
-            logger.warning("Auto-backup failed before analysis", exc_info=True)
+        if not ready_to_write(self, self._database, "pre_mik", require_backup=False):
+            return
 
         self.mik_scan_btn.setEnabled(False)
         self.mik_status.setText("Scanning...")
@@ -878,13 +871,8 @@ class AnalysisPanel(QWidget):
             QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
             return
 
-        # Auto-backup before modifying
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_mood")
-        except Exception:
-            logger.warning("Auto-backup failed before analysis", exc_info=True)
+        if not ready_to_write(self, self._database, "pre_mood", require_backup=False):
+            return
 
         self.mood_btn.setEnabled(False)
         self.mood_status.setText("Analyzing...")
@@ -948,13 +936,8 @@ class AnalysisPanel(QWidget):
             )
             return
 
-        # Auto-backup
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_mood_reanalyze")
-        except Exception:
-            logger.warning("Auto-backup failed before analysis", exc_info=True)
+        if not ready_to_write(self, self._database, "pre_mood_reanalyze", require_backup=False):
+            return
 
         self.mood_btn.setEnabled(False)
         self.mood_reanalyze_btn.setEnabled(False)
@@ -1022,19 +1005,14 @@ class AnalysisPanel(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        if not ready_to_write(self, self._database, "pre_mood_reanalyze_all", require_backup=False):
+            return
+
         # Invalidate all mood cache entries
         from vdj_manager.analysis.analysis_cache import AnalysisCache
 
         cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
         cache.invalidate_by_type_prefix("mood:")
-
-        # Auto-backup
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_mood_reanalyze_all")
-        except Exception:
-            logger.warning("Auto-backup failed before analysis", exc_info=True)
 
         self.mood_btn.setEnabled(False)
         self.mood_reanalyze_btn.setEnabled(False)
@@ -1129,13 +1107,8 @@ class AnalysisPanel(QWidget):
             QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
             return
 
-        # Auto-backup before modifying
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_genre")
-        except Exception:
-            logger.warning("Auto-backup failed before analysis", exc_info=True)
+        if not ready_to_write(self, self._database, "pre_genre", require_backup=False):
+            return
 
         self.genre_btn.setEnabled(False)
         self.genre_untagged_btn.setEnabled(False)
@@ -1197,19 +1170,14 @@ class AnalysisPanel(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        if not ready_to_write(self, self._database, "pre_genre_redetect", require_backup=False):
+            return
+
         # Invalidate all genre cache entries
         from vdj_manager.analysis.analysis_cache import AnalysisCache
 
         cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
         cache.invalidate_by_type("genre")
-
-        # Auto-backup
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_genre_redetect")
-        except Exception:
-            logger.warning("Auto-backup failed before analysis", exc_info=True)
 
         self.genre_btn.setEnabled(False)
         self.genre_untagged_btn.setEnabled(False)

@@ -516,6 +516,51 @@ class TestDatabasePanelFileTags:
             panel._on_file_tag_read()
             mock_info.assert_called_once()
 
+    def test_selecting_another_track_clears_file_tag_fields(self, qapp, tmp_path):
+        """Track A's file tags must not stay on screen for track B."""
+        a, b = tmp_path / "a.mp3", tmp_path / "b.mp3"
+        a.touch()
+        b.touch()
+        panel = DatabasePanel()
+        editor = MagicMock()
+        editor.read_tags.return_value = {"title": "A title", "artist": "A artist"}
+
+        with patch("vdj_manager.files.id3_editor.FileTagEditor", return_value=editor):
+            panel._populate_tag_fields(Song(file_path=str(a), tags=Tags()))
+            panel._on_file_tag_read()
+            assert panel.file_tag_title.text() == "A title"
+
+            panel._populate_tag_fields(Song(file_path=str(b), tags=Tags()))
+            assert panel.file_tag_title.text() == ""
+
+            panel._on_file_tag_save()
+            editor.write_tags.assert_not_called()
+
+    def test_selecting_another_track_rereads_when_file_tags_tab_open(self, qapp, tmp_path):
+        """With the File Tags tab open, a selection change shows the new file's tags."""
+        a, b = tmp_path / "a.mp3", tmp_path / "b.mp3"
+        a.touch()
+        b.touch()
+        panel = DatabasePanel()
+        editor = MagicMock()
+        editor.read_tags.side_effect = lambda path: {"title": Path(path).stem}
+        editor.write_tags.return_value = True
+
+        with patch("vdj_manager.files.id3_editor.FileTagEditor", return_value=editor):
+            panel._populate_tag_fields(Song(file_path=str(a), tags=Tags()))
+            panel.tag_tabs.setCurrentIndex(panel._file_tags_tab_index)
+            assert panel.file_tag_title.text() == "a"
+
+            panel._populate_tag_fields(Song(file_path=str(b), tags=Tags()))
+            assert panel.file_tag_title.text() == ""  # cleared at once
+            assert panel._file_tag_timer.isActive()  # read once the selection settles
+            panel._file_tag_timer.timeout.emit()
+            assert panel.file_tag_title.text() == "b"
+
+            panel._on_file_tag_save()
+            assert editor.write_tags.call_args[0][0] == str(b)
+            assert editor.write_tags.call_args[0][1]["title"] == "b"
+
 
 class TestDatabasePanelOperationLog:
     """Tests for operation log."""

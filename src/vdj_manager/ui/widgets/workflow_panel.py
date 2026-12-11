@@ -31,6 +31,7 @@ from vdj_manager.analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
 from vdj_manager.config import AUDIO_EXTENSIONS, get_lastfm_api_key
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
+from vdj_manager.ui.saving import ready_to_write, save_database
 from vdj_manager.ui.theme import ThemeManager
 from vdj_manager.ui.widgets.progress_widget import ProgressWidget
 from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable
@@ -390,13 +391,8 @@ class WorkflowPanel(QWidget):
             QMessageBox.warning(self, "No Operations", "Select at least one operation to run.")
             return
 
-        # Auto-backup ONCE
-        try:
-            from vdj_manager.core.backup import BackupManager
-
-            BackupManager().create_backup(self._database.db_path, label="pre_workflow")
-        except Exception:
-            logger.warning("Auto-backup failed before workflow", exc_info=True)
+        if not ready_to_write(self, self._database, "pre_workflow", require_backup=False):
+            return
 
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
@@ -753,21 +749,21 @@ class WorkflowPanel(QWidget):
         """Save database when the last worker finishes."""
         if self._workers_running <= 0:
             self._workers_running = 0
-            self._save_if_needed()
+            saved = self._save_if_needed()
             self.run_btn.setEnabled(True)
             self.cancel_btn.setEnabled(False)
-            self.status_label.setText("All operations complete")
+            self.status_label.setText(
+                "All operations complete" if saved else "Finished, but the database was NOT saved"
+            )
             self.database_changed.emit()
 
-    def _save_if_needed(self) -> None:
-        """Save database if there are pending changes."""
+    def _save_if_needed(self) -> bool:
+        """Save database if there are pending changes. False if they stay unsaved."""
         if self._unsaved_count > 0 and self._database is not None:
-            try:
-                self._database.save()
-                self._unsaved_count = 0
-            except Exception:
-                logger.error("Failed to save database after workflow", exc_info=True)
-                self.status_label.setText("Failed to save database!")
+            if not save_database(self, self._database):
+                return False
+            self._unsaved_count = 0
+        return True
 
     def _get_genre_tracks(self) -> list[Song]:
         """Get tracks eligible for genre detection."""

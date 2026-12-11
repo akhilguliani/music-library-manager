@@ -1,5 +1,6 @@
 """VirtualDJ database XML parser and writer using lxml."""
 
+import functools
 import os
 import re
 from collections.abc import Iterator
@@ -9,6 +10,19 @@ from lxml import etree
 
 from ..config import AUDIO_EXTENSIONS
 from .models import DatabaseStats, Infos, Link, Playlist, Poi, PoiType, Scan, Song, Tags
+
+
+def _mutates(method):
+    """Mark the database dirty when a mutator changed something."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        result = method(self, *args, **kwargs)
+        if result is not False:
+            self.dirty = True
+        return result
+
+    return wrapper
 
 
 class VDJDatabase:
@@ -21,6 +35,8 @@ class VDJDatabase:
         self._songs: dict[str, Song] = {}
         self._playlists: list[Playlist] = []
         self._filepath_to_elem: dict[str, etree._Element] = {}
+        # True while the in-memory database has changes not yet in db_path
+        self.dirty = False
 
     @property
     def is_loaded(self) -> bool:
@@ -247,6 +263,7 @@ class VDJDatabase:
 
         return stats
 
+    @_mutates
     def update_song_tags(self, file_path: str, **kwargs) -> bool:
         """Update tags for a song in the XML tree."""
         if not self.is_loaded:
@@ -282,6 +299,7 @@ class VDJDatabase:
 
         return True
 
+    @_mutates
     def update_song_scan(self, file_path: str, **kwargs) -> bool:
         """Update scan data for a song in the XML tree."""
         if not self.is_loaded:
@@ -301,6 +319,7 @@ class VDJDatabase:
 
         return True
 
+    @_mutates
     def update_song_infos(self, file_path: str, **kwargs) -> bool:
         """Update infos for a song in the XML tree.
 
@@ -343,6 +362,7 @@ class VDJDatabase:
 
         return True
 
+    @_mutates
     def update_song_pois(self, file_path: str, cue_pois: list[dict]) -> bool:
         """Replace all cue-type POIs for a song.
 
@@ -390,6 +410,7 @@ class VDJDatabase:
 
         return True
 
+    @_mutates
     def remap_path(self, old_path: str, new_path: str) -> bool:
         """Remap a file path in the database."""
         if not self.is_loaded:
@@ -413,6 +434,7 @@ class VDJDatabase:
 
         return True
 
+    @_mutates
     def remove_song(self, file_path: str) -> bool:
         """Remove a song from the database."""
         if not self.is_loaded:
@@ -430,6 +452,7 @@ class VDJDatabase:
             return True
         return False
 
+    @_mutates
     def add_song(self, file_path: str, file_size: int | None = None) -> etree._Element:
         """Add a new song to the database."""
         if not self.is_loaded:
@@ -460,6 +483,9 @@ class VDJDatabase:
         """
         if not self.is_loaded:
             raise RuntimeError("Database not loaded")
+        if output_path is None:
+            # Every writer (CLI and GUI) passes through here.
+            require_virtualdj_closed()
 
         path = output_path or self.db_path
 
@@ -523,6 +549,8 @@ class VDJDatabase:
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
+        if output_path is None:
+            self.dirty = False
 
     def _verify_output(self, data: bytes) -> None:
         """Refuse to replace the database with output that does not parse
@@ -535,6 +563,7 @@ class VDJDatabase:
         if written != expected:
             raise RuntimeError(f"Refusing to save: {written} songs in output, expected {expected}")
 
+    @_mutates
     def merge_from(self, other: "VDJDatabase", prefer_other: bool = True) -> dict:
         """Merge songs from another database into this one.
 
@@ -596,6 +625,15 @@ class VDJDatabase:
         return stats
 
 
+class VirtualDJRunningError(RuntimeError):
+    """Refused to write database.xml while VirtualDJ is open."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "VirtualDJ is running: close it first (it overwrites database.xml on quit)"
+        )
+
+
 def virtualdj_running() -> bool:
     """True when VirtualDJ is open (it rewrites database.xml on quit, which
     would discard our changes). macOS/Linux via pgrep; False if unavailable."""
@@ -604,12 +642,18 @@ def virtualdj_running() -> bool:
     try:
         return (
             subprocess.run(
-                ["pgrep", "-x", "VirtualDJ"], capture_output=True, check=False
+                ["pgrep", "-x", "VirtualDJ"], capture_output=True, check=False, timeout=5
             ).returncode
             == 0
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def require_virtualdj_closed() -> None:
+    """Raise :class:`VirtualDJRunningError` while VirtualDJ is open."""
+    if virtualdj_running():
+        raise VirtualDJRunningError()
 
 
 def prepare_write(db_path: Path, label: str) -> None:
@@ -617,8 +661,5 @@ def prepare_write(db_path: Path, label: str) -> None:
     (it overwrites the file on quit), then back the database up."""
     from .backup import BackupManager
 
-    if virtualdj_running():
-        raise RuntimeError(
-            "VirtualDJ is running: close it first (it overwrites database.xml on quit)"
-        )
+    require_virtualdj_closed()
     BackupManager().create_backup(db_path, label=label)

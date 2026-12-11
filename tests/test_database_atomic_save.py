@@ -110,6 +110,10 @@ def _syntax_error():
 
 
 class TestVirtualDJRunning:
+    @pytest.fixture(autouse=True)
+    def _virtualdj_closed(self):
+        """Override the conftest stub: these tests exercise the real check."""
+
     def test_detects_process(self):
         from vdj_manager.core.database import virtualdj_running
 
@@ -124,3 +128,43 @@ class TestVirtualDJRunning:
 
         with patch("subprocess.run", side_effect=FileNotFoundError):
             assert not virtualdj_running()
+
+
+class TestSaveRefusedWhileVirtualDJRuns:
+    """VirtualDJ rewrites database.xml on quit: no save may land under it."""
+
+    def test_save_refuses_and_leaves_file_untouched(self, db_with_song):
+        from vdj_manager.core.database import VirtualDJRunningError
+
+        before = db_with_song.db_path.read_bytes()
+        db_with_song.update_song_tags("/test/song.mp3", Title="Changed")
+
+        with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+            with pytest.raises(VirtualDJRunningError):
+                db_with_song.save()
+        assert db_with_song.db_path.read_bytes() == before
+
+    def test_export_to_other_path_is_allowed(self, db_with_song, tmp_path):
+        with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+            db_with_song.save(tmp_path / "copy.xml")
+        assert (tmp_path / "copy.xml").exists()
+
+
+class TestDirtyFlag:
+    def test_mutation_marks_dirty_and_save_clears(self, db_with_song):
+        assert not db_with_song.dirty
+        assert not db_with_song.update_song_tags("/missing.mp3", Title="x")
+        assert not db_with_song.dirty
+        db_with_song.update_song_tags("/test/song.mp3", Title="Changed")
+        assert db_with_song.dirty
+        db_with_song.save()
+        assert not db_with_song.dirty
+
+    def test_failed_save_and_export_keep_dirty(self, db_with_song, tmp_path):
+        db_with_song.remove_song("/test/song.mp3")
+        db_with_song.save(tmp_path / "copy.xml")
+        assert db_with_song.dirty
+        with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+            with pytest.raises(RuntimeError):
+                db_with_song.save()
+        assert db_with_song.dirty

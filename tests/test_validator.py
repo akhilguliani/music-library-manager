@@ -161,3 +161,36 @@ class TestFileValidator:
         assert report["windows_paths"] == 1
         assert ".mp3" in report["extensions"]
         assert ".flac" in report["extensions"]
+
+
+class TestOfflineVolumes:
+    """An unplugged drive must not make its tracks look missing."""
+
+    SONGS = [
+        Song(file_path="/Volumes/NotPluggedIn_xyz/Music/a.mp3"),
+        Song(file_path="/Volumes/NotPluggedIn_xyz/Music/b.mp3"),
+        Song(file_path="/nonexistent/dir/c.mp3"),
+    ]
+
+    def test_find_missing_skips_unmounted_volume(self):
+        validator = FileValidator()
+        missing = validator.find_missing_files(iter(self.SONGS))
+        assert [s.file_path for s in missing] == ["/nonexistent/dir/c.mp3"]
+        assert validator.offline_volumes == ["/Volumes/NotPluggedIn_xyz"]
+
+    def test_categorize_reports_offline_separately(self):
+        validator = FileValidator()
+        categories = validator.categorize_entries(iter(self.SONGS))
+        assert len(categories["audio_offline"]) == 2
+        assert len(categories["audio_missing"]) == 1
+
+    def test_report_counts_offline(self):
+        report = FileValidator().generate_report(self.SONGS)
+        assert report["audio_offline"] == 2
+        assert report["audio_missing"] == 1
+        assert report["offline_volumes"] == ["/Volumes/NotPluggedIn_xyz"]
+
+    def test_mounted_volume_still_reports_missing(self, monkeypatch):
+        monkeypatch.setattr("os.path.ismount", lambda root: True)
+        missing = FileValidator().find_missing_files(iter(self.SONGS))
+        assert len(missing) == 3

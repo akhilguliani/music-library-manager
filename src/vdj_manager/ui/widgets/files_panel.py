@@ -23,6 +23,7 @@ from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
 from vdj_manager.files.path_remapper import PathRemapper
 from vdj_manager.files.validator import FileValidator
+from vdj_manager.ui.saving import ready_to_write, save_database
 from vdj_manager.ui.widgets.empty_state import EmptyStateWidget
 from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable
 from vdj_manager.ui.workers.file_workers import (
@@ -240,8 +241,17 @@ class FilesPanel(QWidget):
 
         return widget
 
+    def _save_changes(self, changed: int) -> str:
+        """Save after ``changed`` edits; returns a status suffix if that failed."""
+        if changed == 0 or self._database is None or save_database(self, self._database):
+            return ""
+        return " — NOT saved to the database"
+
     def _on_import_clicked(self) -> None:
         if self._database is None or not self._scanned_files:
+            return
+
+        if not ready_to_write(self, self._database, "pre_import"):
             return
 
         paths = [f["file_path"] for f in self._scanned_files]
@@ -268,10 +278,9 @@ class FilesPanel(QWidget):
             except Exception:
                 failed += 1
 
-        if added > 0:
-            self._database.save()  # type: ignore[union-attr]
+        not_saved = self._save_changes(added)
 
-        self.import_status.setText(f"Imported {added} files ({failed} failed)")
+        self.import_status.setText(f"Imported {added} files ({failed} failed)" + not_saved)
         self.import_btn.setEnabled(False)  # Can't re-import
 
         for f in self._scanned_files:
@@ -324,30 +333,29 @@ class FilesPanel(QWidget):
 
         validator = FileValidator()
         if self.remove_missing_only.isChecked():
-            to_remove = validator.find_missing_files(iter(self._tracks))
+            to_remove, offline = validator.split_missing(iter(self._tracks))
         else:
             categories = validator.categorize_entries(iter(self._tracks))
             to_remove = categories.get("audio_missing", []) + categories.get("non_audio", [])
+            offline = categories.get("audio_offline", [])
+        offline_note = f"\n\n{validator.offline_note(len(offline))}" if offline else ""
 
         if not to_remove:
-            QMessageBox.information(self, "Nothing to Remove", "No entries to remove.")
+            QMessageBox.information(
+                self, "Nothing to Remove", f"No entries to remove.{offline_note}"
+            )
             return
 
         reply = QMessageBox.question(
             self,
             "Confirm Removal",
-            f"Remove {len(to_remove)} entries? A backup will be created first.",
+            f"Remove {len(to_remove)} entries? A backup will be created first.{offline_note}",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        from vdj_manager.core.backup import BackupManager
-
-        try:
-            BackupManager().create_backup(self._database.db_path, label="pre_remove")
-        except Exception as e:
-            QMessageBox.warning(self, "Backup Failed", str(e))
+        if not ready_to_write(self, self._database, "pre_remove"):
             return
 
         paths = [s.file_path for s in to_remove]
@@ -367,11 +375,10 @@ class FilesPanel(QWidget):
         for path in paths_to_remove:
             if self._database.remove_song(path):  # type: ignore[union-attr]
                 removed += 1
-        if removed > 0:
-            self._database.save()  # type: ignore[union-attr]
+        not_saved = self._save_changes(removed)
 
         self.remove_btn.setEnabled(True)
-        self.remove_status.setText(f"Removed {removed} entries")
+        self.remove_status.setText(f"Removed {removed} entries" + not_saved)
         self._tracks = list(self._database.iter_songs()) if self._database else []
         self.database_changed.emit()
 
@@ -483,12 +490,7 @@ class FilesPanel(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        from vdj_manager.core.backup import BackupManager
-
-        try:
-            BackupManager().create_backup(self._database.db_path, label="pre_remap")
-        except Exception as e:
-            QMessageBox.warning(self, "Backup Failed", str(e))
+        if not ready_to_write(self, self._database, "pre_remap"):
             return
 
         self.remap_apply_btn.setEnabled(False)
@@ -514,12 +516,11 @@ class FilesPanel(QWidget):
             except Exception:
                 failed += 1
 
-        if remapped > 0:
-            self._database.save()  # type: ignore[union-attr]
+        not_saved = self._save_changes(remapped)
 
         self.remap_apply_btn.setEnabled(True)
         self.remap_status.setText(
-            f"Remapped {remapped}, skipped {result.get('skipped', 0)}, " f"failed {failed}"
+            f"Remapped {remapped}, skipped {result.get('skipped', 0)}, failed {failed}" + not_saved
         )
         self._tracks = list(self._database.iter_songs()) if self._database else []
         self.database_changed.emit()

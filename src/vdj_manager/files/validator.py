@@ -1,5 +1,6 @@
 """File validation utilities."""
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -8,8 +9,44 @@ from ..config import AUDIO_EXTENSIONS, NON_AUDIO_EXTENSIONS
 from ..core.models import Song
 
 
+def volume_root(path: str) -> str | None:
+    """Return ``/Volumes/<name>`` for paths on an external macOS volume."""
+    parts = path.split("/")
+    if len(parts) > 2 and parts[1] == "Volumes" and parts[2]:
+        return f"/Volumes/{parts[2]}"
+    return None
+
+
 class FileValidator:
-    """Validates files and detects non-audio entries."""
+    """Validates files and detects non-audio entries.
+
+    A file on an external volume that is not mounted is *offline*, not
+    missing: unplugging a drive must never make its tracks removable.
+    """
+
+    def __init__(self) -> None:
+        self._mounted: dict[str, bool] = {}
+
+    def is_offline(self, path: str) -> bool:
+        """True when ``path`` is on an external volume that is not mounted."""
+        root = volume_root(path)
+        if root is None:
+            return False
+        if root not in self._mounted:
+            self._mounted[root] = os.path.ismount(root)
+        return not self._mounted[root]
+
+    @property
+    def offline_volumes(self) -> list[str]:
+        """Unmounted volumes seen so far."""
+        return sorted(root for root, mounted in self._mounted.items() if not mounted)
+
+    def offline_note(self, count: int) -> str:
+        """Sentence for the user about ``count`` tracks left alone."""
+        return (
+            f"{count} tracks are on a drive that is not connected "
+            f"({', '.join(self.offline_volumes)}) and were left alone."
+        )
 
     @staticmethod
     def _get_extension(path: str) -> str:
@@ -87,14 +124,20 @@ class FileValidator:
         return result
 
     def find_missing_files(self, songs: Iterator[Song]) -> list[Song]:
-        """Find songs with missing files."""
-        missing = []
+        """Find songs with missing files (tracks on unmounted volumes are skipped)."""
+        return self.split_missing(songs)[0]
+
+    def split_missing(self, songs: Iterator[Song]) -> tuple[list[Song], list[Song]]:
+        """Return (missing, offline) songs among local paths."""
+        missing, offline = [], []
         for song in songs:
             if song.is_windows_path or song.is_netsearch:
                 continue
-            if not self.file_exists(song.file_path):
+            if self.is_offline(song.file_path):
+                offline.append(song)
+            elif not self.file_exists(song.file_path):
                 missing.append(song)
-        return missing
+        return missing, offline
 
     def find_non_audio_entries(self, songs: Iterator[Song]) -> list[Song]:
         """Find songs that are not audio files."""
@@ -122,6 +165,7 @@ class FileValidator:
         categories: dict[str, Any] = {
             "audio_exists": [],
             "audio_missing": [],
+            "audio_offline": [],
             "non_audio": [],
             "windows_paths": [],
             "netsearch": [],
@@ -141,7 +185,9 @@ class FileValidator:
             elif self.is_non_audio_file(song.file_path):
                 categories["non_audio"].append(song)
             elif self.is_audio_file(song.file_path):
-                if self.file_exists(song.file_path):
+                if self.is_offline(song.file_path):
+                    categories["audio_offline"].append(song)
+                elif self.file_exists(song.file_path):
                     categories["audio_exists"].append(song)
                 else:
                     categories["audio_missing"].append(song)
@@ -176,6 +222,8 @@ class FileValidator:
             "total": len(songs),
             "audio_valid": len(categories["audio_exists"]),
             "audio_missing": len(categories["audio_missing"]),
+            "audio_offline": len(categories["audio_offline"]),
+            "offline_volumes": self.offline_volumes,
             "non_audio": len(categories["non_audio"]),
             "windows_paths": len(categories["windows_paths"]),
             "netsearch": len(categories["netsearch"]),

@@ -210,6 +210,12 @@ def db_validate(db_choice: str, verbose: bool):
         str(report["audio_missing"]),
         "[red]✗[/red]" if report["audio_missing"] > 0 else "[green]✓[/green]",
     )
+    if report["audio_offline"]:
+        table.add_row(
+            f"Audio files (drive not connected: {', '.join(report['offline_volumes'])})",
+            str(report["audio_offline"]),
+            "[yellow]![/yellow]",
+        )
     table.add_row(
         "Non-audio entries",
         str(report["non_audio"]),
@@ -293,7 +299,9 @@ def db_clean(non_audio: bool, missing: bool, dry_run: bool, db_choice: str):
         console.print(f"Found {len(non_audio_songs)} non-audio entries")
 
     if missing:
-        missing_songs = validator.find_missing_files(db.iter_songs())
+        missing_songs, offline = validator.split_missing(db.iter_songs())
+        if offline:
+            console.print(f"[yellow]{validator.offline_note(len(offline))}[/yellow]")
         # Avoid duplicates
         existing_paths = {s.file_path for s in to_remove}
         for song in missing_songs:
@@ -455,7 +463,9 @@ def files_remove(missing: bool, dry_run: bool, db_choice: str):
     db = get_database(path)
     validator = FileValidator()
 
-    to_remove = validator.find_missing_files(db.iter_songs())
+    to_remove, offline = validator.split_missing(db.iter_songs())
+    if offline:
+        console.print(f"[yellow]{validator.offline_note(len(offline))}[/yellow]")
 
     if not to_remove:
         console.print("[green]No entries to remove[/green]")
@@ -757,8 +767,9 @@ def analyze_features(
     from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
     from .analysis.batch_runner import RunGuards, run_tracks
     from .analysis.feature_store import analyze_features_single, find_uncached
-    from .analysis.run_guards import CooldownScheduler, volume_root
+    from .analysis.run_guards import CooldownScheduler
     from .analysis.track_filter import top_level_folder
+    from .files.validator import volume_root
 
     db = _open_db(db_choice)
     if db is None:

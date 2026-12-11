@@ -28,6 +28,12 @@ def _isolated_labels(tmp_path, monkeypatch):
     monkeypatch.setattr("vdj_manager.analysis.labels.LABELS_DB", tmp_path / "labels.db")
 
 
+@pytest.fixture(autouse=True)
+def _virtualdj_closed(monkeypatch):
+    """Saves refuse while VirtualDJ is open; tests must not depend on that."""
+    monkeypatch.setattr("vdj_manager.core.database.virtualdj_running", lambda: False)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _isolated_qsettings(tmp_path_factory):
     """Keep QSettings (e.g. the last database source) out of the user's prefs."""
@@ -82,6 +88,12 @@ def pytest_sessionfinish(session, exitstatus):
     if app is None:
         return
     if isinstance(app, QApplication):
+        # Closing a main window may ask about running workers or unsaved
+        # changes left behind by a test: a real modal dialog would hang here.
+        from PySide6.QtWidgets import QMessageBox
+
+        for name in ("question", "warning", "information", "critical"):
+            setattr(QMessageBox, name, lambda *a, **k: QMessageBox.StandardButton.Yes)
         for widget in QApplication.topLevelWidgets():
             widget.close()
             widget.deleteLater()
