@@ -93,6 +93,23 @@ _NEIGHBOURS = 5  # seeds averaged for familiarity
 # ---------------------------------------------------------------------------
 
 
+def read_vdjfolder_paths(list_file: Path) -> list[str]:
+    """Song paths of a VirtualDJ ``.vdjfolder`` list ([] if unreadable)."""
+    from lxml import etree
+
+    try:
+        root = etree.parse(str(list_file)).getroot()
+    except (OSError, etree.XMLSyntaxError) as e:
+        logger.warning("Skipping unreadable list %s: %s", list_file, e)
+        return []
+    return [p for p in (s.get("path") for s in root.iter("song")) if p]
+
+
+def user2_words(song: Song) -> set[str]:
+    """Lower-cased User2 words (hashtags) of a song."""
+    return {w.lower() for w in ((song.tags.user2 or "") if song.tags else "").split()}
+
+
 def read_seed_folder(
     folder: Path, lists: tuple[str, ...] = ELEMENT_RULES["seed_lists"]
 ) -> dict[str, list[str]]:
@@ -101,8 +118,6 @@ def read_seed_folder(
     Only lists whose file name starts with one of ``lists`` count. A path
     seeded for more than one element is dropped (ambiguous).
     """
-    from lxml import etree
-
     found: dict[str, set[str]] = {e: set() for e in ELEMENT_NAMES}
     for sub in sorted(folder.glob("*.subfolders")):
         element = next((e for e in ELEMENT_NAMES if e in sub.name.lower()), None)
@@ -111,13 +126,7 @@ def read_seed_folder(
         for list_file in sorted(sub.glob("*.vdjfolder")):
             if not list_file.name.startswith(lists):
                 continue
-            try:
-                root = etree.parse(str(list_file)).getroot()
-            except etree.XMLSyntaxError as e:
-                logger.warning("Skipping unreadable seed list %s: %s", list_file, e)
-                continue
-            paths = (s.get("path") for s in root.iter("song"))
-            found[element].update(path_key(p) for p in paths if p)
+            found[element].update(path_key(p) for p in read_vdjfolder_paths(list_file))
     shared = {p for e in found for p in found[e] if sum(p in found[o] for o in found) > 1}
     return {e: sorted(paths - shared) for e, paths in found.items()}
 
@@ -154,17 +163,36 @@ def load_seeds(
     return seeds
 
 
-def seeds_fingerprint(seeds: dict[str, list[str]]) -> str:
-    blob = json.dumps({e: sorted(p) for e, p in seeds.items()}, sort_keys=True)
+NO_ELEMENT = "none"  # label: the track has no element (a negative example)
+
+
+def training_labels(
+    seeds: dict[str, list[str]],
+    answers: dict[str, str] | None = None,
+    candidates: list[tuple[Song, str]] | None = None,
+) -> dict[str, str]:
+    """``path_key(local path) -> element or "none"`` from the seed lists,
+    overridden by labeling answers (keyed by database path)."""
+    labels = {p: e for e, paths in seeds.items() for p in paths}
+    if answers and candidates:
+        local_of = {song.file_path: local for song, local in candidates}
+        for db_path, value in answers.items():
+            if db_path in local_of and (value in ELEMENT_NAMES or value == NO_ELEMENT):
+                labels[path_key(local_of[db_path])] = value
+    return labels
+
+
+def labels_fingerprint(labels: dict[str, str]) -> str:
+    blob = json.dumps(sorted(labels.items()))
     return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
 
-def model_key(models: list[str], seeds: dict[str, list[str]]) -> tuple[str, str, str]:
-    """Calibration key: a model or seed change forces a refit."""
+def model_key(models: list[str], labels: dict[str, str]) -> tuple[str, str, str]:
+    """Calibration key: a model, seed or label change forces a refit."""
     return (
         ELEMENTS_VERSION,
         FEATURES_ANALYSIS_TYPE,
-        f"{models_fingerprint(models)}:{seeds_fingerprint(seeds)}",
+        f"{models_fingerprint(models)}:{labels_fingerprint(labels)}",
     )
 
 
@@ -350,7 +378,7 @@ class ElementModel:
 
 def fit_elements(
     inputs: dict[str, TrackInput],
-    seeds: dict[str, list[str]],
+    labels: dict[str, str],
     energies: dict[str, int | None],
     features_version: str,
     models: list[str],
@@ -359,24 +387,28 @@ def fit_elements(
     folds: int = 5,
     seed: int = 0,
 ) -> ElementModel:
-    """Train on seeded tracks; calibrate scores, cuts and tiers on all tracks."""
-    label_of = {p: i for i, e in enumerate(ELEMENT_NAMES) for p in seeds.get(e, [])}
-    seeded = {p: label_of.get(path_key(p)) for p in inputs}
-    train_paths = [p for p, label in seeded.items() if label is not None]
-    labels = np.array([seeded[p] for p in train_paths], dtype=int)
-    counts = np.bincount(labels, minlength=len(ELEMENT_NAMES))
+    """Train on labeled tracks (``path_key -> element | "none"``; a "none"
+    row is a negative for every element); calibrate on all tracks."""
+    code = {e: i for i, e in enumerate(ELEMENT_NAMES)} | {NO_ELEMENT: -1}
+    found = {p: code.get(labels.get(path_key(p), ""), None) for p in inputs}
+    train_paths = [p for p, c in found.items() if c is not None]
+    classes = np.array([found[p] for p in train_paths], dtype=int)
+    counts = np.bincount(classes[classes >= 0], minlength=len(ELEMENT_NAMES))
     if counts.min() < 2 * folds:
         have = dict(zip(ELEMENT_NAMES, counts.tolist()))
         raise ValueError(f"Need at least {2 * folds} seed tracks per element, got {have}")
 
     train = [inputs[p] for p in train_paths]
     keys, emb_dim, z, center, scale = standardised_design(train)
-    y = np.eye(len(ELEMENT_NAMES))[labels]
+    y = np.zeros((len(classes), len(ELEMENT_NAMES)))
+    has_element = classes >= 0
+    y[has_element, classes[has_element]] = 1.0
 
-    # Alpha by k-fold CV accuracy.
+    # Alpha by k-fold CV accuracy on the element-labeled rows.
     gram = z.T @ z
-    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed)
-    accuracy = (oof.argmax(axis=2) == labels).mean(axis=1)
+    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed)[:, has_element]
+    element_classes = classes[has_element]
+    accuracy = (oof.argmax(axis=2) == element_classes).mean(axis=1)
     best = int(np.argmax(accuracy))
     pred_cv = oof[best].argmax(axis=1)
 
@@ -386,7 +418,7 @@ def fit_elements(
     model = ElementModel(
         version=ELEMENTS_VERSION,
         features_version=features_version,
-        models_fp=model_key(models, seeds)[2],
+        models_fp=model_key(models, labels)[2],
         keys=keys,
         emb_dim=emb_dim,
         center=[float(v) for v in center],
@@ -399,10 +431,11 @@ def fit_elements(
         cv={
             "accuracy": round(float(accuracy[best]), 3),
             "recall": {
-                e: round(float(np.mean(pred_cv[labels == i] == i)), 3)
+                e: round(float(np.mean(pred_cv[element_classes == i] == i)), 3)
                 for i, e in enumerate(ELEMENT_NAMES)
             },
             "seeds": dict(zip(ELEMENT_NAMES, counts.tolist())),
+            "negatives": int((~has_element).sum()),
             "folds": folds,
         },
     )
@@ -412,7 +445,11 @@ def fit_elements(
     paths = list(inputs)
     everyone = [inputs[p] for p in paths]
     model.n_tracks = len(everyone)
-    seed_vectors = [e for e in (_embedding(inp, emb_dim) for inp in train) if e is not None]
+    seed_vectors = [
+        e
+        for e in (_embedding(inp, emb_dim) for inp, ok in zip(train, has_element) if ok)
+        if e is not None
+    ]
     model.seed_embeddings = [encode_embedding(v) for v in _unit(np.stack(seed_vectors))]
     familiar = model.familiarity(everyone)
     model.unfamiliar_cut = float(np.quantile(familiar, rules["unfamiliar_share"]))
@@ -450,8 +487,29 @@ def fit_elements(
 
 def has_element_tag(song: Song) -> bool:
     """True when User2 already holds any element hashtag (any case)."""
-    words = {w.lower() for w in ((song.tags.user2 or "") if song.tags else "").split()}
+    words = user2_words(song)
     return any(f"#{e}" in words for e in ELEMENT_NAMES)
+
+
+def current_model(
+    candidates: list[tuple[Song, str]],
+    history: TagHistory,
+    cache,
+    models: list[str],
+    labels: dict[str, str],
+    *,
+    recalibrate: bool = False,
+) -> tuple[ElementModel, int, bool, dict[str, TrackInput]]:
+    """``(model, model_id, newly_fitted, inputs of every candidate)``: the
+    stored model for these labels, fitted and stored if missing."""
+    inputs = load_inputs(cache, [local for _, local in candidates], with_mik=False)
+    stored = None if recalibrate else history.latest_calibration(model_key(models, labels))
+    if stored:
+        return ElementModel.from_dict(stored[1]), stored[0], False, inputs
+    energies = {local: song.energy for song, local in candidates}
+    model = fit_elements(inputs, labels, energies, FEATURES_ANALYSIS_TYPE, models)
+    model_id = history.save_calibration(model.key(), model.n_tracks, model.to_dict())
+    return model, model_id, True, inputs
 
 
 def prepare_elements(
@@ -460,24 +518,32 @@ def prepare_elements(
     history: TagHistory,
     cache,
     models: list[str],
-    seeds: dict[str, list[str]],
+    labels: dict[str, str],
     *,
     recalibrate: bool = False,
 ) -> VocabRun:
     """Reuse the stored model for this key or fit one on every candidate;
-    tag and plan the tracks in ``scope``."""
-    energies = {local: song.energy for song, local in candidates}
-    stored = None if recalibrate else history.latest_calibration(model_key(models, seeds))
-    if stored:
-        model_id, model, newly = stored[0], ElementModel.from_dict(stored[1]), False
-        inputs = load_inputs(cache, [local for _, local in scope], with_mik=False)
-    else:
-        all_inputs = load_inputs(cache, [local for _, local in candidates], with_mik=False)
-        model = fit_elements(all_inputs, seeds, energies, FEATURES_ANALYSIS_TYPE, models)
-        model_id = history.save_calibration(model.key(), model.n_tracks, model.to_dict())
-        newly = True
-        in_scope = {local for _, local in scope}
-        inputs = {p: v for p, v in all_inputs.items() if p in in_scope}
-    tagged = model.assign(inputs, energies)
+    tag and plan the tracks in ``scope``. ``labels`` from :func:`training_labels`."""
+    model, model_id, newly, all_inputs = current_model(
+        candidates, history, cache, models, labels, recalibrate=recalibrate
+    )
+    in_scope = {local for _, local in scope}
+    inputs = {p: v for p, v in all_inputs.items() if p in in_scope}
+    tagged = model.assign(inputs, {local: song.energy for song, local in candidates})
     plans = plan_tracks(scope, tagged, ELEMENTS_VOCAB.name, history)
     return VocabRun(ELEMENTS_VOCAB, models, 1.0, model, model_id, newly, len(inputs), plans)
+
+
+def cv_predictions(
+    inputs: dict[str, TrackInput], labels: dict[str, str], alpha: float, folds: int = 5
+) -> dict[str, str]:
+    """Cross-validated element for every element-labeled input path (what the
+    model says about each labeled track when it did not train on it)."""
+    paths = [p for p in inputs if labels.get(path_key(p)) in ELEMENT_NAMES]
+    if len(paths) < folds:
+        return {}
+    classes = np.array([ELEMENT_NAMES.index(labels[path_key(p)]) for p in paths])
+    _, _, z, _, _ = standardised_design([inputs[p] for p in paths])
+    y = np.eye(len(ELEMENT_NAMES))[classes]
+    oof = ridge_oof(z, y, z.T @ z, [alpha], folds, 0)[0]
+    return {p: ELEMENT_NAMES[i] for p, i in zip(paths, oof.argmax(axis=1).tolist())}

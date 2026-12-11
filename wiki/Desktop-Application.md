@@ -91,6 +91,13 @@ The Player tab provides a full-featured audio player:
 
 **Prerequisites:** VLC media player must be installed. The player gracefully degrades when VLC is not found (controls disabled, rest of app works normally).
 
+### Labeling Panel
+
+The Labeling tab answers label tasks track by track to fine-tune the
+models (Elements, any hashtag, any VirtualDJ list): option keys 1–9, S to
+skip, Backspace to go back, Space to play/pause, J to jump. See
+[Audio Analysis → Labeling](Audio-Analysis#labeling-fine-tuning-the-models).
+
 ## Pause and Resume
 
 One of the key features of the desktop app is the ability to pause long-running operations and resume them later, even after closing the application.
@@ -131,6 +138,8 @@ When incomplete tasks exist, a dialog appears on startup:
 | Ctrl+4 | Switch to Analysis tab |
 | Ctrl+5 | Switch to Export tab |
 | Ctrl+6 | Switch to Player tab |
+| Ctrl+7 | Switch to Workflow tab |
+| Ctrl+8 | Switch to Labeling tab |
 | Space | Play/Pause |
 | Ctrl+Right | Next track |
 | Ctrl+Left | Previous track |

@@ -71,6 +71,12 @@ A 60px always-visible bar at the bottom of all tabs provides:
 - Volume control
 - "Expand" button to switch to the full Player tab
 
+### Tracks on the External Drive
+
+Databases that store Windows paths (`D:/...`, e.g. the MyNVMe database)
+play the matching local file on the external drive; ratings, cues and play
+counts still go to the track's database entry.
+
 ## Architecture
 
 The player uses a 3-layer architecture:

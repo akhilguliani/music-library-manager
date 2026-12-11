@@ -90,10 +90,10 @@ class TestMainWindow:
 
         assert isinstance(main_window._sidebar, SidebarWidget)
 
-    def test_main_window_has_seven_panels(self, main_window):
-        """Test that main window has all seven panels registered."""
+    def test_main_window_has_eight_panels(self, main_window):
+        """Test that main window has all eight panels registered."""
         names = main_window._navigation.panel_names()
-        assert len(names) == 7
+        assert len(names) == 8
         assert names == [
             "Database",
             "Normalization",
@@ -102,6 +102,7 @@ class TestMainWindow:
             "Export",
             "Player",
             "Workflow",
+            "Labeling",
         ]
 
     def test_main_window_has_menu_bar(self, main_window):

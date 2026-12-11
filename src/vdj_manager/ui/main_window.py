@@ -27,6 +27,7 @@ from vdj_manager.ui.widgets.command_palette import CommandItem, CommandPalette
 from vdj_manager.ui.widgets.database_panel import DatabasePanel
 from vdj_manager.ui.widgets.export_panel import ExportPanel
 from vdj_manager.ui.widgets.files_panel import FilesPanel
+from vdj_manager.ui.widgets.labeling_panel import LabelingPanel
 from vdj_manager.ui.widgets.mini_player import MiniPlayer
 from vdj_manager.ui.widgets.normalization_panel import NormalizationPanel
 from vdj_manager.ui.widgets.player_panel import PlayerPanel
@@ -98,6 +99,7 @@ class MainWindow(QMainWindow):
         self._create_export_tab()
         self._create_player_tab()
         self._create_workflow_tab()
+        self._create_labeling_tab()
 
     def _create_database_tab(self) -> None:
         """Create the database overview tab."""
@@ -138,6 +140,10 @@ class MainWindow(QMainWindow):
         self.workflow_panel = WorkflowPanel()
         self.workflow_panel.database_changed.connect(self._on_workflow_database_changed)
 
+    def _create_labeling_tab(self) -> None:
+        """Create the labeling tab (answers fine-tune the models)."""
+        self.labeling_panel = LabelingPanel(self._playback_bridge)
+
     def _setup_navigation(self) -> None:
         """Set up the SidebarNavigationProvider with section groupings."""
         self._navigation = SidebarNavigationProvider(self._sidebar, self._panel_stack)
@@ -149,6 +155,7 @@ class MainWindow(QMainWindow):
             ("Export", "\u2197", "Ctrl+5", self.export_panel),
             ("Player", "\u25b6", "Ctrl+6", self.player_panel),
             ("Workflow", "\u26a1", "Ctrl+7", self.workflow_panel),
+            ("Labeling", "\u270e", "Ctrl+8", self.labeling_panel),
         ]
         for name, icon, shortcut, panel in panels:
             self._navigation.register_panel(NavigationItem(name, icon, shortcut, panel))
@@ -156,7 +163,7 @@ class MainWindow(QMainWindow):
         self._sidebar.set_sections(
             [
                 ("Library", ["Database"]),
-                ("Tools", ["Normalization", "Files", "Analysis", "Export"]),
+                ("Tools", ["Normalization", "Files", "Analysis", "Export", "Labeling"]),
                 ("Player", ["Player", "Workflow"]),
             ]
         )
@@ -202,6 +209,9 @@ class MainWindow(QMainWindow):
             ),
             CommandItem(
                 "Workflow", "Ctrl+7", "Navigation", lambda: self._navigation.navigate_to("Workflow")
+            ),
+            CommandItem(
+                "Labeling", "Ctrl+8", "Navigation", lambda: self._navigation.navigate_to("Labeling")
             ),
             # Database operations
             CommandItem(
@@ -337,6 +347,7 @@ class MainWindow(QMainWindow):
             ("&Export", "Ctrl+5", "Export"),
             ("&Player", "Ctrl+6", "Player"),
             ("&Workflow", "Ctrl+7", "Workflow"),
+            ("&Labeling", "Ctrl+8", "Labeling"),
         ]
         for label, shortcut, panel_name in view_panels:
             action = QAction(label, self)
@@ -404,7 +415,12 @@ class MainWindow(QMainWindow):
 
         # Update all panels with database
         self.normalization_panel.set_database(database, tracks)
-        for panel in (self.files_panel, self.analysis_panel, self.export_panel):
+        for panel in (
+            self.files_panel,
+            self.analysis_panel,
+            self.export_panel,
+            self.labeling_panel,
+        ):
             if hasattr(panel, "set_database"):
                 panel.set_database(database)
         self.workflow_panel.set_database(database, tracks)

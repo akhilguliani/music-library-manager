@@ -569,9 +569,11 @@ def files_remap(
             backup_mgr = BackupManager()
             backup_mgr.create_backup(path, label="pre_remap")
 
+        from .analysis.labels import LabelStore
         from .analysis.tag_history import TagHistory
 
         tag_history = TagHistory()  # tool-owned tags follow renamed paths
+        labels = LabelStore()  # and so do the user's labels
         remapped = 0
         failed = 0
 
@@ -586,6 +588,7 @@ def files_remap(
                 if db.remap_path(old_path, new_path):
                     remapped += 1
                     tag_history.remap_path(old_path, new_path)
+                    labels.remap_path(old_path, new_path)
                 else:
                     failed += 1
 
@@ -1197,7 +1200,9 @@ def analyze_elements(
         has_element_tag,
         load_seeds,
         prepare_elements,
+        training_labels,
     )
+    from .analysis.labels import LabelStore
     from .analysis.model_suite import ModelSuite
     from .analysis.tag_history import TagHistory
     from .analysis.track_filter import narrow_tracks
@@ -1215,6 +1220,9 @@ def analyze_elements(
     except (OSError, ValueError) as e:
         console.print(f"[red]Cannot read element seeds: {e}[/red]")
         raise SystemExit(1) from e
+    answers = LabelStore().answers_by_source("elements")
+    if answers:
+        console.print(f"Using {len(answers)} element labels from the Labeling tab")
     history = TagHistory()
     try:
         run = prepare_elements(
@@ -1223,7 +1231,7 @@ def analyze_elements(
             history,
             AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
             ModelSuite().required_models(),
-            seeds,
+            training_labels(seeds, answers, candidates),
             recalibrate=recalibrate or reseed,
         )
     except ValueError as e:

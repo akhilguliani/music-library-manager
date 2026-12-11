@@ -23,6 +23,12 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_labels(tmp_path, monkeypatch):
+    """Never let a test touch the user's real labels database."""
+    monkeypatch.setattr("vdj_manager.analysis.labels.LABELS_DB", tmp_path / "labels.db")
+
+
+@pytest.fixture(autouse=True)
 def _qt_cleanup():
     """Clean up Qt state after each test to prevent cross-test segfaults.
 

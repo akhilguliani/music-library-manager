@@ -42,7 +42,7 @@ def setup(tmp_path):
     db_file.write_text("<VirtualDJ_Database/>")
     seen_scopes = []
 
-    def fake_prepare(candidates, scope, history, cache, models, seeds, *, recalibrate):
+    def fake_prepare(candidates, scope, history, cache, models, labels, *, recalibrate):
         seen_scopes.append(([s.file_path for s, _ in scope], recalibrate))
         plans = [
             TrackPlan(

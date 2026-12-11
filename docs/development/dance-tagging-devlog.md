@@ -17,6 +17,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | 3 | Dance mood vocabulary, per-class thresholds | Applied (run #1) |
 | 4 | Elements (`analyze elements`) + GUI sub-tab | Applied (run #3, `elements-v2`); GUI sub-tab pending |
 | 5 | VirtualDJ nested folder export | Filter folders applied (`export folders`); ordered play lists + style split after Phase 6 |
+| — | Labeling tab (generic label tasks; Elements trains on answers) | Done |
 | 6 | Label-trained classifiers on cached EffNet embeddings (style, set moment, valence/speech, personal tags) | Planned (user-approved 2026-11-29) |
 
 ## Decisions
@@ -424,6 +425,26 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   Genre field is very learnable (zouk 0.91, kizomba 0.95): build it next.
 - The user's `#HighEnergy`/`#Tribal` don't match our drive/percussive but
   are learnable from sound (0.69/0.83) → personal-tag models pay off.
+
+### Labeling tab (2026-12-10)
+- User choice: a Labeling tab, generic for any label we fine-tune on.
+- `LabelStore` (`~/.vdj_manager/labels.db`): tasks (question + options +
+  source), queues, answers. Queue builders: Elements review (CV
+  disagreements: 191 on the real seeds), close calls (Water/Wind), outliers
+  ("is it really Wind?": surfaces old Bollywood songs), hashtag yes/no check
+  (tags hidden), hashtag suggestions (embedding ridge), any VDJ list.
+  Building any queue on the real library takes < 3 s.
+- Elements now trains on seeds + answers; "none" answers are negatives.
+- Bugs found by rendering the real panel: old option buttons stayed on
+  screen after switching tasks; list progress didn't update when a task
+  was opened directly. Both fixed with tests.
+- `/simplify` found that playback had a deeper bug: the player never
+  resolved `D:/` paths, so MyNVMe tracks couldn't play anywhere in the app.
+  The engine now resolves the local file at load (the track keeps its
+  database path for play counts and ratings) and takes a start position,
+  replacing a seek timer in the panel.
+- Refactor check: `analyze elements` preview after the change: 0 of 15,195
+  tracks would change.
 
 ## Resume checkpoint (2026-11-29 14:00)
 

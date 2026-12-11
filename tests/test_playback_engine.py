@@ -354,3 +354,33 @@ class TestPlaybackEngineVLC:
             mock_player.stop.assert_called_once()
             mock_player.release.assert_called_once()
             mock_instance.release.assert_called_once()
+
+    def test_play_resolves_windows_path_and_start_time(self):
+        """D:/ database paths open the local copy; the track keeps its db path."""
+        mock_vlc = MagicMock()
+        mock_instance = MagicMock()
+        mock_vlc.Instance.return_value = mock_instance
+        mock_vlc.EventType.MediaPlayerEndReached = "end_reached"
+        media = mock_instance.media_new.return_value
+        mock_player = mock_instance.media_player_new.return_value
+        mock_player.get_time.return_value = 0
+        mock_player.get_length.return_value = 200_000
+
+        with (
+            patch.dict("sys.modules", {"vlc": mock_vlc}),
+            patch(
+                "vdj_manager.analysis.track_filter.TrackResolver.local_path",
+                side_effect=lambda p: "/Volumes/MyNVMe/a.mp3" if p == "D:/a.mp3" else None,
+            ),
+        ):
+            engine = PlaybackEngine()
+            engine.initialize()
+            engine.play(TrackInfo(file_path="D:/a.mp3", duration_s=200.0, start_s=60.0))
+            mock_instance.media_new.assert_called_with("/Volumes/MyNVMe/a.mp3")
+            media.add_option.assert_called_once_with(":start-time=60.0")
+            assert engine.current_track.file_path == "D:/a.mp3"
+            media.add_option.reset_mock()
+            engine.play(TrackInfo(file_path="/missing.mp3"))
+            mock_instance.media_new.assert_called_with("/missing.mp3")  # unresolved: as is
+            media.add_option.assert_not_called()
+            engine.shutdown()

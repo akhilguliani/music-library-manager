@@ -59,9 +59,9 @@ class TestMainWindowIntegration:
         # Export panel gets database
         assert window.export_panel._database is mock_db
 
-    def test_panel_count_is_seven(self, qapp):
+    def test_panel_count_is_eight(self, qapp):
         window = MainWindow()
-        assert len(window._navigation.panel_names()) == 7
+        assert len(window._navigation.panel_names()) == 8
 
     def test_panel_names_correct(self, qapp):
         window = MainWindow()
@@ -73,6 +73,7 @@ class TestMainWindowIntegration:
             "Export",
             "Player",
             "Workflow",
+            "Labeling",
         ]
 
     def test_workflow_database_changed_refreshes_panels(self, qapp):

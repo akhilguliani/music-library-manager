@@ -16,6 +16,7 @@ from vdj_manager.analysis.elements import (
     model_key,
     prepare_elements,
     read_seed_folder,
+    training_labels,
 )
 from vdj_manager.analysis.energy_scale import TrackInput
 from vdj_manager.analysis.tag_history import TagHistory
@@ -50,7 +51,12 @@ def _library(n: int = 400, seed: int = 0):
 @pytest.fixture(scope="module")
 def fitted():
     inputs, energies, truth, seeds = _library()
-    return inputs, energies, truth, fit_elements(inputs, seeds, energies, "features:v2", ["m"])
+    return (
+        inputs,
+        energies,
+        truth,
+        fit_elements(inputs, training_labels(seeds), energies, "features:v2", ["m"]),
+    )
 
 
 def test_fit_learns_the_seeded_elements(fitted):
@@ -134,15 +140,40 @@ def test_too_few_seeds_raises():
     inputs, energies, _, seeds = _library()
     seeds["wind"] = seeds["wind"][:3]
     with pytest.raises(ValueError, match="seed tracks per element"):
-        fit_elements(inputs, seeds, energies, "features:v2", ["m"])
+        fit_elements(inputs, training_labels(seeds), energies, "features:v2", ["m"])
 
 
-def test_model_key_changes_with_seeds_and_models():
-    a = {"earth": ["/a"], "water": [], "fire": [], "wind": []}
-    b = {"earth": ["/b"], "water": [], "fire": [], "wind": []}
-    assert model_key(["m"], a) != model_key(["m"], b)
+def test_model_key_changes_with_labels_and_models():
+    a = {"/a": "earth"}
+    assert model_key(["m"], a) != model_key(["m"], {"/a": "water"})
+    assert model_key(["m"], a) != model_key(["m"], {**a, "/b": "none"})
     assert model_key(["m"], a) != model_key(["n"], a)
-    assert model_key(["m"], a) == model_key(["m"], {**a})
+    assert model_key(["m"], a) == model_key(["m"], dict(a))
+
+
+def test_training_labels_answers_override_seeds():
+    seeds = {"earth": ["/m/a.mp3", "/m/b.mp3"], "water": [], "fire": [], "wind": []}
+    candidates = [(_song(1), "/m/a.mp3"), (_song(2), "/m/b.mp3"), (_song(3), "/m/c.mp3")]
+    answers = {"D:/m/1.mp3": "wind", "D:/m/2.mp3": "none", "D:/m/3.mp3": "fire", "D:/x.mp3": "fire"}
+    assert training_labels(seeds, answers, candidates) == {
+        "/m/a.mp3": "wind",
+        "/m/b.mp3": "none",
+        "/m/c.mp3": "fire",
+    }
+    assert training_labels(seeds, {"D:/m/1.mp3": "maybe"}, candidates)["/m/a.mp3"] == "earth"
+
+
+def test_none_labels_are_negatives(fitted):
+    inputs, energies, truth, seeds = _library()
+    labels = training_labels(seeds)
+    wind = [p for p in inputs if truth[p] == "wind" and p not in labels][:40]
+    with_negatives = {**labels, **{p: "none" for p in wind}}
+    model = fit_elements(inputs, with_negatives, energies, "features:v2", ["m"])
+    base = fitted[3]
+    rows = [inputs[p] for p in wind]
+    wind_col = list(ELEMENT_NAMES).index("wind")
+    assert model.cv["negatives"] == 40
+    assert model._classifier(rows)[:, wind_col].mean() < base._classifier(rows)[:, wind_col].mean()
 
 
 # -- seeds -------------------------------------------------------------------
@@ -209,8 +240,12 @@ def test_prepare_reuses_model_and_keeps_hand_tags(tmp_path):
         "vdj_manager.analysis.elements.load_inputs",
         side_effect=lambda c, ps, **k: {p: inputs[p] for p in ps},
     ):
-        first = prepare_elements(candidates, candidates, history, None, ["m"], seeds)
-        again = prepare_elements(candidates, candidates[:10], history, None, ["m"], seeds)
+        first = prepare_elements(
+            candidates, candidates, history, None, ["m"], training_labels(seeds)
+        )
+        again = prepare_elements(
+            candidates, candidates[:10], history, None, ["m"], training_labels(seeds)
+        )
     assert first.newly_calibrated and not again.newly_calibrated
     assert again.calibration_id == first.calibration_id
     assert first.vocab.name == "elements"

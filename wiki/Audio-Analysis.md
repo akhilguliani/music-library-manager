@@ -235,6 +235,32 @@ tags (`#energetic`, `#bright`, ... ) are replaced once, on a track's first
 run. Hand tags, including hand-typed `#chill`, are never removed.
 `files remap` keeps the history in step with renamed paths.
 
+## Labeling (fine-tuning the models)
+
+The **Labeling** tab (Ctrl+8) asks you about one track at a time and stores
+your answers in `~/.vdj_manager/labels.db`. A task is a question, a set of
+answers and a queue of tracks; any kind of label works. Click **New…** and
+pick a source:
+
+| Source | What it asks | Answers used for |
+|--------|--------------|------------------|
+| Elements: review disagreements | tracks in your Elements lists the model disagrees with | element model training (move, keep or "none") |
+| Elements: close calls | tracks the model can barely split between two elements (e.g. Water vs Wind) | element model training |
+| Elements: is it really …? | tracks given an element that sound unlike every example of it | element model training ("none" = negative example) |
+| Hashtag: yes / no check | half tagged, half untagged tracks, tags hidden | measuring any User 2 tag (ours or yours) |
+| Hashtag: suggest more | untagged tracks that sound like your tagged ones | growing a personal tag (e.g. #HighEnergy) |
+| Any VirtualDJ list | a `.vdjfolder` list with your own answer options | stored for later models |
+
+Keys: **1–9** answer, **S** skip, **Backspace** back (re-answer), **Space**
+play/pause, **J** jump through the track (30% → 60% → 85%). Playback starts
+at 30% of the track and uses the local copy of `D:/` tracks. Progress is
+saved on every answer, so you can stop and resume any time.
+
+`vdj-manager analyze elements` trains on your Elements lists plus every
+Elements answer: an answer overrides the list, and "none" teaches the model
+what isn't an element. The model is re-fitted automatically when answers
+change. `files remap` carries answers over to the new paths.
+
 ## VirtualDJ Folders from Tags (Phase 5)
 
 `vdj-manager export folders` writes a `VDJ Manager Tags` folder to

@@ -78,28 +78,40 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+@contextmanager
+def sqlite_connection(db_path: Path) -> Iterator[sqlite3.Connection]:
+    """One transaction on ``db_path``; the connection is always closed
+    (``with conn`` alone only commits)."""
+    conn = sqlite3.connect(db_path, timeout=5)
+    conn.row_factory = sqlite3.Row
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def open_store(db_path: Path, schema: str) -> None:
+    """Create the parent folder and the schema (WAL journal)."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite_connection(db_path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(schema)
+
+
 class TagHistory:
     """SQLite-backed tag version history."""
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = Path(db_path) if db_path else TAG_HISTORY_DB
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        open_store(self.db_path, _SCHEMA)
         with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(_SCHEMA)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
             if "params" not in columns:  # databases created before run params
                 conn.execute("ALTER TABLE runs ADD COLUMN params TEXT")
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, timeout=5)
-        conn.row_factory = sqlite3.Row
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
+    def _connect(self):
+        return sqlite_connection(self.db_path)
 
     def _in_chunks(self, conn, sql: str, paths: list[str], *params) -> Iterator[sqlite3.Row]:
         for i in range(0, len(paths), 500):

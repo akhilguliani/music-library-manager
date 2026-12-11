@@ -71,6 +71,8 @@ ENERGY_SCALE_VERSION = "energy-v1"
 # Tag history (separate from the analysis cache so clearing caches never
 # loses it).
 TAG_HISTORY_DB = Path.home() / ".vdj_manager/tags.db"
+# User labels for fine-tuning (ground truth: never cleared with caches).
+LABELS_DB = Path.home() / ".vdj_manager/labels.db"
 
 # Pace: every scored track gets exactly one of these, from a single "drive"
 # score. Shares are the fraction of the library below/above the cut points.

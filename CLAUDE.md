@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1503 tests)
+pytest tests/ -v                    # Run all tests (1529 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -63,6 +63,8 @@ vdj_manager/
 │   ├── energy_scale.py    # Phase 2: ridge model features→MIK energy; spread/mik 1-10 scales; plan/apply Grouping
 │   ├── elements.py        # Phase 4: seed-trained ridge classifier + axes → element/tier/secondary User2 tags
 │   └── tag_history.py     # TagHistory: ~/.vdj_manager/tags.db (calibrations, runs, events, owned)
+│   ├── labels.py          # LabelStore: ~/.vdj_manager/labels.db (generic label tasks, queues, answers)
+│   ├── label_queues.py    # Queue builders (BUILDERS registry): element review/close calls/outliers, hashtag check/suggest, any VDJ list
 │   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
 ├── metadata/           # Online metadata layer (metadata:v1): identity + enrichment
 │   ├── matching.py     # TrackQuery, search variants (remix-aware), fuzzy score w/ duration, ISRC validation
@@ -96,6 +98,7 @@ vdj_manager/
         ├── export_panel.py        # Serato export, playlist/crate browser
         ├── player_panel.py        # Full player: waveform, queue, history, ratings, speed
         ├── mini_player.py         # Always-visible 60px bottom bar with transport controls
+        ├── labeling_panel.py      # Labeling tab: generic label tasks, option keys, playback at 30%
         ├── waveform_widget.py     # QPainter waveform with playhead + cue markers
         └── star_rating_widget.py  # Interactive 5-star rating widget
 ```
@@ -156,6 +159,13 @@ vdj_manager/
 - Seeds snapshotted to `~/.vdj_manager/element_seeds.json` (the folder will be rebuilt from our output; never retrain on it); `--reseed` re-reads; model key includes a seeds fingerprint
 - Tags `#<element> #<tier> [#<secondary>]`; weakest `none_share` and least seed-like `unfamiliar_share` (kNN cosine to seed embeddings stored in the model) get no element; tiers = energy thirds within the element; family `elements`, written via `vocab_tagging.plan_tracks`/`apply_run`
 
+**Labeling (fine-tuning):**
+- `LabelStore` keeps any task: `LabelTask(name, question, options, source)` + queue + answers (keyed by database path); `source["kind"]` says how answers are used (`elements`, `hashtag`, `custom`); `"skip"` is reserved
+- `label_queues.BUILDERS` registers builders (`fn(ctx: LabelContext, **params)`, `params` defaults, `choices`, `needs` = ""/"inputs"/"model"); the GUI dialog is generated from it; `needs="model"` loads `elements.current_model()` (stored-or-fit, shared with `prepare_elements`)
+- Elements trains on `training_labels(seeds, answers_by_source("elements"), candidates)`: answers override seed lists, `"none"` = negative for every element; model key includes `labels_fingerprint`, so new answers force a refit
+- `LabelStore` and `TagHistory` share `tag_history.sqlite_connection()` / `open_store()`
+- conftest redirects `labels.LABELS_DB` to tmp for every test; `files remap` calls `LabelStore().remap_path`
+
 **VDJ folder export (Phase 5):**
 - `export folders` writes filter folders (`<FilterFolder filter="exists = 1 and user 2 contains &quot;#tag&quot;" scope="database" />`) under `VDJ_FOLDERS_ROOT`; field is spelled `user 2` (verified in VDJ; `user2` matches nothing)
 - VDJ's own format: CRLF, container = `Name.vdjfolder` (`<VirtualFolder />`) + `Name.subfolders/`, display order from an `order` file (names, CRLF)
@@ -177,13 +187,13 @@ vdj_manager/
 - `PlaybackEngine` (pure Python, no Qt) → `PlaybackBridge` (Qt signals) → UI widgets
 - Engine uses callbacks/observer pattern, bridge converts to Qt Signals for thread safety
 - VLC graceful degradation: `engine.initialize()` returns False if VLC not found
-- `TrackInfo.from_song()` bridges Song model to player-specific dataclass
+- `TrackInfo.from_song()` bridges Song model to player-specific dataclass; `file_path` stays the database path (play counts, ratings, cues), `PlaybackEngine._media_path()` resolves `D:/` to the local file via `TrackResolver`; `TrackInfo.start_s` opens VLC at a position (`:start-time`)
 - Play count + last played updated on `track_finished` signal via `update_song_infos()`
 - Debounced save: `QTimer.singleShot(5000)` batches rapid changes during playback
 - WaveformCache (SQLite at `~/.vdj_manager/waveforms.db`) caches peak data
 
-**GUI Architecture (6 tabs):**
-- Database(0), Normalization(1), Files(2), Analysis(3), Export(4), Player(5)
+**GUI Architecture (8 panels):**
+- Database, Normalization, Files, Analysis, Export, Player, Workflow, Labeling (Ctrl+1..8)
 - `PausableWorker` for long operations with pause/resume (QMutex/QWaitCondition)
 - `PausableAnalysisWorker` for analysis workers with pause/resume/cancel and ProcessPoolExecutor batching
 - `SimpleWorker`/`ProgressSimpleWorker` for quick operations (backup, clean)
@@ -206,6 +216,7 @@ vdj_manager/
 ├── measurements.db     # SQLite cache for loudness measurements
 ├── analysis.db         # SQLite cache for energy/mood/MIK results + features:v2 vectors
 ├── tags.db             # Tag version history (calibrations, runs, events, owned tags) — not a cache
+├── labels.db           # Labeling tasks + your answers (training data) — not a cache
 ├── waveforms.db        # SQLite cache for waveform peak data
 ├── logs/               # Rotating log files (vdj_manager.log, 5MB max, 3 backups)
 └── lastfm_api_key      # Optional: Last.fm API key (alternative to LASTFM_API_KEY env var)
