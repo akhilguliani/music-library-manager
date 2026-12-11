@@ -259,6 +259,24 @@ Options:
   --local / --mynvme
 ```
 
+### `analyze elements`
+
+Element (Earth/Water/Fire/Wind) + tier + optional secondary element (Phase 4), written to `Tags/@User2`. Previews seed-list agreement, an element x tier table and random examples per element.
+
+```bash
+vdj-manager analyze elements [OPTIONS]
+
+Options:
+  --apply          Write element tags (default: preview)
+  --untagged       Only tracks without an element tag yet
+  --recalibrate    Refit from the seed snapshot and all cached tracks
+  --reseed         Re-read the Elements folder seed lists (implies --recalibrate)
+  --sample N / --seed N / --limit N
+  --examples N     Random examples per element (default 15)
+  --report PATH    Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
 ### `analyze tag-history`
 
 List tagging runs (vocabulary, features version, models, calibration, strictness, database), or every tag change for one track with `--track PATH`.

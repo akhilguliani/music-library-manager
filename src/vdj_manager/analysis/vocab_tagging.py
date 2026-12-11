@@ -1,7 +1,8 @@
 """Preview and apply a tag vocabulary to ``Tags/@User2`` (shared workflow).
 
-Used by ``analyze dance-tags`` and intended for the GUI and Phase 4
-elements: the caller only renders the preview and progress.
+Used by ``analyze dance-tags`` and ``analyze elements`` (which scores with
+its own model and reuses :func:`plan_tracks` / :func:`apply_run`). The
+caller only renders the preview and progress.
 
 ``prepare_run`` loads cached feature vectors, reuses or builds the
 calibration for the current (vocabulary, features, models) key, scores the
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..core.models import Song
 from .audio_features import FEATURES_ANALYSIS_TYPE
@@ -20,6 +22,9 @@ from .dance_vocab import Calibration, Scorer, TrackTags, Vocabulary, calibrate, 
 from .feature_store import load_cached_batch
 from .tag_history import TagHistory
 from .user2_tags import User2Plan, plan_user2
+
+if TYPE_CHECKING:
+    from .elements import ElementModel
 
 
 @dataclass
@@ -34,7 +39,7 @@ class VocabRun:
     vocab: Vocabulary
     models: list[str]
     strictness: float
-    calibration: Calibration
+    calibration: Calibration | ElementModel
     calibration_id: int
     newly_calibrated: bool
     with_features: int  # tracks in scope that have model outputs
@@ -84,24 +89,38 @@ def prepare_run(
         newly = True
 
     scorer = Scorer(vocab, cal, strictness)
-    db_paths = [song.file_path for song, local in scope if local in values]
-    owned = history.owned_tags(vocab.name, db_paths)
-    seen = history.tracks_with_history(vocab.name, db_paths)
+    tagged = {local: scorer.tag(v) for local, v in values.items()}
+    plans = plan_tracks(scope, tagged, vocab.name, history, legacy)
+    return VocabRun(vocab, models, strictness, cal, cal_id, newly, len(values), plans)
+
+
+def plan_tracks(
+    scope: list[tuple[Song, str]],
+    tagged: dict[str, TrackTags],
+    family: str,
+    history: TagHistory,
+    legacy: frozenset[str] = frozenset(),
+) -> list[TrackPlan]:
+    """Plan each scored track's ``User2`` change (tracks without scores are
+    skipped). ``legacy`` tags are removed only on a track's first run for
+    ``family``."""
+    db_paths = [song.file_path for song, local in scope if local in tagged]
+    owned = history.owned_tags(family, db_paths)
+    seen = history.tracks_with_history(family, db_paths)
     plans = []
     for song, local in scope:
-        if local not in values:
+        if local not in tagged:
             continue
-        tagged = scorer.tag(values[local])
         current = (song.tags.user2 or "") if song.tags else ""
         first_run_legacy = legacy if song.file_path not in seen else frozenset()
         plans.append(
             TrackPlan(
                 song,
-                tagged,
-                plan_user2(current, tagged.tags, owned[song.file_path], first_run_legacy),
+                tagged[local],
+                plan_user2(current, tagged[local].tags, owned[song.file_path], first_run_legacy),
             )
         )
-    return VocabRun(vocab, models, strictness, cal, cal_id, newly, len(values), plans)
+    return plans
 
 
 def apply_run(db, db_path: Path, run: VocabRun, history: TagHistory) -> int:

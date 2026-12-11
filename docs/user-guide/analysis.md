@@ -153,6 +153,43 @@ touched. Legacy `Energy N` values are always rewritten as plain `N` (same
 value). Every write backs up first, refuses while VirtualDJ is running, and
 is recorded in `tags.db` (family `energy`, scale in the run's params).
 
+## Elements (`elements-v1`)
+
+`analyze elements` tags each track with an element, a tier inside it and,
+when two elements are close, a secondary element, written to `Tags/@User2`
+as plain hashtags (for example `#earth #roots`, or `#water #river #wind`).
+It needs the `features:v2` cache and energy in Grouping (`energy-scale`).
+
+```bash
+vdj-manager analyze elements               # preview: CV agreement, element x tier table, 15 examples each
+vdj-manager analyze elements --untagged    # only tracks without an element tag
+vdj-manager analyze elements --apply       # back up, then write
+vdj-manager analyze elements --reseed      # re-read the seed lists and refit
+```
+
+| Element | Meaning | Tiers (calm -> intense) |
+|---------|---------|-------------------------|
+| Earth | rhythm, grounding | soil, roots, quake |
+| Water | vocal emotion, intimacy | still-water, river, storm-tide |
+| Fire | heat, peak | embers, flame, wildfire |
+| Wind | space OR lightness | breath, breeze, gale |
+
+**Model.** A ridge classifier on the EffNet embedding plus named features,
+trained on the tier lists of the hand-built `Folders/Elements.subfolders`
+(the "Named ..." lists are left out). The seeds are snapshotted to
+`~/.vdj_manager/element_seeds.json` on first use, so rebuilding that folder
+never feeds back into training; `--reseed` re-reads it. The stated axes in
+`config.ELEMENTS` are blended in with a small weight (`ELEMENT_RULES`).
+
+**Decisions.** The weakest 15% of best scores get no element. A secondary
+element is added when the runner-up is about as close as the closest 20%
+of tracks. Tiers are thirds of energy (with an arousal tie-break) among the
+tracks of that element, so Embers is the calmest Fire, not low energy.
+
+**Writing.** Same guarantees as dance tags: hand tags are never touched,
+the tool replaces only element tags its history says it wrote (family
+`elements`), backs up first and refuses while VirtualDJ is running.
+
 ## Dance Tags (`dance-v1`)
 
 `analyze dance-tags` writes a dance-oriented mood vocabulary to

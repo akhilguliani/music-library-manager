@@ -1,0 +1,437 @@
+"""Elements (Phase 4): Earth / Water / Fire / Wind, three tiers each.
+
+Each track gets at most one *primary* element, a *tier* inside it and, when
+the runner-up is close, a *secondary* element:
+
+* **Classifier**: ridge one-vs-rest over the cached ``features:v2`` vector
+  (named features + EffNet embedding), trained on the user's hand-built
+  Elements tier lists (snapshotted, see :func:`load_seeds`). Its scores are
+  standardised over the whole library so the four elements are comparable.
+* **Axes**: the stated definitions (Earth = rhythm/grounding, Fire =
+  heat/peak, Water = vocal emotion, Wind = space OR lightness) scored like the
+  dance vocabulary, as library percentiles. They get a small weight
+  (``ELEMENT_RULES["axes_weight"]``) next to the classifier.
+* **No clear element**: the weakest ``none_share`` of best scores get no
+  element tag. **Secondary**: the runner-up is tagged too when it is within
+  the margin that the closest ``second_share`` of tracks reach.
+* **Tier**: energy (Grouping) plus an arousal tie-break, cut into thirds
+  among the library tracks of that element (Embers = the calmest Fire).
+
+The fitted model is stored in the tag history's calibrations table, keyed by
+(elements version, features version, model-set + seeds fingerprint).
+Writing goes through the shared ``User2`` workflow
+(:func:`.vocab_tagging.plan_tracks` / :func:`.vocab_tagging.apply_run`),
+family ``elements``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from ..config import (
+    ELEMENT_RULES,
+    ELEMENT_SEED_FOLDER,
+    ELEMENT_SEEDS_FILE,
+    ELEMENTS,
+    ELEMENTS_VERSION,
+)
+from ..core.models import Song
+from .audio_features import FEATURES_ANALYSIS_TYPE
+from .dance_vocab import (
+    TrackTags,
+    Vocabulary,
+    _compile,
+    _quantiles,
+    models_fingerprint,
+)
+from .energy_scale import (
+    TrackInput,
+    _design,
+    _ridge,
+    load_inputs,
+    ridge_oof,
+    standardised_design,
+)
+from .mik_data import path_key
+from .tag_history import TagHistory
+from .vocab_tagging import VocabRun, plan_tracks
+
+logger = logging.getLogger(__name__)
+
+ELEMENT_NAMES: tuple[str, ...] = tuple(ELEMENTS)
+# Family identity for the shared User2 workflow (scoring is this module's own).
+ELEMENTS_VOCAB = Vocabulary(
+    "elements",
+    ELEMENTS_VERSION,
+    {"tags": (*ELEMENT_NAMES, *(t for e in ELEMENT_NAMES for t in ELEMENTS[e]["tiers"]))},
+    {},
+)
+
+_ALPHAS = (100.0, 300.0, 1000.0, 3000.0, 10000.0)
+_UNIFORM_STD = (1.0 / 12.0) ** 0.5  # std of a library percentile
+_CHUNK = 2000  # rows per design-matrix block when scoring the library
+_NEUTRAL_ENERGY = 5.5
+
+
+# ---------------------------------------------------------------------------
+# Seeds
+# ---------------------------------------------------------------------------
+
+
+def read_seed_folder(
+    folder: Path, lists: tuple[str, ...] = ELEMENT_RULES["seed_lists"]
+) -> dict[str, list[str]]:
+    """Seed paths per element from ``<n> <Element>.subfolders/<list>.vdjfolder``.
+
+    Only lists whose file name starts with one of ``lists`` count. A path
+    seeded for more than one element is dropped (ambiguous).
+    """
+    from lxml import etree
+
+    found: dict[str, set[str]] = {e: set() for e in ELEMENT_NAMES}
+    for sub in sorted(folder.glob("*.subfolders")):
+        element = next((e for e in ELEMENT_NAMES if e in sub.name.lower()), None)
+        if element is None or not sub.is_dir():
+            continue
+        for list_file in sorted(sub.glob("*.vdjfolder")):
+            if not list_file.name.startswith(lists):
+                continue
+            try:
+                root = etree.parse(str(list_file)).getroot()
+            except etree.XMLSyntaxError as e:
+                logger.warning("Skipping unreadable seed list %s: %s", list_file, e)
+                continue
+            paths = (s.get("path") for s in root.iter("song"))
+            found[element].update(path_key(p) for p in paths if p)
+    shared = {p for e in found for p in found[e] if sum(p in found[o] for o in found) > 1}
+    return {e: sorted(paths - shared) for e, paths in found.items()}
+
+
+def load_seeds(
+    folder: Path = ELEMENT_SEED_FOLDER,
+    snapshot: Path = ELEMENT_SEEDS_FILE,
+    reseed: bool = False,
+) -> dict[str, list[str]]:
+    """Seed paths per element, from the snapshot (or the folder on first use).
+
+    The snapshot keeps training independent of the folder once Phase 4 starts
+    rebuilding it from its own output; ``reseed`` re-reads the folder.
+    """
+    if snapshot.exists() and not reseed:
+        data: dict[str, list[str]] = json.loads(snapshot.read_text())["seeds"]
+        return data
+    seeds = read_seed_folder(folder)
+    if not any(seeds.values()):
+        raise ValueError(f"No element seed lists found in {folder}")
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_text(
+        json.dumps(
+            {
+                "source": str(folder),
+                "lists": list(ELEMENT_RULES["seed_lists"]),
+                "read_at": datetime.now().isoformat(timespec="seconds"),
+                "seeds": seeds,
+            },
+            ensure_ascii=False,
+            indent=1,
+        )
+    )
+    return seeds
+
+
+def seeds_fingerprint(seeds: dict[str, list[str]]) -> str:
+    blob = json.dumps({e: sorted(p) for e, p in seeds.items()}, sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()[:12]
+
+
+def model_key(models: list[str], seeds: dict[str, list[str]]) -> tuple[str, str, str]:
+    """Calibration key: a model or seed change forces a refit."""
+    return (
+        ELEMENTS_VERSION,
+        FEATURES_ANALYSIS_TYPE,
+        f"{models_fingerprint(models)}:{seeds_fingerprint(seeds)}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Axes (stated definitions)
+# ---------------------------------------------------------------------------
+
+_AXES = [[_compile(spec) for spec in ELEMENTS[e]["axes"]] for e in ELEMENT_NAMES]
+_AXIS_KEYS = sorted(
+    {k for specs in _AXES for mtg, sig in specs for k in (*mtg, *(s for s, _, _ in sig))}
+)
+
+
+def _percentiles(quantiles: list[float], values: np.ndarray) -> np.ndarray:
+    """Vectorised :func:`.dance_vocab._percentile` (NaN or no quantiles -> 0.5)."""
+    if not quantiles:
+        return np.full(values.shape, 0.5)
+    q = np.asarray(quantiles)
+    pct = np.searchsorted(q, values, side="left") / max(len(q) - 1, 1)
+    return np.where(np.isnan(values), 0.5, pct)
+
+
+def _column(inputs: list[TrackInput], key: str) -> np.ndarray:
+    return np.array([inp.features.get(key, np.nan) for inp in inputs], dtype=np.float64)
+
+
+def _spec_score(pct: dict[str, np.ndarray], compiled, n: int) -> np.ndarray:
+    """Vectorised :func:`.dance_vocab._score` over percentile columns."""
+    mtg, signals = compiled
+    half = np.full(n, 0.5)
+    total, weighted = 0.0, np.zeros(n)
+    if mtg:
+        weighted += np.mean([pct.get(k, half) for k in mtg], axis=0)
+        total += 1.0
+    for key, higher, weight in signals:
+        p = pct.get(key, half)
+        weighted += (p if higher else 1.0 - p) * weight
+        total += weight
+    return weighted / total if total else half
+
+
+def _tier_values(
+    inputs: list[TrackInput], energies: list[int | None], arousal_q: list[float]
+) -> np.ndarray:
+    """Energy plus an arousal tie-break within ±0.5 (feel inside a level)."""
+    base = np.array([_NEUTRAL_ENERGY if e is None else float(e) for e in energies])
+    return base + _percentiles(arousal_q, _column(inputs, "arousal")) - 0.5
+
+
+# ---------------------------------------------------------------------------
+# Model
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ElementModel:
+    version: str
+    features_version: str
+    models_fp: str  # "<models fingerprint>:<seeds fingerprint>"
+    keys: list[str]
+    emb_dim: int
+    center: list[float]
+    scale: list[float]
+    coef: list[list[float]]  # (features, elements), on standardised inputs
+    intercept: list[float]
+    alpha: float
+    n_train: int
+    axes_weight: float
+    n_tracks: int = 0  # library tracks the score distributions came from
+    clf_mean: list[float] = field(default_factory=list)
+    clf_std: list[float] = field(default_factory=list)
+    axis_inputs: dict[str, list[float]] = field(default_factory=dict)
+    axis_quantiles: list[list[float]] = field(default_factory=list)
+    none_cut: float = float("-inf")
+    margin: float = 0.0
+    tier_cuts: dict[str, list[float]] = field(default_factory=dict)
+    cv: dict[str, Any] = field(default_factory=dict)
+
+    def key(self) -> tuple[str, str, str]:
+        return (self.version, self.features_version, self.models_fp)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ElementModel:
+        return cls(**{k: data[k] for k in cls.__dataclass_fields__ if k in data})
+
+    # -- scoring -------------------------------------------------------------
+
+    def _classifier(self, inputs: list[TrackInput]) -> np.ndarray:
+        """Raw one-vs-rest scores (n, elements), scored in blocks."""
+        center = np.asarray(self.center)
+        w = np.asarray(self.coef) / np.asarray(self.scale)[:, None]
+        b = np.asarray(self.intercept) - center @ w
+        out = np.empty((len(inputs), len(ELEMENT_NAMES)))
+        for i in range(0, len(inputs), _CHUNK):
+            block = inputs[i : i + _CHUNK]
+            out[i : i + len(block)] = _design(block, self.keys, self.emb_dim, center) @ w + b
+        return out
+
+    def _axes(self, inputs: list[TrackInput]) -> np.ndarray:
+        """Best axis score per element (weighted mean of input percentiles)."""
+        n = len(inputs)
+        pct = {k: _percentiles(q, _column(inputs, k)) for k, q in self.axis_inputs.items()}
+        cols = [np.max([_spec_score(pct, c, n) for c in specs], axis=0) for specs in _AXES]
+        return np.stack(cols, axis=1).reshape(n, len(ELEMENT_NAMES))
+
+    def _blend(self, clf: np.ndarray, axes: np.ndarray) -> np.ndarray:
+        z = (clf - np.asarray(self.clf_mean)) / np.asarray(self.clf_std)
+        pct = np.stack(
+            [_percentiles(q, axes[:, j]) for j, q in enumerate(self.axis_quantiles)], axis=1
+        ).reshape(axes.shape)
+        za = (pct - 0.5) / _UNIFORM_STD
+        result: np.ndarray = (1.0 - self.axes_weight) * z + self.axes_weight * za
+        return result
+
+    def scores(self, inputs: list[TrackInput]) -> np.ndarray:
+        """Combined, library-standardised score per element (n, elements)."""
+        return self._blend(self._classifier(inputs), self._axes(inputs))
+
+    def assign(
+        self, inputs: dict[str, TrackInput], energies: dict[str, int | None]
+    ) -> dict[str, TrackTags]:
+        """Element tags per path: ``[element, tier, secondary?]`` or none."""
+        paths = list(inputs)
+        listed = [inputs[p] for p in paths]
+        combined = self.scores(listed)
+        ranks = np.argsort(-combined, axis=1)[:, :2]
+        values = _tier_values(
+            listed, [energies.get(p) for p in paths], self.axis_inputs.get("arousal", [])
+        )
+        out = {}
+        for path, row, (top, second), value in zip(paths, combined, ranks.tolist(), values):
+            scores = {e: round(float(v), 3) for e, v in zip(ELEMENT_NAMES, row)}
+            if row[top] < self.none_cut:
+                out[path] = TrackTags(tags=[], scores=scores)
+                continue
+            element = ELEMENT_NAMES[top]
+            tier = sum(value > c for c in self.tier_cuts.get(element, []))
+            tags = [element, ELEMENTS[element]["tiers"][tier]]
+            if row[top] - row[second] <= self.margin and row[second] >= self.none_cut:
+                tags.append(ELEMENT_NAMES[second])
+            scores["tier_value"] = round(float(value), 3)
+            out[path] = TrackTags(tags=tags, scores=scores)
+        return out
+
+
+def fit_elements(
+    inputs: dict[str, TrackInput],
+    seeds: dict[str, list[str]],
+    energies: dict[str, int | None],
+    features_version: str,
+    models: list[str],
+    *,
+    rules: dict = ELEMENT_RULES,
+    folds: int = 5,
+    seed: int = 0,
+) -> ElementModel:
+    """Train on seeded tracks; calibrate scores, cuts and tiers on all tracks."""
+    label_of = {p: i for i, e in enumerate(ELEMENT_NAMES) for p in seeds.get(e, [])}
+    seeded = {p: label_of.get(path_key(p)) for p in inputs}
+    train_paths = [p for p, label in seeded.items() if label is not None]
+    labels = np.array([seeded[p] for p in train_paths], dtype=int)
+    counts = np.bincount(labels, minlength=len(ELEMENT_NAMES))
+    if counts.min() < 2 * folds:
+        have = dict(zip(ELEMENT_NAMES, counts.tolist()))
+        raise ValueError(f"Need at least {2 * folds} seed tracks per element, got {have}")
+
+    train = [inputs[p] for p in train_paths]
+    keys, emb_dim, z, center, scale = standardised_design(train)
+    y = np.eye(len(ELEMENT_NAMES))[labels]
+
+    # Alpha by k-fold CV accuracy.
+    gram = z.T @ z
+    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed)
+    accuracy = (oof.argmax(axis=2) == labels).mean(axis=1)
+    best = int(np.argmax(accuracy))
+    pred_cv = oof[best].argmax(axis=1)
+
+    mu = y.mean(axis=0)
+    coef = _ridge(gram, z.T @ (y - mu), [_ALPHAS[best]])[0]
+    del z, gram
+    model = ElementModel(
+        version=ELEMENTS_VERSION,
+        features_version=features_version,
+        models_fp=model_key(models, seeds)[2],
+        keys=keys,
+        emb_dim=emb_dim,
+        center=[float(v) for v in center],
+        scale=[float(v) for v in scale],
+        coef=coef.tolist(),
+        intercept=[float(v) for v in mu],
+        alpha=_ALPHAS[best],
+        n_train=len(train),
+        axes_weight=float(rules["axes_weight"]),
+        cv={
+            "accuracy": round(float(accuracy[best]), 3),
+            "recall": {
+                e: round(float(np.mean(pred_cv[labels == i] == i)), 3)
+                for i, e in enumerate(ELEMENT_NAMES)
+            },
+            "seeds": dict(zip(ELEMENT_NAMES, counts.tolist())),
+            "folds": folds,
+        },
+    )
+
+    # Library calibration: classifier and axis distributions, then the
+    # none / secondary cuts and per-element tier thirds.
+    paths = list(inputs)
+    everyone = [inputs[p] for p in paths]
+    model.n_tracks = len(everyone)
+    clf = model._classifier(everyone)
+    model.clf_mean = clf.mean(axis=0).tolist()
+    std = clf.std(axis=0)
+    model.clf_std = np.where(std > 1e-9, std, 1.0).tolist()
+    for k in _AXIS_KEYS:
+        observed = [inp.features[k] for inp in everyone if k in inp.features]
+        if observed:
+            model.axis_inputs[k] = _quantiles(observed)
+    axes = model._axes(everyone)
+    model.axis_quantiles = [_quantiles(axes[:, j].tolist()) for j in range(len(ELEMENT_NAMES))]
+    combined = model._blend(clf, axes)
+    ranked = np.sort(combined, axis=1)
+    top, runner_up = ranked[:, -1], ranked[:, -2]
+    model.none_cut = float(np.quantile(top, rules["none_share"]))
+    model.margin = float(np.quantile(top - runner_up, rules["second_share"]))
+    primary = combined.argmax(axis=1)
+    values = _tier_values(
+        everyone, [energies.get(p) for p in paths], model.axis_inputs.get("arousal", [])
+    )
+    assigned = top >= model.none_cut
+    for i, e in enumerate(ELEMENT_NAMES):
+        mine = values[assigned & (primary == i)]
+        if len(mine):
+            model.tier_cuts[e] = [float(v) for v in np.quantile(mine, [1 / 3, 2 / 3])]
+    return model
+
+
+# ---------------------------------------------------------------------------
+# Preview / apply (the shared User2 workflow)
+# ---------------------------------------------------------------------------
+
+
+def has_element_tag(song: Song) -> bool:
+    """True when User2 already holds any element hashtag (any case)."""
+    words = {w.lower() for w in ((song.tags.user2 or "") if song.tags else "").split()}
+    return any(f"#{e}" in words for e in ELEMENT_NAMES)
+
+
+def prepare_elements(
+    candidates: list[tuple[Song, str]],
+    scope: list[tuple[Song, str]],
+    history: TagHistory,
+    cache,
+    models: list[str],
+    seeds: dict[str, list[str]],
+    *,
+    recalibrate: bool = False,
+) -> VocabRun:
+    """Reuse the stored model for this key or fit one on every candidate;
+    tag and plan the tracks in ``scope``."""
+    energies = {local: song.energy for song, local in candidates}
+    stored = None if recalibrate else history.latest_calibration(model_key(models, seeds))
+    if stored:
+        model_id, model, newly = stored[0], ElementModel.from_dict(stored[1]), False
+        inputs = load_inputs(cache, [local for _, local in scope], with_mik=False)
+    else:
+        all_inputs = load_inputs(cache, [local for _, local in candidates], with_mik=False)
+        model = fit_elements(all_inputs, seeds, energies, FEATURES_ANALYSIS_TYPE, models)
+        model_id = history.save_calibration(model.key(), model.n_tracks, model.to_dict())
+        newly = True
+        in_scope = {local for _, local in scope}
+        inputs = {p: v for p, v in all_inputs.items() if p in in_scope}
+    tagged = model.assign(inputs, energies)
+    plans = plan_tracks(scope, tagged, ELEMENTS_VOCAB.name, history)
+    return VocabRun(ELEMENTS_VOCAB, models, 1.0, model, model_id, newly, len(inputs), plans)

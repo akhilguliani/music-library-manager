@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1470 tests)
+pytest tests/ -v                    # Run all tests (1488 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -61,6 +61,7 @@ vdj_manager/
 │   ├── vocab_tagging.py   # prepare_run/apply_run: shared preview+apply workflow for tag vocabularies
 │   ├── user2_tags.py      # plan_user2(): hand-tag-safe User2 merge (owned + first-run legacy)
 │   ├── energy_scale.py    # Phase 2: ridge model features→MIK energy; spread/mik 1-10 scales; plan/apply Grouping
+│   ├── elements.py        # Phase 4: seed-trained ridge classifier + axes → element/tier/secondary User2 tags
 │   └── tag_history.py     # TagHistory: ~/.vdj_manager/tags.db (calibrations, runs, events, owned)
 │   └── model_downloader.py # MODEL_REGISTRY + ensure_models() (graph + metadata JSON)
 ├── metadata/           # Online metadata layer (metadata:v1): identity + enrichment
@@ -142,7 +143,6 @@ vdj_manager/
 - Tags: one exclusive pace tag + threshold tags (no cap); thresholds = top `share` of the library (`DANCE_VOCAB`), scaled by `--strictness`
 - Calibrations keyed on (vocab version, features version, models fingerprint): a model change forces recalibration
 - Ownership is per vocabulary family in `tags.db`: a family only removes tags it wrote; `MOOD_TOOL_HASHTAGS` (legacy MTG + #bright/#unknown) are stripped only on a track's first run for the family; hand tags never removed
-- Phase 4 elements should be another `Vocabulary` and reuse `prepare_run`/`apply_run`
 - `files remap` calls `TagHistory.remap_path`; old `analyze mood` uses `MOOD_TOOL_HASHTAGS` and prints a supersession note
 
 **Energy 1-10 (Phase 2):**
@@ -150,6 +150,11 @@ vdj_manager/
 - Combined score = MIK level + bounded nudges (segments mean, small model tie-break; total < 0.5) so MIK order is preserved; `spread` = library deciles, `mik` = MIK value or model mapped onto MIK's distribution
 - `--apply` fills empty Grouping only; `--overwrite` replaces existing energy; non-energy Grouping text never touched; legacy `Energy N` always rewritten as `N`
 - `core.database.prepare_write()` (VDJ-running guard + backup) starts every tag/energy write; runs record family settings in `runs.params` (e.g. `{"scale": "spread"}`)
+
+**Elements (Phase 4):**
+- `analyze elements` = ridge one-vs-rest on features:v2 (named + embedding) trained on the user's Elements tier lists, blended with `config.ELEMENTS` axes (`ELEMENT_RULES["axes_weight"]`); scores standardised over the library
+- Seeds snapshotted to `~/.vdj_manager/element_seeds.json` (the folder will be rebuilt from our output; never retrain on it); `--reseed` re-reads; model key includes a seeds fingerprint
+- Tags `#<element> #<tier> [#<secondary>]`; weakest `none_share` get no element; tiers = energy thirds within the element; family `elements`, written via `vocab_tagging.plan_tracks`/`apply_run`
 
 **Mixed In Key data:**
 - `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)

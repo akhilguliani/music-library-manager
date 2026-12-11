@@ -15,7 +15,7 @@ Fire / Wind) and nested VirtualDJ folder export project. Branch:
 | — | Mixed In Key 11 on untagged tracks | In progress |
 | 2 | Energy learned from MIK, two calibrations, compare mode | Applied: spread + overwrite (run #2) |
 | 3 | Dance mood vocabulary, per-class thresholds | Applied (run #1) |
-| 4 | Elements (`analyze elements`) + GUI sub-tab | Planned |
+| 4 | Elements (`analyze elements`) + GUI sub-tab | CLI built, preview at checkpoint |
 | 5 | VirtualDJ nested folder export | Planned |
 | 6 | Label-trained classifiers on cached EffNet embeddings (style, set moment, valence/speech, personal tags) | Planned (user-approved 2026-11-29) |
 
@@ -366,6 +366,28 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   folder is excluded (Discogs "Tropical House" catches smooth zouk).
   Type: Genre field / path first, then the top Discogs house style. A
   one-off script; Phase 5's exporter will replace it.
+
+### Phase 4: `analyze elements` built (2026-12-10)
+- Post-gig check: VDJ re-saved the MyNVMe database after the gig; dance
+  tags (15,781 tracks) and spread energy (1-10, ~1,500-1,800 each) intact,
+  CRLF footer intact.
+- Approaches compared on the user's tier lists: hand-written axes alone
+  agree 54% on the strong lists (49% on all tier lists); a ridge classifier
+  on embedding + features 74% / 67%; blending the axes in at 0.25 costs
+  ~1 point but keeps the stated definitions (Wind = space OR lightness) in
+  play where the seeds are thin. Shipped: classifier + axes 0.25.
+- Model #6: 600 seeds (150 per element, tier lists only), alpha 3000, CV
+  68% (earth 79, water 53, fire 74, wind 67). Library: earth 3,448, water
+  3,234, fire 3,177, wind 3,056, no element 2,280 (15%); 1,033 with a
+  secondary element (mostly water/wind and earth/fire). Tiers are thirds
+  of energy + arousal within each element (Fire: embers <= 7.2 < flame
+  <= 9.3 < wildfire).
+- Tags: `#<element> #<tier> [#<secondary>]`, no collisions with existing
+  hashtags. Seeds snapshotted to `~/.vdj_manager/element_seeds.json`.
+- Full library: fit + tag in ~5 s. Spot check: kizomba/zouk lands in
+  Earth, R&B ballads in Still Water, pop/bhangra peaks in Fire, chill
+  covers in Breath; misses include rock (Rob Zombie, Linkin Park) in Gale.
+- Checkpoint pending: user reviews 15 tracks per element before `--apply`.
 
 ## Resume checkpoint (2026-11-29 14:00)
 

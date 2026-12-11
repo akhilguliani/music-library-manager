@@ -77,10 +77,10 @@ def segment_mean(segments: list[list[float]]) -> float | None:
     return sum(length * energy for _, length, energy in segments) / total
 
 
-def load_inputs(cache, paths: list[str]) -> dict[str, TrackInput]:
+def load_inputs(cache, paths: list[str], with_mik: bool = True) -> dict[str, TrackInput]:
     """Model inputs for every track with cached model outputs."""
     entries = load_cached_batch(cache, paths)
-    mik = load_mik_records(cache, list(entries))
+    mik = load_mik_records(cache, list(entries)) if with_mik else {}
     out = {}
     for path, entry in entries.items():
         emb = (entry.get("models") or {}).get("embedding")
@@ -104,6 +104,28 @@ def _ridge(gram: np.ndarray, zy: np.ndarray, alphas) -> list[np.ndarray]:
     """Ridge coefficients for each alpha from Z'Z and Z'y (Z standardised)."""
     eye = np.eye(gram.shape[0])
     return [np.linalg.solve(gram + a * eye, zy) for a in alphas]
+
+
+def ridge_oof(
+    z: np.ndarray, y: np.ndarray, gram: np.ndarray, alphas, folds: int, seed: int
+) -> np.ndarray:
+    """Out-of-fold ridge predictions, shape ``(len(alphas), *y.shape)``.
+
+    ``y`` may be a vector or a one-hot matrix; each fold's Gram is the full
+    ``gram`` (Z'Z) minus its held-out rows.
+    """
+    order = np.random.default_rng(seed).permutation(len(y))
+    fold_of = np.empty(len(y), dtype=int)
+    fold_of[order] = np.arange(len(y)) % folds
+    oof = np.zeros((len(alphas), *y.shape))
+    for f in range(folds):
+        tr, te = fold_of != f, fold_of == f
+        mu = y[tr].mean(axis=0)
+        z_te = z[te]
+        coefs = _ridge(gram - z_te.T @ z_te, z[tr].T @ (y[tr] - mu), alphas)
+        for a, coef in enumerate(coefs):
+            oof[a, te] = z_te @ coef + mu
+    return oof
 
 
 def _spearman(a: np.ndarray, b: np.ndarray) -> float:
@@ -185,6 +207,26 @@ def _design(
     return np.where(np.isfinite(x), x, fill)
 
 
+def standardised_design(
+    train: list[TrackInput],
+) -> tuple[list[str], int, np.ndarray, np.ndarray, np.ndarray]:
+    """(keys, embedding size, standardised design, centre, scale) for ``train``.
+
+    Centre = median of observed values (also the fill for missing ones).
+    """
+    keys = sorted({k for inp in train for k in inp.features})
+    emb_dim = max((len(inp.embedding) for inp in train if inp.embedding is not None), default=0)
+    z = _design(train, keys, emb_dim, np.full(len(keys) + emb_dim, np.nan))
+    center = np.nanmedian(z, axis=0)
+    center = np.where(np.isfinite(center), center, 0.0)
+    np.copyto(z, center, where=np.isnan(z))
+    scale = z.std(axis=0)
+    scale = np.where(scale > 1e-9, scale, 1.0)
+    z -= center  # standardised in place
+    z /= scale
+    return keys, emb_dim, z, center, scale
+
+
 def _combined(inp: TrackInput, pred: float) -> float:
     if inp.mik is None:
         return pred
@@ -208,33 +250,12 @@ def fit_energy(
     train = [inp for inp in inputs.values() if inp.mik is not None]
     if len(train) < 2 * folds:
         raise ValueError(f"Need at least {2 * folds} tracks with MIK energy, got {len(train)}")
-    keys = sorted({k for inp in train for k in inp.features})
-    emb_dim = max((len(inp.embedding) for inp in train if inp.embedding is not None), default=0)
-
-    # Centre = median of observed values (also the fill for missing ones).
-    z = _design(train, keys, emb_dim, np.full(len(keys) + emb_dim, np.nan))
-    center = np.nanmedian(z, axis=0)
-    center = np.where(np.isfinite(center), center, 0.0)
-    np.copyto(z, center, where=np.isnan(z))
-    scale = z.std(axis=0)
-    scale = np.where(scale > 1e-9, scale, 1.0)
-    z -= center  # standardised in place
-    z /= scale
+    keys, emb_dim, z, center, scale = standardised_design(train)
     y = np.array([inp.mik for inp in train], dtype=np.float64)
 
     # Choose alpha by k-fold CV (out-of-fold predictions also give the report).
-    order = np.random.default_rng(seed).permutation(len(y))
-    fold_of = np.empty(len(y), dtype=int)
-    fold_of[order] = np.arange(len(y)) % folds
-    oof = np.zeros((len(_ALPHAS), len(y)))
-    gram = z.T @ z  # each fold's Gram = full Gram minus its held-out rows
-    for f in range(folds):
-        tr, te = fold_of != f, fold_of == f
-        mu = y[tr].mean()
-        z_te = z[te]
-        coefs = _ridge(gram - z_te.T @ z_te, z[tr].T @ (y[tr] - mu), _ALPHAS)
-        for a, coef in enumerate(coefs):
-            oof[a, te] = z_te @ coef + mu
+    gram = z.T @ z
+    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed)
     errors = np.abs(oof - y).mean(axis=1)
     best = int(np.argmin(errors))
     pred_cv = oof[best]

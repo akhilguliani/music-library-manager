@@ -161,6 +161,105 @@ DANCE_VOCAB: dict[str, dict] = {
     },
 }
 
+# ---------------------------------------------------------------------------
+# Elements (Phase 4, `analyze elements`)
+# ---------------------------------------------------------------------------
+
+ELEMENTS_VERSION = "elements-v1"
+# The user's hand-built Elements folder: its tier lists seed the classifier.
+# Seeds are snapshotted to ELEMENT_SEEDS_FILE on first use, so rebuilding the
+# folder from our own output never feeds back into training (--reseed re-reads).
+ELEMENT_SEED_FOLDER = Path("/Volumes/MyNVMe/VirtualDJ/Folders/Elements.subfolders")
+ELEMENT_SEEDS_FILE = Path.home() / ".vdj_manager/element_seeds.json"
+
+# Per element: three tiers (low -> high energy within the element) and one or
+# more axes in the dance-vocabulary format (mtg classes + signed signals); the
+# axis score is the best of its specs, so Wind counts as airy OR light.
+ELEMENTS: dict[str, dict] = {
+    "earth": {  # rhythm / grounding
+        "tiers": ("soil", "roots", "quake"),
+        "axes": [
+            {
+                "mtg": ["groovy", "deep", "cool", "sexy"],
+                "signals": {
+                    "+percussive_ratio_mean": 1.0,
+                    "+low_ratio_mean": 1.0,
+                    "+danceability": 1.0,
+                    "-centroid_mean": 0.5,
+                    "-mood_acoustic": 0.5,
+                },
+            }
+        ],
+    },
+    "water": {  # vocal emotion / intimacy
+        "tiers": ("still-water", "river", "storm-tide"),
+        "axes": [
+            {
+                "mtg": ["love", "romantic", "emotional", "sad", "melancholic", "ballad", "soft"],
+                "signals": {
+                    "+voice_instrumental": 1.0,
+                    "+mood_sad": 0.5,
+                    "-arousal": 0.5,
+                    "-percussive_ratio_mean": 0.5,
+                },
+            }
+        ],
+    },
+    "fire": {  # heat / peak
+        "tiers": ("embers", "flame", "wildfire"),
+        "axes": [
+            {
+                "mtg": ["energetic", "party", "powerful", "fast", "upbeat", "action"],
+                "signals": {
+                    "+arousal": 1.0,
+                    "+mood_party": 1.0,
+                    "+onset_density_mean": 0.5,
+                    "+loudness_integrated": 0.5,
+                    "-mood_relaxed": 1.0,
+                },
+            }
+        ],
+    },
+    "wind": {  # space AND lightness
+        "tiers": ("breath", "breeze", "gale"),
+        "axes": [
+            {
+                "mtg": ["space", "soundscape", "dream", "meditative", "nature", "travel", "calm"],
+                "signals": {
+                    "-percussive_ratio_mean": 1.0,
+                    "-onset_density_mean": 0.5,
+                    "-voice_instrumental": 1.0,
+                    "+mood_acoustic": 0.5,
+                    "+mood_relaxed": 0.5,
+                },
+            },
+            {
+                "mtg": ["inspiring", "hopeful", "uplifting", "happy", "positive"],
+                "signals": {
+                    "+valence": 1.0,
+                    "+mood_happy": 1.0,
+                    "+centroid_mean": 0.5,
+                    "-low_ratio_mean": 0.5,
+                    "-mood_aggressive": 0.5,
+                },
+            },
+        ],
+    },
+}
+ELEMENT_RULES: dict = {
+    # Seed lists: list-name prefixes inside "<n> <Element>.subfolders/". The
+    # "4 Named ..." / "5 Named ..." lists were picked by title words: left out.
+    "seed_lists": ("1 ", "2 ", "3 "),
+    # Weight of the hand-written axes against the classifier trained on the
+    # seeds (axes alone match the strong lists 54%, the classifier 74%; the
+    # axes keep the stated definitions in play where the seeds are thin).
+    "axes_weight": 0.25,
+    # Share of the library left without an element (weakest best score).
+    "none_share": 0.15,
+    # Share of tracks whose runner-up is close enough to be tagged too.
+    "second_share": 0.20,
+}
+
 # MTG-Jamendo classes deliberately left out of every mapping above (non-dance
 # themes): advertising, background, commercial, corporate, documentary, film,
 # movie, trailer, christmas, holiday, children, game, sport, travel, retro,

@@ -990,6 +990,43 @@ def analyze_metadata(
         console.print(f"Report written to {report_path}")
 
 
+def _finish_vocab_run(db, db_choice: str, run, history, report_path, apply_changes, what: str):
+    """Shared tail of tag-vocabulary commands: JSON report, then preview
+    notice or apply (backup, history, User2 write, save)."""
+    import json
+
+    from .analysis.vocab_tagging import apply_run
+
+    if report_path:
+        report_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "db_path": p.song.file_path,
+                        "before": p.plan.before,
+                        "after": p.plan.after,
+                        "tags": p.tags.tags,
+                        "scores": p.tags.scores,
+                    }
+                    for p in run.plans
+                ],
+                indent=1,
+            )
+        )
+        console.print(f"Report written to {report_path}")
+
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write tags[/yellow]")
+        return
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    try:
+        run_id = apply_run(db, path, run, history)
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    console.print(f"[green]✓[/green] Wrote {what} to {len(run.changed)} tracks (run #{run_id})")
+
+
 @analyze.command("dance-tags")
 @click.option("--apply", "apply_changes", is_flag=True, help="Write tags to database.xml")
 @click.option(
@@ -1037,7 +1074,6 @@ def analyze_dance_tags(
     wrote, plus the legacy MTG-Jamendo / heuristic mood tags. Every applied
     change is recorded in ~/.vdj_manager/tags.db.
     """
-    import json
     import random
     from collections import Counter
 
@@ -1047,7 +1083,7 @@ def analyze_dance_tags(
     from .analysis.mood_backend import MOOD_TOOL_HASHTAGS
     from .analysis.tag_history import TagHistory
     from .analysis.track_filter import narrow_tracks
-    from .analysis.vocab_tagging import apply_run, prepare_run
+    from .analysis.vocab_tagging import prepare_run
 
     db = _open_db(db_choice)
     if db is None:
@@ -1102,34 +1138,155 @@ def analyze_dance_tags(
         table.add_row(p.song.display_name, p.plan.before or "-", p.plan.after)
     console.print(table)
 
-    if report_path:
-        report_path.write_text(
-            json.dumps(
-                [
-                    {
-                        "db_path": p.song.file_path,
-                        "before": p.plan.before,
-                        "after": p.plan.after,
-                        "tags": p.tags.tags,
-                        "scores": p.tags.scores,
-                    }
-                    for p in plans
-                ],
-                indent=1,
-            )
-        )
-        console.print(f"Report written to {report_path}")
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "dance tags")
 
-    if not apply_changes:
-        console.print("[yellow]Preview only - run with --apply to write tags[/yellow]")
+
+@analyze.command("elements")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write element tags to database.xml")
+@click.option("--untagged", is_flag=True, help="Only tracks without an element tag yet")
+@click.option(
+    "--recalibrate", is_flag=True, help="Refit the element model from the seeds and all tracks"
+)
+@click.option(
+    "--reseed",
+    is_flag=True,
+    help="Re-read the seed lists from the Elements folder (implies --recalibrate)",
+)
+@click.option("--sample", type=int, help="Only consider N tracks spread across folders")
+@click.option("--seed", type=int, default=0, show_default=True)
+@click.option("--limit", type=int, help="Only consider the first N tracks")
+@click.option(
+    "--examples", type=int, default=15, show_default=True, help="Random examples per element"
+)
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track before/after tags and scores to this JSON file",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_elements(
+    apply_changes: bool,
+    untagged: bool,
+    recalibrate: bool,
+    reseed: bool,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    examples: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Tag tracks with an element (Earth/Water/Fire/Wind) and a tier.
+
+    A classifier trained on the hand-built Elements tier lists (snapshotted
+    to ~/.vdj_manager/element_seeds.json) plus the stated element axes.
+    Writes #<element> #<tier> and, when close, a secondary #<element> to
+    Tags/@User2; the weakest tracks get no element. Previews by default.
+    """
+    import random
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.elements import (
+        ELEMENT_NAMES,
+        ElementModel,
+        has_element_tag,
+        load_seeds,
+        prepare_elements,
+    )
+    from .analysis.model_suite import ModelSuite
+    from .analysis.tag_history import TagHistory
+    from .analysis.track_filter import narrow_tracks
+    from .config import ELEMENTS
+
+    db = _open_db(db_choice)
+    if db is None:
         return
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    candidates, _ = _choose_and_report(db, None, 0, None)
+    scope = narrow_tracks(candidates, sample, seed, limit)
+    if untagged:
+        scope = [(song, local) for song, local in scope if not has_element_tag(song)]
     try:
-        run_id = apply_run(db, path, run, history)
-    except RuntimeError as e:
+        seeds = load_seeds(reseed=reseed)
+    except (OSError, ValueError) as e:
+        console.print(f"[red]Cannot read element seeds: {e}[/red]")
+        raise SystemExit(1) from e
+    history = TagHistory()
+    try:
+        run = prepare_elements(
+            candidates,
+            scope,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            ModelSuite().required_models(),
+            seeds,
+            recalibrate=recalibrate or reseed,
+        )
+    except ValueError as e:
         console.print(f"[red]{e}[/red]")
         raise SystemExit(1) from e
-    console.print(f"[green]✓[/green] Wrote dance tags to {len(changed)} tracks (run #{run_id})")
+    model = run.calibration
+    assert isinstance(model, ElementModel)
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Fitted on {model.n_train} seed tracks, calibrated on {model.n_tracks} "
+            f"(model #{run.calibration_id})[/cyan]"
+        )
+    recall = "  ".join(f"{e} {v:.0%}" for e, v in model.cv["recall"].items())
+    console.print(
+        f"Seed-list agreement ({model.cv.get('folds', 5)}-fold CV): {model.cv['accuracy']:.0%}  ({recall}); "
+        f"axes weight {model.axes_weight}"
+    )
+    if not run.plans:
+        console.print("[yellow]No feature vectors in scope (run `analyze features`).[/yellow]")
+        return
+
+    plans = run.plans
+    table = Table(title=f"Elements ({run.vocab.version})")
+    table.add_column("Element")
+    table.add_column("Tracks", justify="right")
+    n_tiers = len(ELEMENTS[ELEMENT_NAMES[0]]["tiers"])
+    for i in range(n_tiers):
+        table.add_column(f"Tier {i + 1}", justify="right")
+    table.add_column("+ secondary", justify="right")
+    by_element: dict[str, list] = {element: [] for element in ELEMENT_NAMES}
+    for p in plans:
+        if p.tags.tags:
+            by_element[p.tags.tags[0]].append(p)
+    for element, mine in by_element.items():
+        tiers = Counter(p.tags.tags[1] for p in mine)
+        table.add_row(
+            element,
+            str(len(mine)),
+            *(f"{t} {tiers[t]}" for t in ELEMENTS[element]["tiers"]),
+            str(sum(len(p.tags.tags) == 3 for p in mine)),
+        )
+    table.add_row("no element", str(sum(not p.tags.tags for p in plans)), *[""] * (n_tiers + 1))
+    console.print(table)
+    console.print(f"  {len(run.changed)} of {len(plans)} tracks would change")
+
+    rng = random.Random(seed)
+    for element, mine in by_element.items() if examples > 0 else ():
+        picks = rng.sample(mine, min(examples, len(mine)))
+        sample_table = Table(title=f"{element.title()}: {len(picks)} random tracks")
+        sample_table.add_column("Track", max_width=58)
+        sample_table.add_column("Tier")
+        sample_table.add_column("E", justify="right")
+        sample_table.add_column("Also")
+        for p in sorted(picks, key=lambda p: p.tags.scores.get("tier_value", 0.0)):
+            sample_table.add_row(
+                p.song.display_name,
+                p.tags.tags[1],
+                str(p.song.energy or "-"),
+                p.tags.tags[2] if len(p.tags.tags) == 3 else "",
+            )
+        console.print(sample_table)
+
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "element tags")
 
 
 @analyze.command("energy-scale")
