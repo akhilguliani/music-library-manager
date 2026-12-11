@@ -18,6 +18,9 @@ from typing import Any
 
 import numpy as np
 
+ALPHAS = (100.0, 300.0, 1000.0, 3000.0, 10000.0)
+_CHUNK = 2000  # rows per block (scoring, duplicate search)
+
 
 @dataclass
 class TrackInput:
@@ -33,17 +36,66 @@ def ridge_coefs(gram: np.ndarray, zy: np.ndarray, alphas) -> list[np.ndarray]:
     return [np.linalg.solve(gram + a * eye, zy) for a in alphas]
 
 
+DUPLICATE_COSINE = 0.999  # embeddings this close are the same recording
+
+
+def duplicate_groups(
+    embeddings: list[np.ndarray | None], threshold: float = DUPLICATE_COSINE
+) -> np.ndarray:
+    """Group id per track; near-identical embeddings share a group.
+
+    A library holds the same recording several times (other folder, mp3 and
+    flac). Cross-validation must keep such copies in one fold, or a model
+    is scored on tracks it effectively trained on.
+    """
+    n = len(embeddings)
+    parent = np.arange(n)
+    rows = [i for i, e in enumerate(embeddings) if e is not None and np.any(e)]
+    dims = {len(embeddings[i]) for i in rows}  # type: ignore[arg-type]
+    if len(rows) < 2 or len(dims) != 1:
+        return parent
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = int(parent[i])
+        return i
+
+    unit = np.stack([embeddings[i] for i in rows]).astype(np.float32)  # type: ignore[misc]
+    unit /= np.linalg.norm(unit, axis=1, keepdims=True)
+    for start in range(0, len(rows), _CHUNK):
+        block = unit[start : start + _CHUNK] @ unit.T
+        for a, b in zip(*np.nonzero(block >= threshold)):
+            a += start
+            if a < b:
+                parent[find(rows[a])] = find(rows[b])
+    return np.array([find(i) for i in range(n)])
+
+
 def ridge_oof(
-    z: np.ndarray, y: np.ndarray, gram: np.ndarray, alphas, folds: int, seed: int
+    z: np.ndarray,
+    y: np.ndarray,
+    gram: np.ndarray,
+    alphas,
+    folds: int,
+    seed: int,
+    groups: np.ndarray | None = None,
 ) -> np.ndarray:
     """Out-of-fold ridge predictions, shape ``(len(alphas), *y.shape)``.
 
     ``y`` may be a vector or a one-hot matrix; each fold's Gram is the full
-    ``gram`` (Z'Z) minus its held-out rows.
+    ``gram`` (Z'Z) minus its held-out rows. Rows sharing a ``groups`` id
+    (see :func:`duplicate_groups`) always land in the same fold.
     """
-    order = np.random.default_rng(seed).permutation(len(y))
-    fold_of = np.empty(len(y), dtype=int)
-    fold_of[order] = np.arange(len(y)) % folds
+    if groups is None:
+        group_of = np.arange(len(y))
+    else:
+        group_of = np.unique(groups, return_inverse=True)[1]
+    n_groups = int(group_of.max()) + 1 if len(y) else 0
+    order = np.random.default_rng(seed).permutation(n_groups)
+    fold_of_group = np.empty(n_groups, dtype=int)
+    fold_of_group[order] = np.arange(n_groups) % folds
+    fold_of = fold_of_group[group_of]
     oof = np.zeros((len(alphas), *y.shape))
     for f in range(folds):
         tr, te = fold_of != f, fold_of == f
@@ -88,10 +140,6 @@ def standardised_design(
     z -= center  # standardised in place
     z /= scale
     return keys, emb_dim, z, center, scale
-
-
-ALPHAS = (100.0, 300.0, 1000.0, 3000.0, 10000.0)
-_CHUNK = 2000  # rows per design-matrix block when scoring
 
 
 def auc(scores: np.ndarray, positive: np.ndarray) -> float:
@@ -145,11 +193,16 @@ class LinearModel:
         return out
 
 
-def _cv_design(train: list[TrackInput], y: np.ndarray, alphas, folds: int, seed: int):
-    """Standardised design, its gram matrix and out-of-fold scores per alpha."""
+def _cv_design(
+    train: list[TrackInput], y: np.ndarray, alphas, folds: int, seed: int, repeats: int = 1
+):
+    """Standardised design, its gram matrix and out-of-fold scores per alpha
+    for each of ``repeats`` fold assignments (duplicates kept together)."""
     keys, emb_dim, z, center, scale = standardised_design(train)
     gram = z.T @ z
-    return keys, emb_dim, z, center, scale, gram, ridge_oof(z, y, gram, alphas, folds, seed)
+    groups = duplicate_groups([inp.embedding for inp in train])
+    oofs = [ridge_oof(z, y, gram, alphas, folds, seed + r, groups) for r in range(repeats)]
+    return keys, emb_dim, z, center, scale, gram, oofs
 
 
 def _linear_model(keys, emb_dim, center, scale, coef, mu, alpha: float) -> LinearModel:
@@ -175,7 +228,7 @@ def fit_linear(
 ) -> tuple[LinearModel, np.ndarray, float]:
     """Fit ridge on ``train`` against ``y`` (n, outputs); alpha by the best
     cross-validated ``metric``. Returns (model, out-of-fold scores, metric)."""
-    keys, emb_dim, z, center, scale, gram, oof = _cv_design(train, y, alphas, folds, seed)
+    keys, emb_dim, z, center, scale, gram, (oof,) = _cv_design(train, y, alphas, folds, seed)
     results = [metric(o, y) for o in oof]
     best = int(np.nanargmax(results))
     mu = y.mean(axis=0)
@@ -191,11 +244,22 @@ def fit_linear_per_output(
     alphas: tuple[float, ...] = ALPHAS,
     folds: int = 5,
     seed: int = 0,
+    repeats: int = 1,
 ) -> tuple[LinearModel, np.ndarray, list[float], list[float]]:
     """Like ``fit_linear`` with binary outputs, but each output gets its own
-    alpha (best cross-validated AUC). Returns (model, oof scores, AUCs, alphas)."""
-    keys, emb_dim, z, center, scale, gram, oof = _cv_design(train, y, alphas, folds, seed)
-    aucs = np.array([[auc(o[:, j], y[:, j]) for j in range(y.shape[1])] for o in oof])
+    alpha (best cross-validated AUC). Returns (model, oof scores, AUCs, alphas).
+
+    With few positives one fold assignment decides little: the AUC of a
+    10-track tag moves by +-0.1 between seeds. ``repeats`` averages the AUC
+    over that many assignments, for choosing alpha and for the value
+    returned (the out-of-fold scores are those of the first).
+    """
+    keys, emb_dim, z, center, scale, gram, oofs = _cv_design(train, y, alphas, folds, seed, repeats)
+    oof = oofs[0]
+    aucs = np.mean(
+        [[[auc(o[:, j], y[:, j]) for j in range(y.shape[1])] for o in run] for run in oofs],
+        axis=0,
+    )
     best = np.nanargmax(np.nan_to_num(aucs, nan=-1.0), axis=0)
     mu = y.mean(axis=0)
     rhs = z.T @ (y - mu)

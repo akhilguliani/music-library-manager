@@ -6,15 +6,18 @@ hashtag queues; "no" answers are never tagged. Every other track counts as
 a negative while training (positive-unlabeled data), so the cross-validated
 AUC says how well the model separates your tracks from the rest.
 
-One multi-output ridge (``linear_model.fit_linear``) covers every tag. A
-tag is written only when its AUC clears ``HASHTAG_RULES["min_auc"]``; the
-threshold is the score your own examples reach at ``recall`` (out of fold),
-capped at ``max_share`` of the library. Hand tags are never removed (family
-``hashtags`` owns only what it wrote) and are written in your spelling.
+One multi-output ridge (``linear_model.fit_linear_per_output``) covers
+every tag. A tag is written only when its AUC, averaged over ``cv_repeats``
+fold assignments, clears ``HASHTAG_RULES["min_auc"]``. Each written tag goes
+to the top-scoring ``share`` of the library: the share of tracks that reach
+the score your own examples reach at ``recall`` out of fold, at most
+``max_share``. Hand tags are never removed (family ``hashtags`` owns only
+what it wrote) and are written in your spelling.
 """
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -133,7 +136,7 @@ class HashtagModel:
     tags: list[str]  # "#ClearBeat", ...
     linear: dict[str, Any]  # LinearModel.to_dict(), one output per tag
     thresholds: list[float]
-    cv: dict[str, Any]  # {"tags": {tag: auc, positives, recall, share, alpha}}
+    cv: dict[str, Any]  # {"tags": {tag: auc, positives, recall, share, alpha}, "rules"}
     n_tracks: int
 
     def key(self) -> tuple[str, str, str]:
@@ -148,40 +151,59 @@ class HashtagModel:
 
     @property
     def written(self) -> list[str]:
-        """Tags good enough to write (cross-validated AUC >= ``min_auc``)."""
-        return [t for t in self.tags if self.cv["tags"][t]["auc"] >= HASHTAG_RULES["min_auc"]]
+        """Tags good enough to write: cross-validated AUC >= the ``min_auc``
+        the model was fitted under (rules are part of the model key)."""
+        min_auc = self.cv.get("rules", HASHTAG_RULES)["min_auc"]
+        return [t for t in self.tags if self.cv["tags"][t]["auc"] >= min_auc]
 
     def scores(self, inputs: list[TrackInput]) -> np.ndarray:
         return LinearModel.from_dict(self.linear).scores(inputs)
 
 
+def fit_rules() -> dict[str, Any]:
+    """The rule values a fitted model depends on."""
+    return {k: HASHTAG_RULES[k] for k in ("min_auc", "cv_repeats", "recall", "max_share")}
+
+
 def model_key(models: list[str], labels: HashtagLabels) -> tuple[str, str, str]:
-    return labeled_model_key(HASHTAGS_VERSION, models, labels.items())
+    """A model, label or rule change forces a refit."""
+    rules = ("\0rules", json.dumps(fit_rules(), sort_keys=True), 0)
+    return labeled_model_key(HASHTAGS_VERSION, models, [*labels.items(), rules])
 
 
 def fit_hashtags(
     inputs: dict[str, TrackInput], labels: HashtagLabels, models: list[str]
 ) -> HashtagModel:
-    """Fit one ridge over every learnable tag; pick thresholds out of fold."""
+    """Fit one ridge over every learnable tag.
+
+    The share of the library a tag may reach comes from the out-of-fold
+    scores; the threshold is then read off the *final* model's scores, the
+    ones tagging uses. (In-sample scores spread wider than out-of-fold ones,
+    so an out-of-fold threshold applied to them broke the ``max_share`` cap.)
+    """
     if not labels.tags:
         raise ValueError(
             f"No hand tag has {HASHTAG_RULES['min_positives']}+ tracks with feature vectors"
         )
     paths = list(inputs)
     y = np.array([[p in labels.positive[t] for t in labels.tags] for p in paths], dtype=float)
-    linear, oof, aucs, alphas = fit_linear_per_output([inputs[p] for p in paths], y, alphas=_ALPHAS)
+    rules = fit_rules()
+    train = [inputs[p] for p in paths]
+    linear, oof, aucs, alphas = fit_linear_per_output(
+        train, y, alphas=_ALPHAS, repeats=rules["cv_repeats"]
+    )
+    final = linear.scores(train)
     thresholds, stats = [], {}
     for j, tag in enumerate(labels.tags):
         pos = y[:, j].astype(bool)
-        cut = float(np.quantile(oof[pos, j], 1 - HASHTAG_RULES["recall"]))
-        cap = float(np.quantile(oof[:, j], 1 - HASHTAG_RULES["max_share"]))
-        threshold = max(cut, cap)
-        share = float((oof[~pos, j] >= threshold).mean())
-        thresholds.append(threshold)
+        cut = float(np.quantile(oof[pos, j], 1 - rules["recall"]))
+        share = min(float((oof[:, j] >= cut).mean()), rules["max_share"])
+        oof_threshold = float(np.quantile(oof[:, j], 1 - share))
+        thresholds.append(float(np.quantile(final[:, j], 1 - share)))
         stats[tag] = {
             "auc": round(aucs[j], 3),
             "positives": int(pos.sum()),
-            "recall": round(float((oof[pos, j] >= threshold).mean()), 3),
+            "recall": round(float((oof[pos, j] >= oof_threshold).mean()), 3),
             "share": round(share, 4),
             "alpha": alphas[j],
         }
@@ -192,7 +214,7 @@ def fit_hashtags(
         labels.tags,
         linear.to_dict(),
         thresholds,
-        {"tags": stats},
+        {"tags": stats, "rules": rules},
         len(paths),
     )
 

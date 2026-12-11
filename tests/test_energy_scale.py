@@ -18,6 +18,7 @@ from vdj_manager.analysis.energy_scale import (
     segment_mean,
 )
 from vdj_manager.analysis.tag_history import TagHistory
+from vdj_manager.config import ENERGY_SCALE_VERSION
 from vdj_manager.core.models import Song, Tags
 
 
@@ -190,7 +191,7 @@ def test_apply_writes_grouping_and_history(tmp_path, fitted):
         ("Energy 4", "remove", "replaced"),
     }
     assert history.runs()[0]["id"] == run_id
-    assert history.runs()[0]["vocab_version"] == "energy-v1"
+    assert history.runs()[0]["vocab_version"] == ENERGY_SCALE_VERSION
     assert json.loads(history.runs()[0]["params"]) == {"scale": "spread"}
 
 

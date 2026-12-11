@@ -42,6 +42,7 @@ from .feature_store import load_cached_batch
 from .linear_model import (
     TrackInput,
     design_matrix,
+    duplicate_groups,
     ridge_coefs,
     ridge_oof,
     standardised_design,
@@ -190,7 +191,8 @@ def fit_energy(
 
     # Choose alpha by k-fold CV (out-of-fold predictions also give the report).
     gram = z.T @ z
-    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed)
+    groups = duplicate_groups([inp.embedding for inp in train])
+    oof = ridge_oof(z, y, gram, _ALPHAS, folds, seed, groups)
     errors = np.abs(oof - y).mean(axis=1)
     best = int(np.argmin(errors))
     pred_cv = oof[best]

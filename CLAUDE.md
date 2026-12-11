@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1583 tests)
+pytest tests/ -v                    # Run all tests (1621 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -116,7 +116,10 @@ vdj_manager/
 - Use lxml's default output format (single quotes in XML declaration, LF line endings)
 - `_filepath_to_elem` dict provides O(1) XML element lookups (built during `load()`)
 - Atomic save via temp file + `os.replace()` prevents database corruption on crash
-- `save()` re-parses its output and checks the song count before replacing the file (`_verify_output`); tag `--apply` refuses while VirtualDJ is running (`virtualdj_running()`, pgrep), since VDJ rewrites database.xml on quit
+- `save()` = `snapshot()` (serialise the tree, main thread) + `write_snapshot()` (format, `_verify_output` re-parse + song count, atomic replace; thread-safe, under `_WRITE_LOCK`) + `mark_saved()`; `dirty` is a generation counter, so edits made during a background write stay dirty
+- Every write of `db_path` refuses while VirtualDJ is running (`require_virtualdj_closed()` inside `write_snapshot`, `VirtualDJRunningError`), since VDJ rewrites database.xml on quit; exports to another path are allowed
+- GUI writes go through `ui/saving.py`: `ready_to_write()` (VDJ check + backup via `prepare_write`) before an operation, `save_database()` (Retry dialog) after it; the debounced main-window save uses `DatabaseSaveWorker(snapshot)`; `closeEvent` confirms, cancels workers, waits, then saves if `dirty`
+- `FileValidator.is_offline()`: a path on an unmounted `/Volumes/<name>` is offline, never "missing" (`split_missing`, category `audio_offline`); `volume_root` lives in `files/validator.py`
 - The local VDJ database can carry trailing bytes after `</VirtualDJ_Database>` written by VirtualDJ itself (seen 2026-11-28); never "repair" it without the user
 
 **Shared Feature Layer (`features:v2`):**
@@ -165,6 +168,7 @@ vdj_manager/
 **Style (Phase 6):**
 - `analyze style` previews by default; one exclusive tag per track from `config.STYLES` (zouk / kizomba / fusion), family `style`
 - `style.song_label()` reads `config.STYLE_RULES`: strong labels (title/file-name cue, explicit Genre, `#Kiz`, Labeling answers kind `style`) decide the tag; weak labels (other Genre → fusion, folder keywords) only train; Genre vs folder conflicts are left out of training
+- CV folds keep copies of a recording together: `linear_model.duplicate_groups` (embedding cosine >= 0.999) feeds `ridge_oof(groups=...)` in every model (style, hashtags, elements, energy); never report a metric from ungrouped folds
 - Classifier = `linear_model.fit_linear` one-hot ridge + `share_offsets` (per-class bias so predicted shares match label shares; ridge under-predicts kizomba); `StyleModel` only predicts, `style.tag_tracks` applies "strong label wins" and records `TrackTags.notes` (source, model)
 - Label-trained models share `vocab_tagging.labeled_model_key` (labels fingerprint in the key) and `cached_model_with_inputs` (stored-or-fit via `cached_calibration`; a stored model loads only the scope's inputs); `VocabRun.calibration` is the `Calibrated` protocol (`key()`, `to_dict()`, `n_tracks`), commands narrow with isinstance
 - Genre "Pop" inside zouk folders is usually the original song (zoukable), not a remix; remixes say so in the title
@@ -172,7 +176,9 @@ vdj_manager/
 **Personal hashtags (Phase 7):**
 - `analyze hashtags` previews by default; learnable = hand tags with `HASHTAG_RULES["min_positives"]`+ tracks, excluding `hashtags.tool_words()` (other vocabularies, legacy mood, `exclude`)
 - Positives = hand tags not owned by family `hashtags` (never train on our output) + Labeling "yes" (tasks with `source.kind == "hashtag"`, `source.tag`); "no" = never tagged; everything else is a negative while training (positive-unlabeled)
-- `linear_model.fit_linear_per_output`: one gram, best alpha per tag by OOF AUC (search up to 1e5: few positives want strong shrinkage); written only if AUC >= `min_auc`; threshold = OOF score at `recall` of your tracks, capped at `max_share` of the library
+- `linear_model.fit_linear_per_output`: one gram, best alpha per tag by OOF AUC averaged over `cv_repeats` fold assignments (a 10-track tag's AUC moves +-0.1 between seeds; search up to 1e5: few positives want strong shrinkage); written only if that AUC >= `min_auc`
+- Share of the library per tag = share reaching the OOF score at `recall` of your tracks, at most `max_share`; the threshold is that quantile of the *final* model's scores (an OOF threshold on in-sample scores broke the cap); rule values are in the model key and in `cv["rules"]`
+- "Hashtag: suggest more" (`load_hashtag_inputs`) excludes tags the `hashtags` family wrote from its positives (`LabelContext.tool_hashtags`)
 - Written in the user's most common spelling (`#ClearBeat`); `plan_user2` compares case-insensitively, so a hand-tagged track never gets a duplicate
 - Answers come from `LabelStore.answers_by_tag("hashtag")` (one query, tags via `labels.norm_tag`); `--untagged` = tracks without a tag this family owns
 
@@ -250,6 +256,7 @@ vdj_manager/
 - Module-scoped `qapp` fixture in individual test files for Qt tests
 - Qt tests need explicit event loop pumping between signal emissions
 - Analysis workers stream results — tests must simulate streaming via `result_ready` before calling `_on_*_finished`
+- conftest stubs `core.database.virtualdj_running` to False (override the `_virtualdj_closed` fixture to test the real check) and answers Yes to any QMessageBox at session teardown; a test that leaves a main window with a dirty, unsavable database must clear `window._database`, or closing it opens a modal dialog and hangs
 - Workers with lazy imports need patching at the source module (e.g., `vdj_manager.analysis.energy.EnergyAnalyzer`)
 - ProcessPoolExecutor tests: patch with ThreadPoolExecutor so mocks are visible in same process
 - Each bug fix should have a corresponding test case

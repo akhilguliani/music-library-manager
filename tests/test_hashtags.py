@@ -6,15 +6,24 @@ import numpy as np
 
 from vdj_manager.analysis.hashtags import (
     FAMILY,
+    HashtagModel,
     fit_hashtags,
     hashtag_answers,
     hashtag_labels,
+    model_key,
     prepare_hashtags,
     tag_tracks,
 )
 from vdj_manager.analysis.labels import LabelStore, LabelTask, make_options
-from vdj_manager.analysis.linear_model import TrackInput, auc, fit_linear_per_output
+from vdj_manager.analysis.linear_model import (
+    TrackInput,
+    auc,
+    duplicate_groups,
+    fit_linear_per_output,
+    ridge_oof,
+)
 from vdj_manager.analysis.tag_history import TagHistory
+from vdj_manager.config import HASHTAG_RULES
 from vdj_manager.core.models import Song, Tags
 
 
@@ -137,3 +146,70 @@ def test_fit_linear_per_output_picks_alpha_per_column():
     assert aucs[0] > 0.95 and abs(aucs[0] - auc(oof[:, 0], y[:, 0])) < 1e-9
     assert alphas[0] == 1.0 and model.alpha == max(alphas)
     assert model.scores(train).shape == (300, 2)
+
+
+# --- audit fixes: cap, gate, rules, grouped folds ---------------------------
+
+
+def test_written_tag_never_exceeds_max_share_of_the_library(tmp_path):
+    """The cap is read off the final model's scores (the ones tagging uses);
+    an out-of-fold threshold applied to them let tags overshoot it."""
+    candidates, inputs = _library(n=800)
+    labels = hashtag_labels(candidates, TagHistory(tmp_path / "t.db"))
+    model = fit_hashtags(inputs, labels, [])
+    tagged = tag_tracks(model, inputs, labels)
+    limit = int(np.ceil(HASHTAG_RULES["max_share"] * len(inputs)))
+    for tag in model.written:
+        count = sum(tag.lstrip("#") in t.tags for t in tagged.values())
+        assert 0 < count <= limit, (tag, count, limit)
+
+
+def test_rule_change_forces_a_refit_and_stored_model_keeps_its_gate(tmp_path):
+    candidates, inputs = _library()
+    labels = hashtag_labels(candidates, TagHistory(tmp_path / "t.db"))
+    model = fit_hashtags(inputs, labels, [])
+    assert model.cv["rules"]["min_auc"] == HASHTAG_RULES["min_auc"]
+    before = model_key([], labels)
+    with patch.dict(HASHTAG_RULES, {"min_auc": 0.99999}):
+        assert model_key([], labels) != before
+        # a model fitted under the old rule is judged by the old rule
+        assert HashtagModel.from_dict(model.to_dict()).written == model.written
+
+
+def test_gate_auc_is_averaged_over_fold_assignments():
+    """One assignment decides little for a 10-track tag; the reported AUC is
+    the mean over ``repeats`` assignments."""
+    rng = np.random.default_rng(1)
+    n = 300
+    train = [TrackInput({}, rng.normal(size=8).astype(np.float32), None, None) for _ in range(n)]
+    y = np.zeros((n, 1))
+    y[rng.choice(n, 10, replace=False), 0] = 1.0
+    single = [fit_linear_per_output(train, y, alphas=(1000.0,), seed=s)[2][0] for s in range(5)]
+    averaged = fit_linear_per_output(train, y, alphas=(1000.0,), seed=0, repeats=5)[2][0]
+    assert abs(averaged - np.mean(single)) < 1e-9
+    assert max(single) - min(single) > 0.01  # seeds disagree; the mean does not move
+
+
+def test_duplicate_groups_finds_copies_of_a_recording():
+    rng = np.random.default_rng(0)
+    base = rng.normal(size=(4, 16))
+    embeddings = [base[0], base[1], base[0] * 1.0001, None, base[2], base[1] + 1e-5, np.zeros(16)]
+    groups = duplicate_groups(embeddings)
+    assert groups[0] == groups[2] and groups[1] == groups[5]
+    assert len({groups[0], groups[1], groups[3], groups[4], groups[6]}) == 5
+
+
+def test_grouped_folds_stop_duplicates_from_leaking():
+    """Every recording twice, random labels: with the copies in different
+    folds the model 'predicts' the held-out copy; grouped, it cannot."""
+    rng = np.random.default_rng(0)
+    half = 150
+    x = rng.normal(size=(half, 120))
+    labels = (rng.random(half) < 0.5).astype(float)
+    z = np.vstack([x, x])
+    y = np.concatenate([labels, labels])
+    gram = z.T @ z
+    leaky = ridge_oof(z, y, gram, [1.0], 5, 0)[0]
+    grouped = ridge_oof(z, y, gram, [1.0], 5, 0, duplicate_groups(list(z)))[0]
+    assert auc(leaky, y) > 0.8
+    assert auc(grouped, y) < 0.65

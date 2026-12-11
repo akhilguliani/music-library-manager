@@ -60,6 +60,7 @@ from .linear_model import (
     LinearModel,
     TrackInput,
     accuracy,
+    duplicate_groups,
     fit_linear,
     ridge_oof,
     standardised_design,
@@ -529,7 +530,9 @@ def cv_predictions(
     if len(paths) < folds:
         return {}
     classes = np.array([ELEMENT_NAMES.index(labels[path_key(p)]) for p in paths])
-    _, _, z, _, _ = standardised_design([inputs[p] for p in paths])
+    train = [inputs[p] for p in paths]
+    _, _, z, _, _ = standardised_design(train)
     y = np.eye(len(ELEMENT_NAMES))[classes]
-    oof = ridge_oof(z, y, z.T @ z, [alpha], folds, 0)[0]
+    groups = duplicate_groups([inp.embedding for inp in train])
+    oof = ridge_oof(z, y, z.T @ z, [alpha], folds, 0, groups)[0]
     return {p: ELEMENT_NAMES[i] for p, i in zip(paths, oof.argmax(axis=1).tolist())}

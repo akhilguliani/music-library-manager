@@ -53,6 +53,8 @@ class LabelContext:
     model: ElementModel | StyleModel | None = None
     inputs: dict[str, TrackInput] = field(default_factory=dict)
     labels: dict[str, Any] = field(default_factory=dict)  # local path -> label
+    # database path -> hashtags the ``hashtags`` family wrote (not your own)
+    tool_hashtags: dict[str, set[str]] = field(default_factory=dict)
 
     def unlabeled(self) -> Candidates:
         return [
@@ -109,6 +111,15 @@ def load_feature_inputs(ctx: LabelContext, store: LabelStore) -> None:
     from .energy_scale import load_inputs
 
     ctx.inputs = load_inputs(_cache(), [local for _, local in ctx.candidates], with_mik=False)
+
+
+def load_hashtag_inputs(ctx: LabelContext, store: LabelStore) -> None:
+    from .hashtags import FAMILY
+    from .tag_history import TagHistory
+
+    load_feature_inputs(ctx, store)
+    owned = TagHistory().owned_tags(FAMILY, [song.file_path for song, _ in ctx.candidates])
+    ctx.tool_hashtags = {path: {t.lower() for t in tags} for path, tags in owned.items() if tags}
 
 
 def element_task(name: str, question: str, **source: Any) -> LabelTask:
@@ -249,8 +260,13 @@ def hashtag_check(ctx: LabelContext, tag: str, n: int = 50, seed: int = 0) -> Bu
 
 
 def hashtag_suggestions(ctx: LabelContext, tag: str, n: int = 50) -> Built:
-    """Untagged tracks that sound most like the ones already carrying
-    ``#tag`` (ridge on the embedding). Grows a personal tag quickly."""
+    """Tracks that sound most like the ones *you* tagged ``#tag`` (ridge on
+    the embedding). Grows a personal tag quickly.
+
+    Tags this tool wrote are not examples: learning from them would only
+    confirm the model's own guesses, and those tracks are the ones worth
+    asking about.
+    """
     tag = norm_tag(tag)[1:]
     pool, vectors = [], []
     for song, local in ctx.candidates:
@@ -258,7 +274,13 @@ def hashtag_suggestions(ctx: LabelContext, tag: str, n: int = 50) -> Built:
         if vector is not None:
             pool.append(song)
             vectors.append(vector)
-    y = np.array([f"#{tag}" in user2_words(s) for s in pool], dtype=float)
+    y = np.array(
+        [
+            f"#{tag}" in user2_words(s) and f"#{tag}" not in ctx.tool_hashtags.get(s.file_path, ())
+            for s in pool
+        ],
+        dtype=float,
+    )
     if y.sum() < 5:
         raise ValueError(f"Need at least 5 tracks tagged #{tag} to suggest more")
     emb = np.stack(vectors).astype(np.float64)
@@ -352,10 +374,10 @@ BUILDERS: dict[str, Builder] = {
     ),
     "hashtag_suggestions": Builder(
         "Hashtag: suggest more",
-        "Untagged tracks that sound like your tagged ones: grow a personal tag.",
+        "Tracks that sound like the ones you tagged yourself: grow a personal tag.",
         hashtag_suggestions,
         {"tag": "HighEnergy", "n": 50},
-        prepare=load_feature_inputs,
+        prepare=load_hashtag_inputs,
     ),
     "from_vdj_list": Builder(
         "Any VirtualDJ list",

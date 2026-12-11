@@ -565,6 +565,56 @@ stage explicit file paths only (untracked drafts: `Screenshots/`,
 `wiki/UI-UX-Research.md`, `.claude/settings.local.json`); `/simplify` + dev
 log + push per piece.
 
+## Audit P0 fixes (2026-12-11)
+
+A full-codebase audit (architecture, ML pipeline, performance, GUI) ranked
+13 P0 items; all are fixed. Tests: 1,621 passing.
+
+**GUI data safety (`dcdaae1`)**
+- File Tags tab wrote track A's tags into track B ("Save to File" after a
+  selection change). Fields now belong to one file (`_file_tags_path`).
+- An unplugged `/Volumes` drive made Clean/Remove offer to delete all its
+  tracks. `FileValidator.is_offline` / `split_missing`: offline is not missing.
+- `VDJDatabase.save()` itself refuses while VirtualDJ runs (was tag CLI only);
+  GUI operations use `ui/saving.py` (`ready_to_write`, `save_database` with
+  Retry) so a failed save no longer leaves a panel stuck.
+- `VDJDatabase.dirty`: quitting confirms, stops workers and saves their
+  results; loading another database saves the current one first.
+
+**Player / online (`a9e46ac`)**: waveform loading never blocks (one decode,
+latest request wins); VLC errors reported (`engine.on_error`); MusicBrainz
+searches get a socket timeout.
+
+**Background save (`33d0e5e`)**: `save()` = `snapshot()` + `write_snapshot()`
++ `mark_saved()`; the debounced rating/cue/play-count save writes in
+`DatabaseSaveWorker` (was ~0.7 s on the main thread per edit).
+
+**ML integrity**
+- Folds keep duplicates together (`linear_model.duplicate_groups`, cosine
+  >= 0.999 on the embedding): 3,155 of 15,195 tracks are copies and 1,184
+  clusters straddled folds. Versions bumped (`style-v2`, `elements-v3`,
+  `energy-v2`, `hashtags-v2`), so every model refits on its next run.
+- Hashtag gate: AUC averaged over `cv_repeats` = 5 fold assignments
+  (`#Traditional`, 10 examples, was 0.834 on seed 0 and 0.70 on average; run
+  #5 wrote it to 349 tracks). Now 0.80 -> not written.
+- Hashtag cap: share from out-of-fold scores, threshold read off the final
+  model's scores, so `max_share` holds (run #5: `#Mellow` 554 adds vs 456).
+- `HASHTAG_RULES` values are part of the model key and stored in `cv.rules`.
+- "Hashtag: suggest more" no longer trains on tags the tool wrote
+  (`LabelContext.tool_hashtags`); those tracks are now asked about.
+- Real-library preview after the change (not applied): written tags
+  #Cineamatic 0.83, #ClearBeat 0.81, #Desi 0.81, #Mellow 0.84, #neo 0.87,
+  #rnb 0.81, #Tribal 0.85; style CV 87% (clear labels 80%, kizomba recall
+  57%); elements seed agreement 72%; energy rank corr 0.786.
+
+**Open decisions for the user**
+- Run #5 hashtags are still in the database under the old rules; a new
+  `analyze hashtags --apply` would remove `#Traditional` (349) and trim the
+  others to the cap. Not run.
+- Tiny tags still spread wide: `#Cineamatic` (11 examples) would add 445
+  tracks. The AUC gate does not bound precision; consider capping additions
+  relative to the number of examples.
+
 ## Commits
 
 | Commit | Summary |

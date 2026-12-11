@@ -66,7 +66,7 @@ def get_sonovault_api_key() -> str | None:
 # history with every run so old and new tags can be told apart.
 DANCE_VOCAB_VERSION = "dance-v1"
 # Energy 1-10 learned from MIK (Phase 2); bump when the model inputs change.
-ENERGY_SCALE_VERSION = "energy-v1"
+ENERGY_SCALE_VERSION = "energy-v2"  # v2: duplicates share a CV fold
 
 # Tag history (separate from the analysis cache so clearing caches never
 # loses it).
@@ -167,7 +167,7 @@ DANCE_VOCAB: dict[str, dict] = {
 # Elements (Phase 4, `analyze elements`)
 # ---------------------------------------------------------------------------
 
-ELEMENTS_VERSION = "elements-v2"
+ELEMENTS_VERSION = "elements-v3"  # v3: duplicates share a CV fold
 # The user's hand-built Elements folder: its tier lists seed the classifier.
 # Seeds are snapshotted to ELEMENT_SEEDS_FILE on first use, so rebuilding the
 # folder from our own output never feeds back into training (--reseed re-reads).
@@ -272,7 +272,7 @@ ELEMENT_RULES: dict = {
 # (title cues, Genre field, folder names, hand tags) plus a classifier on
 # features:v2 for tracks without a clear label. Bump STYLE_VERSION when the
 # rules change.
-STYLE_VERSION = "style-v1"
+STYLE_VERSION = "style-v2"  # v2: duplicates share a CV fold
 STYLES = ("zouk", "kizomba", "fusion")  # fusion = zoukable fusion & other
 STYLE_RULES: dict = {
     # Title / file name cues: strong (decide the tag). Checked in order.
@@ -312,10 +312,11 @@ STYLE_RULES: dict = {
 # at least ``min_auc``. A track gets the tag when it scores at least as high
 # as the weakest ``recall`` share of your own examples (capped at
 # ``max_share`` of the library). ``exclude``: tags another tool already uses.
-HASHTAGS_VERSION = "hashtags-v1"
+HASHTAGS_VERSION = "hashtags-v2"  # v2: repeated grouped CV gate, cap on final scores
 HASHTAG_RULES: dict = {
     "min_positives": 10,
     "min_auc": 0.8,
+    "cv_repeats": 5,  # fold assignments the AUC is averaged over
     "recall": 0.5,
     "max_share": 0.03,
     "exclude": ["#kiz"],

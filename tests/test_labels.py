@@ -173,6 +173,27 @@ def test_hashtag_suggestions_returns_untagged_lookalikes(lib):
         build("hashtag_suggestions", LabelContext(cands, inputs=inputs), {"tag": "nobody", "n": 5})
 
 
+def test_hashtag_suggestions_do_not_learn_from_tool_written_tags(lib):
+    """Tags the hashtags family wrote are guesses, not examples: they don't
+    train the ranker and stay eligible for review."""
+    cands, inputs = lib[0], lib[1]
+    tagged = [s.file_path for s, _ in cands if "#HighEnergy" in s.tags.user2]
+    by_tool = {path: {"#highenergy"} for path in tagged[5:]}
+    ctx = LabelContext(cands, inputs=inputs, tool_hashtags=by_tool)
+
+    _, queue = build("hashtag_suggestions", ctx, {"tag": "HighEnergy", "n": len(cands)})
+    queued = {q.file_path for q in queue}
+
+    assert set(by_tool) <= queued  # the tool's own guesses are asked about
+    assert not queued & set(tagged[:5])  # your own tags are not
+
+    all_tool = LabelContext(
+        cands, inputs=inputs, tool_hashtags={path: {"#highenergy"} for path in tagged[1:]}
+    )
+    with pytest.raises(ValueError, match="at least 5"):
+        build("hashtag_suggestions", all_tool, {"tag": "HighEnergy", "n": 5})
+
+
 def test_from_vdj_list_matches_db_or_local_paths(tmp_path, lib):
     cands = lib[0]
     lst = tmp_path / "Pick.vdjfolder"
