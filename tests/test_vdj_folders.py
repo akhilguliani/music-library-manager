@@ -8,7 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from vdj_manager import cli as cli_module
-from vdj_manager.core.models import Song, Tags
+from vdj_manager.core.models import Infos, Scan, Song, Tags
 from vdj_manager.export.vdj_folders import (
     MANIFEST,
     FolderNode,
@@ -19,6 +19,7 @@ from vdj_manager.export.vdj_folders import (
     count_matches,
     filter_expr,
     plan_export,
+    play_paths_tree,
     render,
 )
 
@@ -49,7 +50,11 @@ def test_render_matches_virtualdj_format(tmp_path):
 
 def test_default_tree_covers_elements_tiers_and_vocab():
     tree = {n.name: n for n in build_tree()}
-    assert list(tree) == ["Elements", "Feelings", "Pace", "Combos"]
+    assert list(tree) == ["Elements", "Feelings", "Pace", "Combos", "Styles"]
+    zouk = {c.name: c for c in tree["Styles"].children[0].children}
+    assert zouk["All Zouk"].tags == ("zouk",)
+    assert ("zouk", "water") in [c.tags for c in zouk["Elements"].children]
+    assert ("zouk", "sensual") in [c.tags for c in zouk["Feelings"].children]
     earth = {c.name: c.tags for c in tree["Elements"].children[0].children}
     assert earth == {
         "All Earth": ("earth",),
@@ -115,6 +120,45 @@ def test_backup_copies_folders_without_appledouble(tmp_path):
     assert (target / "A.vdjfolder").exists() and not (target / "._A.vdjfolder").exists()
 
 
+def _track(name, user2, energy, bpm, key):
+    return (
+        Song(
+            FilePath=f"D:/m/{name}.mp3",
+            tags=Tags(Title=name, User2=user2, Grouping=str(energy), Key=key),
+            infos=Infos(SongLength=200.0),
+            scan=Scan(Bpm=60.0 / bpm),
+        ),
+        f"/Volumes/MyNVMe/m/{name}.mp3",
+    )
+
+
+def test_play_paths_are_static_ordered_lists_per_style():
+    tracks = [
+        _track("hot", "#zouk #fire", 8, 90, "8A"),
+        _track("calm", "#zouk #water", 2, 70, "8A"),
+        _track("mid", "#zouk #water", 5, 76, "9A"),
+        _track("kiz", "#kizomba #earth", 4, 100, "1B"),
+        _track("untagged", "#fire", 6, 80, "8A"),
+    ]
+    (root,) = play_paths_tree(tracks)
+    paths = {n.name: n for n in root.children}
+    assert list(paths) == ["Zouk", "Kizomba"]  # no fusion tracks -> no fusion lists
+    zouk = {c.name: c.songs for c in paths["Zouk"].children}
+    assert [t.title for t in zouk["Zouk - warm-up to peak"]] == ["calm", "mid", "hot"]
+    assert [t.title for t in zouk["Zouk Water"]] == ["calm", "mid"]
+    assert "Zouk Earth" not in zouk  # empty lists are left out
+    files = render(root.children, Path("P"))
+    text = files[Path("P/Zouk.subfolders/Zouk Water.vdjfolder")]
+    assert text.startswith('<?xml version="1.0" encoding="UTF-8"?>\r\n<VirtualFolder>\r\n\t<song ')
+    assert 'path="/Volumes/MyNVMe/m/calm.mp3"' in text and 'idx="1"' in text
+    counts = count_matches(root.children, [])
+    assert counts["Zouk/Zouk - warm-up to peak"] == 3
+
+
+def test_no_play_paths_without_style_tags():
+    assert play_paths_tree([_track("a", "#fire", 5, 80, "8A")]) == []
+
+
 # -- CLI -----------------------------------------------------------------------
 
 
@@ -147,6 +191,7 @@ def test_cli_preview_counts_and_never_writes(cli_setup):
     result = _run()
     assert result.exit_code == 0, result.output
     assert "Sensual Earth" in result.output and "Preview only" in result.output
+    assert "No Play Paths yet" in result.output
     assert list(folders.iterdir()) == []
 
 

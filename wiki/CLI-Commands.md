@@ -453,7 +453,7 @@ vdj-manager normalize apply -14 --destructive
 
 ### `export folders`
 
-VirtualDJ filter folders that browse the library by our tags (Phase 5): Elements (each element + tiers), Feelings, Pace and curated Combos (`config.VDJ_FOLDER_COMBOS`), as live `user 2 contains "#tag"` filters under one root (`VDJ Manager Tags`). Previews the tree with current track counts; `--apply` refuses while VirtualDJ runs, backs up the Folders directory, and only replaces files listed in its manifest.
+VirtualDJ filter folders that browse the library by our tags (Phase 5): Elements (each element + tiers), Feelings, Pace, curated Combos (`config.VDJ_FOLDER_COMBOS`) and Styles (zouk/kizomba/fusion × element/feeling), as live `user 2 contains "#tag"` filters under one root (`VDJ Manager Tags`), plus Play Paths: static lists per style ordered warm-up → peak by energy, then felt BPM and Camelot key (needs style tags). Previews the tree with current track counts; `--apply` refuses while VirtualDJ runs, backs up the Folders directory, and only replaces files listed in its manifest.
 
 ```bash
 vdj-manager export folders [OPTIONS]

@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1568 tests)
+pytest tests/ -v                    # Run all tests (1574 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -75,7 +75,7 @@ vdj_manager/
 │   ├── http.py         # JsonClient (429/5xx backoff, Retry-After) + shared RateLimiter per service
 │   └── resolver.py     # resolve_identity → enrich → resolve_and_cache (per-source freshness)
 ├── normalize/          # LUFS loudness normalization via ffmpeg
-├── export/             # Serato format conversion; vdj_folders.py = Phase 5 VDJ filter-folder export
+├── export/             # Serato format conversion; vdj_folders.py = Phase 5 VDJ filter-folder export; play_paths.py = ordered static lists
 ├── player/             # Audio playback (API-ready architecture)
 │   ├── engine.py       # PlaybackEngine (pure Python, no Qt) - VLC control, queue, history
 │   ├── bridge.py       # PlaybackBridge (Qt Signal adapter for engine callbacks)
@@ -179,6 +179,7 @@ vdj_manager/
 **VDJ folder export (Phase 5):**
 - `export folders` writes filter folders (`<FilterFolder filter="exists = 1 and user 2 contains &quot;#tag&quot;" scope="database" />`) under `VDJ_FOLDERS_ROOT`; field is spelled `user 2` (verified in VDJ; `user2` matches nothing)
 - VDJ's own format: CRLF, container = `Name.vdjfolder` (`<VirtualFolder />`) + `Name.subfolders/`, display order from an `order` file (names, CRLF)
+- Play Paths: `FolderNode.songs` = static list (`render_list`: `<VirtualFolder>` + tab-indented `<song path=... idx=.../>`, CRLF, `'`→`&apos;`, VDJ's native format); `play_paths.order_path` climbs energy levels, greedy felt-BPM + Camelot within a level (`PLAY_PATH_WEIGHTS`); `play_paths_tree()` is separate from the data-free `build_tree()`; built from database fields only (no feature cache); empty until style tags are applied
 - Manifest `.vdj_manager.json` in the root's subfolders = files we own; root without manifest refused; user files never touched; Folders backed up (`folders_<db>_<stamp>`)
 
 **Mixed In Key data:**

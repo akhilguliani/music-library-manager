@@ -477,6 +477,26 @@ Remix field is filled on 1,549 tracks: useful metadata, not a label.
   unchanged); scoped runs read only the scope (1.9 s vs 5.6 s); queue
   builders carry their own context loader (`Builder.prepare`).
 
+## Play paths + style folders (2026-12-11)
+
+- `export folders` gains **Styles/** (Zouk / Kizomba / Fusion: All, × element,
+  × feeling, live filters) and **Play Paths/**: static VirtualDJ lists per
+  style ("warm-up to peak" + one per element). Format copied from a list
+  VirtualDJ wrote itself (`Allan Z.vdjfolder`: CRLF, tab, `&apos;`, `idx`).
+- Order: energy levels rise (Grouping); inside a level, greedy nearest by
+  felt BPM (VDJ BPM folded 58-116, same as features:v2) + Camelot steps,
+  small penalty for slowing down. First try (one global greedy) drifted
+  *down* in energy over the list (decile means 7.8 → 1.5); banding by level
+  fixed it.
+- Simulated on predicted styles: Zouk Water 739 tracks, median |ΔBPM| 1.0,
+  75% harmonic transitions; Fusion warm-up 10,763 tracks built in 0.7 s.
+- Lists need applied style tags; until then the preview says so. Not written.
+- `/simplify`: rendering lives in `vdj_folders` (one escape map), PathTrack
+  built once per song, `play_paths_tree` separate from `build_tree`, only
+  style-tagged songs are path-resolved. Skipped: a numeric pair from
+  `normalize_key` (outside the diff), one tag index shared with
+  `count_matches` (minor).
+
 ## Resume checkpoint (2026-12-10)
 
 **State:** branch `feature/dance-tagging-elements`, all work pushed.

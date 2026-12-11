@@ -302,8 +302,18 @@ folders on `User 2`:
 | Feelings | one folder per dance tag (#sensual, #romantic, ...) |
 | Pace | chill / groove / drive |
 | Combos | curated pairs, e.g. Sensual Earth (#earth + #sensual) |
+| Styles | Zouk / Kizomba / Fusion: "All", then per element and per feeling |
+| Play Paths | static ordered lists per style: "warm-up to peak" + one per element |
 
 Filters update as tags change, so re-export only when the tree changes.
+
+Play Paths are fixed lists (re-export to refresh them). Each one climbs the
+energy levels (Grouping 1-10); within a level each next track is the one
+closest in felt BPM (VirtualDJ's BPM folded into 58-116) and Camelot key,
+preferring not to slow down. Play one from the top for a warm-up, or jump
+in at your current energy. They need style tags, so run
+`analyze style --apply` first; until then the preview says "No Play Paths
+yet". Weights: `config.PLAY_PATH_WEIGHTS`.
 The tool owns only that root: a manifest lists the files it wrote, a root
 it didn't create is refused, and folders you add inside are kept. Close
 VirtualDJ before `--apply`; the Folders directory is backed up first.

@@ -323,6 +323,11 @@ VDJ_FOLDER_COMBOS: list[tuple[str, tuple[str, ...]]] = [
     ("Sensual Chill", ("chill", "sensual")),
 ]
 
+# Ordered play paths (static lists under "Play Paths"): energy levels rise;
+# inside a level, cost of the next track = bpm per felt-BPM apart + key per
+# Camelot step + bpm_drop per BPM slower.
+PLAY_PATH_WEIGHTS = {"bpm": 0.25, "key": 1.0, "bpm_drop": 0.1}
+
 # MTG-Jamendo classes deliberately left out of every mapping above (non-dance
 # themes): advertising, background, commercial, corporate, documentary, film,
 # movie, trailer, christmas, holiday, children, game, sport, travel, retro,

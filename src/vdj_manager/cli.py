@@ -2495,12 +2495,16 @@ def export():
 def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | None, db_choice: str):
     """Write VirtualDJ filter folders that browse the library by our tags.
 
-    Elements (with tiers), Feelings, Pace and curated Combos, as live
-    filters on User 2, under one root folder the tool owns. Previews by
+    Elements (with tiers), Feelings, Pace, curated Combos and Styles as
+    live filters on User 2, plus ordered Play Paths (static lists that flow
+    by felt BPM, Camelot key and rising energy), under one root folder the
+    tool owns. Previews by
     default; --apply refuses while VirtualDJ runs and backs up Folders first.
     Folders you created are never overwritten.
     """
-    from .config import BACKUP_DIR, VDJ_FOLDERS_ROOT
+    from .analysis.elements import user2_words
+    from .analysis.track_filter import choose_tracks
+    from .config import BACKUP_DIR, STYLES, VDJ_FOLDERS_ROOT
     from .core.database import virtualdj_running
     from .export.vdj_folders import (
         FolderOwnershipError,
@@ -2509,6 +2513,7 @@ def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | No
         build_tree,
         count_matches,
         plan_export,
+        play_paths_tree,
     )
 
     db_path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
@@ -2520,17 +2525,23 @@ def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | No
     if apply_changes and virtualdj_running():
         console.print("[red]VirtualDJ is running: close it first (it rewrites its folders).[/red]")
         raise SystemExit(1)
-    tree = build_tree()
+    db = _open_db(db_choice)
+    songs = list(db.songs.values()) if db else []
+    styled = [s for s in songs if any(f"#{st}" in user2_words(s) for st in STYLES)]
+    paths = play_paths_tree(choose_tracks(styled)[0])
+    tree = build_tree() + paths
     try:
         plan = plan_export(folders_dir, root, tree)
     except FolderOwnershipError as e:
         console.print(f"[red]{e}[/red]")
         raise SystemExit(1) from e
-
-    db = _open_db(db_choice)
-    counts = count_matches(
-        tree, [s.tags.user2 or "" for s in db.songs.values() if s.tags] if db else []
-    )
+    counts = count_matches(tree, [s.tags.user2 or "" for s in songs if s.tags])
+    if db and not styled:
+        console.print(
+            "[yellow]No Play Paths yet: they need style tags (`analyze style --apply`).[/yellow]"
+        )
+    elif styled and not paths:
+        console.print("[yellow]No Play Paths: no style-tagged track resolved locally.[/yellow]")
 
     def show(nodes, prefix: str = "", depth: int = 0) -> None:
         for node in nodes:

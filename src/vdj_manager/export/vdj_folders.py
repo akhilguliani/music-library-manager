@@ -30,20 +30,26 @@ from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from ..config import DANCE_PACE, DANCE_VOCAB, ELEMENTS, VDJ_FOLDER_COMBOS
+from ..analysis.elements import user2_words
+from ..config import DANCE_PACE, DANCE_VOCAB, ELEMENTS, STYLES, VDJ_FOLDER_COMBOS
+from ..core.models import Song
+from .play_paths import PathTrack, order_path
 
 MANIFEST = ".vdj_manager.json"
 _HEADER = '<?xml version="1.0" encoding="UTF-8"?>\r\n'
 _CONTAINER = _HEADER + "<VirtualFolder />\r\n"
+_ATTR = {'"': "&quot;", "'": "&apos;"}  # VirtualDJ escapes both in attributes
 
 
 @dataclass
 class FolderNode:
-    """A filter folder (``tags`` set) or a container (``children`` set)."""
+    """A filter folder (``tags``), a static ordered list (``songs``) or a
+    container (``children``)."""
 
     name: str
     tags: tuple[str, ...] = ()  # all must be present (without '#')
     children: list[FolderNode] = field(default_factory=list)
+    songs: list[PathTrack] | None = None  # static list, in play order
 
 
 def filter_expr(tags: tuple[str, ...]) -> str:
@@ -55,8 +61,46 @@ def _title(tag: str) -> str:
     return tag.replace("-", " ").title()
 
 
+def _style_nodes() -> list[FolderNode]:
+    """Styles/<Style>/: all, per element and per feeling (live filters)."""
+    return [
+        FolderNode(
+            _title(style),
+            children=[
+                FolderNode(f"All {_title(style)}", (style,)),
+                FolderNode(
+                    "Elements", children=[FolderNode(_title(e), (style, e)) for e in ELEMENTS]
+                ),
+                FolderNode(
+                    "Feelings", children=[FolderNode(_title(t), (style, t)) for t in DANCE_VOCAB]
+                ),
+            ],
+        )
+        for style in STYLES
+    ]
+
+
+def play_paths_tree(tracks: list[tuple[Song, str]]) -> list[FolderNode]:
+    """``[Play Paths]`` with, per style, a warm-up → peak list and one per
+    element from the tags in the database now; ``[]`` when no track has a
+    style tag."""
+    pool = [(PathTrack.from_song(song, local), user2_words(song)) for song, local in tracks]
+
+    def ordered(name: str, *tags: str) -> FolderNode | None:
+        found = [t for t, words in pool if all(f"#{tag}" in words for tag in tags)]
+        return FolderNode(name, songs=order_path(found)) if found else None
+
+    styles = []
+    for style in STYLES:
+        lists = [ordered(f"{_title(style)} - warm-up to peak", style)]
+        lists += [ordered(f"{_title(style)} {_title(e)}", style, e) for e in ELEMENTS]
+        if found := [node for node in lists if node is not None]:
+            styles.append(FolderNode(_title(style), children=found))
+    return [FolderNode("Play Paths", children=styles)] if styles else []
+
+
 def build_tree() -> list[FolderNode]:
-    """The default tree from the element and dance vocabularies."""
+    """The filter-folder tree from the element, dance and style vocabularies."""
     elements = [
         FolderNode(
             _title(e),
@@ -72,18 +116,36 @@ def build_tree() -> list[FolderNode]:
         FolderNode(
             "Combos", children=[FolderNode(name, tuple(tags)) for name, tags in VDJ_FOLDER_COMBOS]
         ),
+        FolderNode("Styles", children=_style_nodes()),
     ]
+
+
+def render_list(tracks: list[PathTrack]) -> str:
+    """A static list in VirtualDJ's own format (CRLF, tab-indented songs)."""
+    lines = [_HEADER + "<VirtualFolder>"]
+    for idx, t in enumerate(tracks):
+        attrs = [f'path="{escape(t.path, _ATTR)}"']
+        if t.length:
+            attrs.append(f'songlength="{t.length:.1f}"')
+        if t.artist:
+            attrs.append(f'artist="{escape(t.artist, _ATTR)}"')
+        if t.title:
+            attrs.append(f'title="{escape(t.title, _ATTR)}"')
+        lines.append(f"\t<song {' '.join(attrs)} idx=\"{idx}\" />")
+    return "\r\n".join([*lines, "</VirtualFolder>"]) + "\r\n"
 
 
 def render(nodes: list[FolderNode], base: Path) -> dict[Path, str]:
     """Every file (path -> content) for ``nodes`` placed inside ``base``."""
     files: dict[Path, str] = {base / "order": "".join(f"{n.name}\r\n" for n in nodes)}
     for node in nodes:
-        if node.children:
+        if node.songs is not None:
+            files[base / f"{node.name}.vdjfolder"] = render_list(node.songs)
+        elif node.children:
             files[base / f"{node.name}.vdjfolder"] = _CONTAINER
             files.update(render(node.children, base / f"{node.name}.subfolders"))
         else:
-            expr = escape(filter_expr(node.tags), {'"': "&quot;"})
+            expr = escape(filter_expr(node.tags), _ATTR)
             files[base / f"{node.name}.vdjfolder"] = (
                 f'{_HEADER}<FilterFolder filter="{expr}" scope="database" />\r\n'
             )
@@ -158,7 +220,9 @@ def count_matches(nodes: list[FolderNode], user2_values: list[str]) -> dict[str,
     def walk(level: list[FolderNode], prefix: str) -> None:
         for node in level:
             path = f"{prefix}{node.name}"
-            if node.children:
+            if node.songs is not None:
+                counts[path] = len(node.songs)
+            elif node.children:
                 walk(node.children, f"{path}/")
             else:
                 sets = [index.get(f"#{t}", set()) for t in node.tags]
