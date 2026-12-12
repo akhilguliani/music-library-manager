@@ -268,3 +268,69 @@ class TestQuit:
 
         assert not event.isAccepted()
         shutdown.assert_not_called()
+
+
+class TestRunOffThread:
+    """End-of-operation saves write the file off the main thread."""
+
+    def test_runs_in_another_thread_and_returns_the_result(self, qapp):
+        from vdj_manager.ui.saving import run_off_thread
+
+        main = QThread.currentThread()
+        assert run_off_thread(lambda a, b: (QThread.currentThread() is not main, a + b), 2, 3) == (
+            True,
+            5,
+        )
+
+    def test_reraises_on_the_calling_thread(self, qapp):
+        from vdj_manager.ui.saving import run_off_thread
+
+        def boom():
+            raise OSError("read-only")
+
+        with pytest.raises(OSError, match="read-only"):
+            run_off_thread(boom)
+
+    def test_window_keeps_running_while_it_waits(self, qapp):
+        """Timers (and so repaints and worker signals) fire during the wait."""
+        import time
+
+        from PySide6.QtCore import QTimer
+
+        from vdj_manager.ui.saving import run_off_thread
+
+        ticks = []
+        timer = QTimer()
+        timer.timeout.connect(lambda: ticks.append(1))
+        timer.start(10)
+        run_off_thread(time.sleep, 0.2)
+        timer.stop()
+        assert len(ticks) >= 3
+
+    def test_save_database_writes_the_real_file_off_thread(self, qapp, real_db):
+        main = QThread.currentThread()
+        seen = []
+        real_db.update_song_tags("/test/song.mp3", Genre="Zouk")
+        from vdj_manager.core import database as core_db
+
+        original = core_db.write_snapshot
+
+        def spy(snapshot):
+            seen.append(QThread.currentThread() is main)
+            original(snapshot)
+
+        with patch("vdj_manager.ui.saving.write_snapshot", spy):
+            assert save_database(None, real_db)
+        assert seen == [False]
+        assert not real_db.dirty
+        assert b'Genre="Zouk"' in real_db.db_path.read_bytes()
+
+    def test_virtualdj_running_still_reaches_the_retry_dialog(self, qapp, real_db):
+        real_db.update_song_tags("/test/song.mp3", Genre="Zouk")
+        with (
+            patch("vdj_manager.core.database.virtualdj_running", return_value=True),
+            patch.object(QMessageBox, "warning", return_value=Button.Cancel) as warning,
+        ):
+            assert not save_database(None, real_db)
+        warning.assert_called_once()
+        assert real_db.dirty

@@ -5,7 +5,7 @@ import functools
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from lxml import etree
@@ -478,15 +478,20 @@ class VDJDatabase:
 
         return song_elem
 
-    def save(self, output_path: Path | None = None) -> None:
+    def save(
+        self,
+        output_path: Path | None = None,
+        write: "Callable[[SaveSnapshot], None] | None" = None,
+    ) -> None:
         """Save the database to file (``db_path`` unless ``output_path`` is given).
 
         Refuses to write ``db_path`` while VirtualDJ is running. The work is
-        ``snapshot`` + ``write_snapshot`` + ``mark_saved``; the GUI runs the
-        middle step in a worker thread.
+        ``snapshot`` + ``write_snapshot`` + ``mark_saved``. ``write`` replaces
+        the middle step (it must call ``write_snapshot`` and return when the
+        file is written); the GUI uses it to write in a worker thread.
         """
         snapshot = self.snapshot(output_path)
-        write_snapshot(snapshot)
+        (write or write_snapshot)(snapshot)
         self.mark_saved(snapshot)
 
     def snapshot(self, output_path: Path | None = None) -> "SaveSnapshot":

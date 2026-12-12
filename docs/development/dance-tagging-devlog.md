@@ -714,6 +714,20 @@ fail; the 1-10 spread scale comes from `analyze energy-scale`.
 
 Not done: normalization workers keep their own pools.
 
+## End-of-operation save off the main thread (2026-12-12)
+
+`save_database()` (the save after Clean, Import, Remove, Remap, an analysis
+run, a workflow, quitting, switching database) wrote the file on the main
+thread: 0.78 s frozen on the 24 MB library. It now takes the snapshot on the
+main thread and writes through `saving.run_off_thread()`: a worker thread
+plus a local event loop that excludes user input, so the window repaints and
+worker signals keep flowing while nothing new can be started. Measured on a
+temp copy of the real library: longest main-thread stall 0.09 s (the
+snapshot), total still 0.78 s.
+
+The backup copy stays on the main thread: 0.03 s for the same file, and the
+VirtualDJ check 0.02 s.
+
 ## Commits
 
 | Commit | Summary |

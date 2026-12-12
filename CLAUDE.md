@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1602 tests)
+pytest tests/ -v                    # Run all tests (1607 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -118,7 +118,7 @@ vdj_manager/
 - Atomic save via temp file + `os.replace()` prevents database corruption on crash
 - `save()` = `snapshot()` (serialise the tree, main thread) + `write_snapshot()` (format, `_verify_output` re-parse + song count, atomic replace; thread-safe, under `_WRITE_LOCK`) + `mark_saved()`; `dirty` is a generation counter, so edits made during a background write stay dirty
 - Every write of `db_path` refuses while VirtualDJ is running (`require_virtualdj_closed()` inside `write_snapshot`, `VirtualDJRunningError`), since VDJ rewrites database.xml on quit; exports to another path are allowed
-- GUI writes go through `ui/saving.py`: `ready_to_write()` (VDJ check + backup via `prepare_write`) before an operation, `save_database()` (Retry dialog) after it; the debounced main-window save uses `DatabaseSaveWorker(snapshot)`; `closeEvent` confirms, cancels workers, waits, then saves if `dirty`
+- GUI writes go through `ui/saving.py`: `ready_to_write()` (VDJ check + backup via `prepare_write`) before an operation, `save_database()` (Retry dialog) after it, which writes the file via `run_off_thread()` (worker thread + event loop without user input, so the window keeps painting; `database.save(write=...)`); the debounced main-window save uses `DatabaseSaveWorker(snapshot)`; `closeEvent` confirms, cancels workers, waits, then saves if `dirty`
 - `FileValidator.is_offline()`: a path on an unmounted `/Volumes/<name>` is offline, never "missing" (`split_missing`, category `audio_offline`); `volume_root` lives in `files/validator.py`
 - Backups: `BackupManager.plan_prune()`/`prune()` follow `config.BACKUP_RETENTION` (per database: newest 10, newest per day for 30 days, newest per month before that); `db prune-backups` previews, `--apply` deletes; `auto` is on: every `create_backup` prunes afterwards
 - The local VDJ database can carry trailing bytes after `</VirtualDJ_Database>` written by VirtualDJ itself (seen 2026-11-28); never "repair" it without the user
