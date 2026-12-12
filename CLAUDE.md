@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1587 tests)
+pytest tests/ -v                    # Run all tests (1601 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -133,7 +133,7 @@ vdj_manager/
 - `track_filter.skip_reason()` is the single source of skip rules (folders, 2-8 min, non-audio, netsearch)
 - CLI pre-downloads models in the main process (workers would race on temp files); default 4 workers (TF already multithreads)
 - `find_uncached()` filters cached tracks in the parent with one `get_batch` query; workers reuse one AnalysisCache per process; pass `with_models=False` when essentia is missing so entries count as complete
-- `batch_runner.run_tracks()` is the shared long-run loop (sliding window, workers recycled every 500 tasks on 3.11+, BrokenProcessPool → re-run unfinished tracks one by one, outage epochs so errors during a drive dropout are retried, cool-down + thermal guard); GUI workers don't use it yet
+- `batch_runner.run_tracks()` is the shared long-run loop (sliding window, workers recycled every 500 tasks on 3.11+, BrokenProcessPool → re-run unfinished tracks one by one, outage epochs so errors during a drive dropout are retried, cool-down + thermal guard); `RunControl` adds pause (no new submissions, running tracks still reported) and cancel; `is_error`/`crashed` adapt it to a job's status words. The GUI analysis workers run through it via `PausableAnalysisWorker._run_tracks` (drive guard always, thermal guard for energy and local mood, `notice` signal for run messages); `tensorflow_workers()` is the shared worker cap (CLI features, GUI MTG-Jamendo mood)
 - K-weight each window once; block powers via cumulative sum (no blocks×block matrix); integrated loudness gated over the windows' 400 ms blocks
 - `ANALYSIS_PATH_FALLBACKS` ("D:/" catch-all) is resolver-only; never add catch-alls to `DEFAULT_PATH_MAPPINGS` (used by `files remap --apply` to rewrite database paths)
 
@@ -257,8 +257,9 @@ vdj_manager/
 - Module-scoped `qapp` fixture in individual test files for Qt tests
 - Qt tests need explicit event loop pumping between signal emissions
 - Analysis workers stream results — tests must simulate streaming via `result_ready` before calling `_on_*_finished`
+- conftest stubs `batch_runner.wait_for_thermals` (no pmset, no waiting on a hot machine); worker tests patch `vdj_manager.analysis.batch_runner.new_pool` with `side_effect=ThreadPoolExecutor`
 - conftest stubs `core.database.virtualdj_running` to False (override the `_virtualdj_closed` fixture to test the real check) and answers Yes to any QMessageBox at session teardown; a test that leaves a main window with a dirty, unsavable database must clear `window._database`, or closing it opens a modal dialog and hangs
 - Workers with lazy imports need patching at the source module (e.g., `vdj_manager.analysis.energy.EnergyAnalyzer`)
-- ProcessPoolExecutor tests: patch with ThreadPoolExecutor so mocks are visible in same process
+- Normalization worker tests: patch ProcessPoolExecutor with ThreadPoolExecutor so mocks are visible in same process
 - Each bug fix should have a corresponding test case
 - CLI tests use `click.testing.CliRunner` with `get_database` patched and an inline executor in place of ProcessPoolExecutor (`tests/test_cli_analyze_features.py`); pass `--no-models` unless the test patches `ensure_models`, or the real downloader runs

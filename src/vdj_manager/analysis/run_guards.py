@@ -55,8 +55,10 @@ def wait_for_volume(
     poll_seconds: float = 30.0,
     is_mounted: Callable[[str], bool] | None = None,
     sleep: Callable[[float], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> float:
-    """Block until ``root`` is mounted. Returns seconds spent waiting."""
+    """Block until ``root`` is mounted (or ``cancelled()``). Returns seconds
+    spent waiting."""
     is_mounted = is_mounted or os.path.ismount
     sleep = sleep or time.sleep
     if root is None or is_mounted(root):
@@ -64,6 +66,8 @@ def wait_for_volume(
     log(f"{root} is not mounted; waiting for it to come back...")
     waited = 0.0
     while not is_mounted(root):
+        if cancelled and cancelled():
+            return waited
         sleep(poll_seconds)
         waited += poll_seconds
     log(f"{root} is back after {waited:.0f}s; resuming")
@@ -76,8 +80,10 @@ def wait_for_thermals(
     max_wait_seconds: float = 900.0,
     check: Callable[[], str | None] | None = None,
     sleep: Callable[[float], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> float:
-    """Pause while thermal pressure is reported (up to ``max_wait_seconds``)."""
+    """Pause while thermal pressure is reported (up to ``max_wait_seconds``,
+    or until ``cancelled()``)."""
     check = check or thermal_pressure
     sleep = sleep or time.sleep
     reason = check()
@@ -86,6 +92,8 @@ def wait_for_thermals(
     log(f"Thermal pressure ({reason}); pausing...")
     waited = 0.0
     while reason and waited < max_wait_seconds:
+        if cancelled and cancelled():
+            return waited
         sleep(poll_seconds)
         waited += poll_seconds
         reason = check()

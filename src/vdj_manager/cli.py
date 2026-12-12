@@ -790,12 +790,11 @@ def analyze_features(
     """
     import functools
     import json
-    import os
     import time
     from collections import Counter
 
     from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
-    from .analysis.batch_runner import RunGuards, run_tracks
+    from .analysis.batch_runner import RunGuards, run_tracks, tensorflow_workers
     from .analysis.feature_store import analyze_features_single, find_uncached
     from .analysis.run_guards import CooldownScheduler
     from .analysis.track_filter import top_level_folder
@@ -839,9 +838,7 @@ def analyze_features(
         console.print("[yellow]Dry run - no analysis performed[/yellow]")
         return
 
-    # TensorFlow inference already spreads across all cores, so beyond ~4
-    # workers throughput stays flat while memory grows (~1-1.7 GB each).
-    max_workers = workers or min(4, max(1, (os.cpu_count() or 4) - 2))
+    max_workers = workers or tensorflow_workers()
     job = functools.partial(
         analyze_features_single,
         cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),

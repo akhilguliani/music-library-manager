@@ -684,6 +684,30 @@ re-reads with 16,191 songs. Backups pruned: 111 deleted (1.9 GB), 24 kept
 exported Play Paths lists predate these runs; re-run `export folders` to
 refresh them.
 
+## GUI analysis on the shared runner (2026-12-12)
+
+The four GUI analysis workers (energy, MIK import, mood, genre) had their
+own loop: batches of 25 on a bare `ProcessPoolExecutor`. One decoder crash
+broke the pool and failed every remaining track; an unplugged drive failed
+(or, for mood, cached `unknown` for) every track; nothing watched thermals.
+They now run through `batch_runner.run_tracks`, like `analyze features`.
+
+- `RunControl` (pause, cancel, interruptible sleep), `is_error` and
+  `crashed` hooks on `run_tracks`; `run_isolated` stops on cancel.
+- Pause stops new submissions but still reports tracks already running;
+  cancel returns within about a second (measured 0.24 s) instead of after
+  the batch.
+- Thermal check is time-based (every 30 s) instead of every 25 tracks, and
+  only for energy and local mood. Waits show in the tab's status line.
+- Mood with the MTG-Jamendo model is capped at `tensorflow_workers()` (4),
+  as in the CLI.
+- Mood no longer caches `unknown` for a file on an unmounted drive, and a
+  track that found nothing while the drive dropped out is run again.
+
+Not done: the GUI still passes database paths to the jobs, so `D:/` tracks
+are not resolved to the local drive (the CLI does); normalization workers
+keep their own pools.
+
 ## Commits
 
 | Commit | Summary |

@@ -1,14 +1,19 @@
 """Workers for audio analysis operations with parallel processing.
 
-Supports pause/resume/cancel via PausableAnalysisWorker base class,
-which processes futures in batches and pauses between them.
+Every worker runs its per-track job through
+``analysis.batch_runner.run_tracks`` (the loop the CLI uses), so a GUI run
+gets the same protection: a crashing decoder only fails its own track, a
+drive that drops out pauses the run instead of failing every track, and the
+run waits while macOS reports thermal pressure. Pause, resume and cancel
+come from PausableAnalysisWorker.
 """
 
-import gc
+import functools
 import logging
 import multiprocessing
 import os
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,23 +23,38 @@ from PySide6.QtCore import QMutex, QThread, QWaitCondition, Signal
 
 from vdj_manager.core.models import Song
 
+from ...analysis.batch_runner import Item, RunControl, RunGuards, run_tracks, tensorflow_workers
 from ...analysis.stderr import suppress_stderr
+from ...files.validator import volume_root
 
-# Save to disk every N results to avoid losing work on crash
-_SAVE_INTERVAL = 25
+
+def _no_result(result: dict) -> bool:
+    """Whether a job found nothing for its track. Such a track is run again
+    if the music drive dropped out while it was being processed."""
+    status = str(result.get("status", ""))
+    return status in ("failed", "none", "ok (unknown)") or status.startswith("error")
+
+
+def _offline(file_path: str) -> bool:
+    """Whether the file is on a ``/Volumes`` drive that is not mounted."""
+    root = volume_root(file_path)
+    return root is not None and not os.path.ismount(root)
+
+
+def _music_volume(paths: list[str]) -> str | None:
+    """The ``/Volumes/<name>`` most of the tracks are on, if any."""
+    roots = Counter(root for root in map(volume_root, paths) if root)
+    return roots.most_common(1)[0][0] if roots else None
 
 
 # ------------------------------------------------------------------
 # Top-level worker functions (required for ProcessPoolExecutor pickling)
 # ------------------------------------------------------------------
 
-# Process-level cache for expensive objects.  Each subprocess in the
-# ProcessPoolExecutor persists for multiple files within a batch, so
-# caching the AnalysisCache connection and analyzer/backend objects
-# avoids redundant construction per file.
+# Process-level cache for expensive objects. A pool subprocess handles many
+# files, so caching the AnalysisCache connection and analyzer/backend
+# objects avoids redundant construction per file.
 _process_cache: dict = {}
-
-# Re-exported for existing callers/tests; implementation lives in analysis.
 
 
 def _analyze_energy_single(file_path: str, cache_db_path: str | None = None) -> dict:
@@ -198,8 +218,9 @@ def _analyze_mood_single(
         except Exception:
             pass
 
-        # Last resort — never return "failed"
-        if cache is not None:
+        # Last resort — never return "failed". Not cached while the file's
+        # drive is unmounted: the track is retried once the drive is back.
+        if cache is not None and not _offline(file_path):
             cache.put(file_path, cache_type, "unknown")
         return {
             "file_path": file_path,
@@ -400,6 +421,7 @@ class PausableAnalysisWorker(QThread):
         status_changed: (str) for ProgressWidget status tracking.
         finished_work: (object) result dict on completion.
         error: (str) error message.
+        notice: (str) run message, e.g. waiting for a drive or for thermals.
     """
 
     progress = Signal(int, int, float)  # current, total, percent
@@ -407,6 +429,7 @@ class PausableAnalysisWorker(QThread):
     status_changed = Signal(str)  # status string
     finished_work = Signal(object)  # result dict
     error = Signal(str)  # error message
+    notice = Signal(str)  # run message (waiting for a drive, thermal pause)
 
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
@@ -471,6 +494,72 @@ class PausableAnalysisWorker(QThread):
         finally:
             self._mutex.unlock()
 
+    def _sleep(self, seconds: float) -> None:
+        """Sleep that returns at once on cancel."""
+        self._mutex.lock()
+        try:
+            if not self._is_cancelled:
+                self._pause_condition.wait(self._mutex, int(seconds * 1000))
+        finally:
+            self._mutex.unlock()
+
+    def _notice(self, message: str) -> None:
+        logger.info(message)
+        self.notice.emit(message)
+
+    def _run_tracks(
+        self,
+        job: Callable[..., dict],
+        items: list[Item],
+        workers: int,
+        record: Callable[[dict], None],
+        blank: dict[str, Any],
+        thermal: bool = False,
+    ) -> list[dict]:
+        """Run ``job`` over ``items`` with crash isolation, the drive guard,
+        pause and cancel; returns the results, each passed to ``record``
+        (counts, ``tag_updates``) and then streamed via ``result_ready``.
+
+        ``blank`` = the job's result fields for a track whose worker process
+        crashed. ``thermal``: wait while macOS reports thermal pressure
+        (for CPU-heavy jobs).
+        """
+        results: list[dict] = []
+        if not items:
+            return results
+
+        def on_result(result: dict) -> None:
+            record(result)
+            results.append(result)
+            self.result_ready.emit(result)
+            self._emit_progress(len(results), len(items))
+
+        def crashed(path: str) -> dict:
+            return {
+                "file_path": path,
+                "format": Path(path).suffix.lower(),
+                **blank,
+                "status": "error: worker process crashed while processing this file",
+            }
+
+        run_tracks(
+            job,
+            items,
+            workers=workers,
+            on_result=on_result,
+            log=self._notice,
+            guards=RunGuards(volume=_music_volume([path for path, _ in items]), thermal=thermal),
+            control=RunControl(
+                paused=lambda: self._is_paused,
+                wait_if_paused=self._wait_if_paused,
+                cancelled=self._check_cancelled,
+                sleep=self._sleep,
+            ),
+            is_error=_no_result,
+            crashed=crashed,
+        )
+        return results
+
     def _emit_progress(self, current: int, total: int) -> None:
         """Emit progress signal with percent."""
         percent = (current / total * 100) if total > 0 else 0.0
@@ -496,19 +585,22 @@ class PausableAnalysisWorker(QThread):
 # ------------------------------------------------------------------
 # Worker classes
 # ------------------------------------------------------------------
+#
+# None of these workers mutates the database. Each result dict carries
+# ``tag_updates`` so the panel applies the change on the main thread.
+
+
+def _cpu_workers() -> int:
+    return max(1, multiprocessing.cpu_count() - 1)
+
+
+def _artist_title(track: Song) -> tuple[str, str]:
+    tags = track.tags
+    return ((tags.author or "") if tags else "", (tags.title or "") if tags else "")
 
 
 class EnergyWorker(PausableAnalysisWorker):
-    """Worker that analyzes energy levels for audio tracks in parallel.
-
-    Uses ProcessPoolExecutor to analyze multiple files simultaneously,
-    streaming results to the GUI via result_ready signal.
-    Supports pause/resume/cancel between batches.
-
-    Note: This worker does NOT mutate the database directly. It includes
-    ``tag_updates`` in each result dict so the main-thread panel handler
-    can apply DB changes safely (no cross-thread mutation).
-    """
+    """Analyzes energy levels in parallel, streaming results via result_ready."""
 
     def __init__(
         self,
@@ -519,80 +611,33 @@ class EnergyWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
+        self._max_workers = max_workers or _cpu_workers()
         self._cache_db_path = cache_db_path
 
     def do_work(self) -> dict:
-        """Analyze energy for all tracks in parallel."""
-        analyzed = 0
-        failed = 0
-        cached = 0
-        results: list[dict[str, Any]] = []
-        total = len(self._tracks)
+        counts = {"analyzed": 0, "failed": 0, "cached": 0}
 
-        file_paths = [t.file_path for t in self._tracks]
+        def record(result: dict) -> None:
+            status = result["status"]
+            if status in ("ok", "cached") and result["energy"] is not None:
+                result["tag_updates"] = {"Grouping": str(result["energy"])}
+                counts["cached" if status == "cached" else "analyzed"] += 1
+            else:
+                counts["failed"] += 1
 
-        with ProcessPoolExecutor(max_workers=self._max_workers) as executor:
-            for batch_start in range(0, len(file_paths), _SAVE_INTERVAL):
-                if not self._wait_if_paused():
-                    break
-
-                batch = file_paths[batch_start : batch_start + _SAVE_INTERVAL]
-                futures = {
-                    executor.submit(_analyze_energy_single, fp, self._cache_db_path): fp
-                    for fp in batch
-                }
-
-                for future in as_completed(futures):
-                    if self._check_cancelled():
-                        executor.shutdown(wait=False, cancel_futures=True)
-                        return {
-                            "analyzed": analyzed,
-                            "failed": failed,
-                            "cached": cached,
-                            "results": results,
-                        }
-
-                    try:
-                        result = future.result()
-                    except Exception as e:
-                        fp = futures[future]
-                        result = {
-                            "file_path": fp,
-                            "format": Path(fp).suffix.lower(),
-                            "energy": None,
-                            "status": f"error: {e}",
-                        }
-
-                    if result["status"] == "cached" and result["energy"] is not None:
-                        result["tag_updates"] = {"Grouping": str(result["energy"])}
-                        cached += 1
-                    elif result["status"] == "ok" and result["energy"] is not None:
-                        result["tag_updates"] = {"Grouping": str(result["energy"])}
-                        analyzed += 1
-                    else:
-                        failed += 1
-
-                    results.append(result)
-                    self.result_ready.emit(result)
-                    self._emit_progress(analyzed + failed + cached, total)
-
-                # Free librosa/audioread handles accumulated during batch
-                gc.collect()
-
-        return {"analyzed": analyzed, "failed": failed, "cached": cached, "results": results}
+        results = self._run_tracks(
+            _analyze_energy_single,
+            [(t.file_path, (t.file_path, self._cache_db_path)) for t in self._tracks],
+            self._max_workers,
+            record,
+            {"energy": None},
+            thermal=True,
+        )
+        return {**counts, "results": results}
 
 
 class MIKImportWorker(PausableAnalysisWorker):
-    """Worker that imports Mixed In Key tags from audio files in parallel.
-
-    Reads MIK energy and key data from file tags using ProcessPoolExecutor.
-    Supports pause/resume/cancel.
-
-    Note: This worker does NOT mutate the database directly. It includes
-    ``tag_updates`` in each result dict so the main-thread panel handler
-    can apply DB changes safely (no cross-thread mutation).
-    """
+    """Imports Mixed In Key energy and key from file tags in parallel."""
 
     def __init__(
         self,
@@ -603,81 +648,42 @@ class MIKImportWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
+        self._max_workers = max_workers or _cpu_workers()
         self._cache_db_path = cache_db_path
 
     def do_work(self) -> dict:
-        """Import MIK tags for all tracks in parallel."""
-        found = 0
-        updated = 0
-        results: list[dict[str, Any]] = []
-        total = len(self._tracks)
-
-        # Build a lookup for existing energy tags (read-only snapshot)
+        counts = {"found": 0, "updated": 0}
         existing_energy = {t.file_path: t.energy for t in self._tracks}
 
-        file_paths = [t.file_path for t in self._tracks]
+        def record(result: dict) -> None:
+            if result["status"] in ("found", "cached"):
+                counts["found"] += 1
+                tag_updates = {}
+                if result.get("energy") and not existing_energy.get(result["file_path"]):
+                    tag_updates["Grouping"] = str(result["energy"])
+                if result.get("key"):
+                    tag_updates["Key"] = result["key"]
+                if tag_updates:
+                    result["tag_updates"] = tag_updates
+                    counts["updated"] += 1
+                    result["status"] = "updated"
+                else:
+                    result["status"] = "exists"
 
-        with ProcessPoolExecutor(max_workers=self._max_workers) as executor:
-            for batch_start in range(0, len(file_paths), _SAVE_INTERVAL):
-                if not self._wait_if_paused():
-                    break
-
-                batch = file_paths[batch_start : batch_start + _SAVE_INTERVAL]
-                futures = {
-                    executor.submit(_import_mik_single, fp, self._cache_db_path): fp for fp in batch
-                }
-
-                for future in as_completed(futures):
-                    if self._check_cancelled():
-                        executor.shutdown(wait=False, cancel_futures=True)
-                        return {"found": found, "updated": updated, "results": results}
-
-                    try:
-                        result = future.result()
-                    except Exception as e:
-                        fp = futures[future]
-                        result = {
-                            "file_path": fp,
-                            "format": Path(fp).suffix.lower(),
-                            "energy": None,
-                            "key": None,
-                            "status": f"error: {e}",
-                        }
-
-                    if result["status"] in ("found", "cached"):
-                        found += 1
-                        tag_updates = {}
-                        if result.get("energy") and not existing_energy.get(result["file_path"]):
-                            tag_updates["Grouping"] = str(result["energy"])
-                        if result.get("key"):
-                            tag_updates["Key"] = result["key"]
-                        if tag_updates:
-                            result["tag_updates"] = tag_updates
-                            updated += 1
-                            result["status"] = "updated"
-                        else:
-                            result["status"] = "exists"
-
-                    results.append(result)
-                    self.result_ready.emit(result)
-                    self._emit_progress(len(results), total)
-
-        return {"found": found, "updated": updated, "results": results}
+        results = self._run_tracks(
+            _import_mik_single,
+            [(t.file_path, (t.file_path, self._cache_db_path)) for t in self._tracks],
+            self._max_workers,
+            record,
+            {"energy": None, "key": None},
+        )
+        return {**counts, "results": results}
 
 
 class MoodWorker(PausableAnalysisWorker):
-    """Worker that analyzes mood/emotion for audio tracks in parallel.
-
-    Supports online mood lookup (Last.fm / MusicBrainz) with fallback
-    to local model analysis. Multi-label: writes multiple mood hashtags
-    to User2 (e.g. "#happy #uplifting #summer").
-    Supports pause/resume/cancel and model selection.
-
-    Note: This worker does NOT mutate the database directly. It includes
-    ``tag_updates`` in each result dict so the main-thread panel handler
-    can apply DB changes safely (no cross-thread mutation).
-    """
+    """Analyzes mood in parallel: online lookup (Last.fm / MusicBrainz) with
+    a local-model fallback. Multi-label: writes several mood hashtags to
+    User2 (e.g. "#happy #uplifting #summer")."""
 
     def __init__(
         self,
@@ -694,7 +700,7 @@ class MoodWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
+        self._max_workers = max_workers or _cpu_workers()
         self._cache_db_path = cache_db_path
         self._enable_online = enable_online
         self._lastfm_api_key = lastfm_api_key
@@ -703,9 +709,16 @@ class MoodWorker(PausableAnalysisWorker):
         self._threshold = threshold
         self._max_tags = max_tags
 
+    def _worker_count(self) -> int:
+        """One worker online (rate limits); TensorFlow models are capped
+        like the CLI's (more workers only cost memory)."""
+        if self._enable_online:
+            return 1
+        if self._model_name == "mtg-jamendo":
+            return min(self._max_workers, tensorflow_workers())
+        return self._max_workers
+
     def do_work(self) -> dict:
-        """Analyze mood for all tracks in parallel."""
-        # Check backend availability
         if not self._enable_online:
             from vdj_manager.analysis.mood_backend import MoodModel, get_backend
 
@@ -720,124 +733,52 @@ class MoodWorker(PausableAnalysisWorker):
                     "(essentia-tensorflow not installed)",
                 }
 
-        # Cap workers at 1 when online (rate limiting)
-        max_workers = 1 if self._enable_online else self._max_workers
-
-        analyzed = 0
-        failed = 0
-        cached = 0
-        results: list[dict[str, Any]] = []
-        total = len(self._tracks)
-
-        # Build read-only snapshots for artist/title and existing user2
-        track_info = {}
-        existing_user2 = {}
-        for t in self._tracks:
-            artist = (t.tags.author or "") if t.tags else ""
-            title = (t.tags.title or "") if t.tags else ""
-            track_info[t.file_path] = (artist, title)
-            existing_user2[t.file_path] = (t.tags.user2 or "") if t.tags else ""
-
-        file_paths = [t.file_path for t in self._tracks]
-
-        # Known mood class names for tag cleanup during re-analysis
         from vdj_manager.analysis.mood_backend import MOOD_TOOL_HASHTAGS
 
-        with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            for batch_start in range(0, len(file_paths), _SAVE_INTERVAL):
-                if not self._wait_if_paused():
-                    break
+        counts = {"analyzed": 0, "failed": 0, "cached": 0}
+        existing_user2 = {t.file_path: (t.tags.user2 or "") if t.tags else "" for t in self._tracks}
 
-                batch = file_paths[batch_start : batch_start + _SAVE_INTERVAL]
-                futures = {}
-                for fp in batch:
-                    artist, title = track_info.get(fp, ("", ""))
-                    futures[
-                        executor.submit(
-                            _analyze_mood_single,
-                            fp,
-                            self._cache_db_path,
-                            artist=artist,
-                            title=title,
-                            lastfm_api_key=self._lastfm_api_key,
-                            enable_online=self._enable_online,
-                            skip_cache=self._skip_cache,
-                            model_name=self._model_name,
-                            threshold=self._threshold,
-                            max_tags=self._max_tags,
-                        )
-                    ] = fp
+        def record(result: dict) -> None:
+            status = result.get("status", "")
+            mood_tags = result.get("mood_tags", [])
+            if mood_tags and (status.startswith("ok") or status == "cached"):
+                words = existing_user2.get(result["file_path"], "").split()
+                if self._skip_cache:
+                    # Re-analyzing: strip every known mood hashtag first
+                    words = [w for w in words if w not in MOOD_TOOL_HASHTAGS]
+                present = set(words)
+                words += [h for h in sorted({f"#{t}" for t in mood_tags}) if h not in present]
+                result["tag_updates"] = {"User2": " ".join(words).strip()}
+                counts["cached" if status == "cached" else "analyzed"] += 1
+            else:
+                counts["failed"] += 1
 
-                for future in as_completed(futures):
-                    if self._check_cancelled():
-                        executor.shutdown(wait=False, cancel_futures=True)
-                        return {
-                            "analyzed": analyzed,
-                            "failed": failed,
-                            "cached": cached,
-                            "results": results,
-                        }
-
-                    try:
-                        result = future.result()
-                    except Exception:
-                        fp = futures[future]
-                        result = {
-                            "file_path": fp,
-                            "format": Path(fp).suffix.lower(),
-                            "mood": "unknown",
-                            "mood_tags": ["unknown"],
-                            "status": "ok (unknown)",
-                        }
-
-                    status = result.get("status", "")
-                    mood_tags = result.get("mood_tags", [])
-                    if mood_tags and (status.startswith("ok") or status == "cached"):
-                        new_hashtags = {f"#{t}" for t in mood_tags}
-                        existing = existing_user2.get(result["file_path"], "")
-
-                        if self._skip_cache:
-                            # Re-analyzing: strip ALL known mood hashtags, then add new
-                            words = [w for w in existing.split() if w not in MOOD_TOOL_HASHTAGS]
-                        else:
-                            words = existing.split()
-
-                        # Add new hashtags that aren't already present
-                        existing_set = set(words)
-                        for ht in sorted(new_hashtags):
-                            if ht not in existing_set:
-                                words.append(ht)
-
-                        new_user2 = " ".join(words).strip()
-                        result["tag_updates"] = {"User2": new_user2}
-                        if status == "cached":
-                            cached += 1
-                        else:
-                            analyzed += 1
-                    else:
-                        failed += 1
-
-                    results.append(result)
-                    self.result_ready.emit(result)
-                    self._emit_progress(analyzed + failed + cached, total)
-
-                # Free audioread handles accumulated during batch
-                gc.collect()
-
-        return {"analyzed": analyzed, "failed": failed, "cached": cached, "results": results}
+        job = functools.partial(
+            _analyze_mood_single,
+            lastfm_api_key=self._lastfm_api_key,
+            enable_online=self._enable_online,
+            skip_cache=self._skip_cache,
+            model_name=self._model_name,
+            threshold=self._threshold,
+            max_tags=self._max_tags,
+        )
+        results = self._run_tracks(
+            job,
+            [
+                (t.file_path, (t.file_path, self._cache_db_path, *_artist_title(t)))
+                for t in self._tracks
+            ],
+            self._worker_count(),
+            record,
+            {"mood": "unknown", "mood_tags": []},
+            thermal=not self._enable_online,
+        )
+        return {**counts, "results": results}
 
 
 class GenreWorker(PausableAnalysisWorker):
-    """Worker that fetches/detects genre for audio tracks in parallel.
-
-    Two-pass: reads embedded file tags first, then online lookup for
-    missing genres (Last.fm / MusicBrainz).
-    Supports pause/resume/cancel between batches.
-
-    Note: This worker does NOT mutate the database directly. It includes
-    ``tag_updates`` in each result dict so the main-thread panel handler
-    can apply DB changes safely (no cross-thread mutation).
-    """
+    """Detects genre in parallel: embedded file tags first, then an online
+    lookup (Last.fm / MusicBrainz) for tracks without one."""
 
     def __init__(
         self,
@@ -851,89 +792,38 @@ class GenreWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
+        self._max_workers = max_workers or _cpu_workers()
         self._cache_db_path = cache_db_path
         self._enable_online = enable_online
         self._lastfm_api_key = lastfm_api_key
         self._skip_cache = skip_cache
 
     def do_work(self) -> dict:
-        """Fetch genre for all tracks in parallel."""
-        # Cap workers at 1 when online (rate limiting)
-        max_workers = 1 if self._enable_online else self._max_workers
+        counts = {"analyzed": 0, "failed": 0, "cached": 0}
 
-        analyzed = 0
-        failed = 0
-        cached = 0
-        results: list[dict[str, Any]] = []
-        total = len(self._tracks)
+        def record(result: dict) -> None:
+            genre = result.get("genre")
+            status = result.get("status", "")
+            if genre and (status.startswith("ok") or status == "cached"):
+                result["tag_updates"] = {"Genre": genre}
+                counts["cached" if status == "cached" else "analyzed"] += 1
+            else:
+                counts["failed"] += 1
 
-        # Build read-only snapshot of artist/title metadata
-        track_info = {}
-        for t in self._tracks:
-            artist = (t.tags.author or "") if t.tags else ""
-            title = (t.tags.title or "") if t.tags else ""
-            track_info[t.file_path] = (artist, title)
-
-        file_paths = [t.file_path for t in self._tracks]
-
-        with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            for batch_start in range(0, len(file_paths), _SAVE_INTERVAL):
-                if not self._wait_if_paused():
-                    break
-
-                batch = file_paths[batch_start : batch_start + _SAVE_INTERVAL]
-                futures = {}
-                for fp in batch:
-                    artist, title = track_info.get(fp, ("", ""))
-                    futures[
-                        executor.submit(
-                            _fetch_genre_single,
-                            fp,
-                            self._cache_db_path,
-                            artist=artist,
-                            title=title,
-                            lastfm_api_key=self._lastfm_api_key,
-                            enable_online=self._enable_online,
-                            skip_cache=self._skip_cache,
-                        )
-                    ] = fp
-
-                for future in as_completed(futures):
-                    if self._check_cancelled():
-                        executor.shutdown(wait=False, cancel_futures=True)
-                        return {
-                            "analyzed": analyzed,
-                            "failed": failed,
-                            "cached": cached,
-                            "results": results,
-                        }
-
-                    try:
-                        result = future.result()
-                    except Exception as e:
-                        fp = futures[future]
-                        result = {
-                            "file_path": fp,
-                            "format": Path(fp).suffix.lower(),
-                            "genre": None,
-                            "source": "none",
-                            "status": f"error: {e}",
-                        }
-
-                    genre = result.get("genre")
-                    status = result.get("status", "")
-                    if genre and (status.startswith("ok") or status == "cached"):
-                        result["tag_updates"] = {"Genre": genre}
-                        if status == "cached":
-                            cached += 1
-                        else:
-                            analyzed += 1
-                    else:
-                        failed += 1
-
-                    results.append(result)
-                    self.result_ready.emit(result)
-                    self._emit_progress(analyzed + failed + cached, total)
-
-        return {"analyzed": analyzed, "failed": failed, "cached": cached, "results": results}
+        job = functools.partial(
+            _fetch_genre_single,
+            lastfm_api_key=self._lastfm_api_key,
+            enable_online=self._enable_online,
+            skip_cache=self._skip_cache,
+        )
+        results = self._run_tracks(
+            job,
+            [
+                (t.file_path, (t.file_path, self._cache_db_path, *_artist_title(t)))
+                for t in self._tracks
+            ],
+            1 if self._enable_online else self._max_workers,  # online: rate limits
+            record,
+            {"genre": None, "source": "none"},
+        )
+        return {**counts, "results": results}

@@ -22,8 +22,8 @@ from vdj_manager.ui.workers.analysis_workers import MoodWorker, _analyze_mood_si
 # Use ThreadPoolExecutor in tests so mocks are visible (ProcessPoolExecutor
 # spawns subprocesses that don't share the parent's mock patches).
 _PATCH_POOL = patch(
-    "vdj_manager.ui.workers.analysis_workers.ProcessPoolExecutor",
-    ThreadPoolExecutor,
+    "vdj_manager.analysis.batch_runner.new_pool",
+    side_effect=ThreadPoolExecutor,
 )
 
 
@@ -484,6 +484,25 @@ class TestAnalyzeMoodSingleFallback:
             # Verify "unknown" was cached
             put_args = MockCache.return_value.put.call_args
             assert put_args[0][2] == "unknown"
+
+    def test_unknown_not_cached_while_the_drive_is_unmounted(self):
+        """A drive dropout must not poison the cache with 'unknown': the
+        runner retries the track once the drive is back."""
+        mock_backend = MagicMock()
+        mock_backend.is_available = True
+        mock_backend.get_mood_tags.return_value = None
+
+        with (
+            patch("vdj_manager.analysis.mood_backend.get_backend", return_value=mock_backend),
+            patch("vdj_manager.analysis.analysis_cache.AnalysisCache") as MockCache,
+            patch("os.path.ismount", return_value=False),
+        ):
+            MockCache.return_value.get.return_value = None
+            result = _analyze_mood_single(
+                "/Volumes/Gone/a.mp3", cache_db_path="/tmp/cache.db", model_name="heuristic"
+            )
+            assert result["status"] == "ok (unknown)"
+            MockCache.return_value.put.assert_not_called()
 
 
 # =============================================================================

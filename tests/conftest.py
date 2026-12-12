@@ -34,6 +34,13 @@ def _virtualdj_closed(monkeypatch):
     monkeypatch.setattr("vdj_manager.core.database.virtualdj_running", lambda: False)
 
 
+@pytest.fixture(autouse=True)
+def _no_thermal_wait(monkeypatch):
+    """Runs through ``run_tracks`` must not shell out to pmset or pause
+    because the test machine is hot."""
+    monkeypatch.setattr("vdj_manager.analysis.batch_runner.wait_for_thermals", lambda *a, **k: 0.0)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _isolated_qsettings(tmp_path_factory):
     """Keep QSettings (e.g. the last database source) out of the user's prefs."""

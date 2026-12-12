@@ -19,8 +19,8 @@ from vdj_manager.ui.workers.analysis_workers import (
 # Use ThreadPoolExecutor in tests so mocks are visible (ProcessPoolExecutor
 # spawns subprocesses that don't share the parent's mock patches).
 _PATCH_POOL = patch(
-    "vdj_manager.ui.workers.analysis_workers.ProcessPoolExecutor",
-    ThreadPoolExecutor,
+    "vdj_manager.analysis.batch_runner.new_pool",
+    side_effect=ThreadPoolExecutor,
 )
 
 
@@ -477,7 +477,7 @@ class TestAnalysisPanelHandlers:
         mock_db = MagicMock()
         panel.set_database(mock_db, [_make_song("/a.mp3")])
 
-        # Apply 30 results (more than _SAVE_INTERVAL of 25)
+        # Apply 30 results (more than one save interval)
         for i in range(30):
             panel._apply_result_to_db(
                 {

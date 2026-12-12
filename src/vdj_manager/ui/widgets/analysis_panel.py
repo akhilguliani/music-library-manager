@@ -694,6 +694,7 @@ class AnalysisPanel(QWidget):
         )
         self._energy_worker.finished_work.connect(self._on_energy_finished)
         self._energy_worker.error.connect(self._on_energy_error)
+        self._energy_worker.notice.connect(self.energy_status.setText)
         self._energy_worker.result_ready.connect(self.energy_results.add_result)
         self._energy_worker.result_ready.connect(self._apply_result_to_db)
 
@@ -817,6 +818,7 @@ class AnalysisPanel(QWidget):
         )
         self._mik_worker.finished_work.connect(self._on_mik_finished)
         self._mik_worker.error.connect(self._on_mik_error)
+        self._mik_worker.notice.connect(self.mik_status.setText)
         self._mik_worker.result_ready.connect(self.mik_results.add_result)
         self._mik_worker.result_ready.connect(self._apply_result_to_db)
 
@@ -897,6 +899,7 @@ class AnalysisPanel(QWidget):
         )
         self._mood_worker.finished_work.connect(self._on_mood_finished)
         self._mood_worker.error.connect(self._on_mood_error)
+        self._mood_worker.notice.connect(self.mood_status.setText)
         self._mood_worker.result_ready.connect(self.mood_results.add_result)
         self._mood_worker.result_ready.connect(self._apply_result_to_db)
 
@@ -963,6 +966,7 @@ class AnalysisPanel(QWidget):
         )
         self._mood_worker.finished_work.connect(self._on_mood_finished)
         self._mood_worker.error.connect(self._on_mood_error)
+        self._mood_worker.notice.connect(self.mood_status.setText)
         self._mood_worker.result_ready.connect(self.mood_results.add_result)
         self._mood_worker.result_ready.connect(self._apply_result_to_db)
 
@@ -1039,6 +1043,7 @@ class AnalysisPanel(QWidget):
         )
         self._mood_worker.finished_work.connect(self._on_mood_finished)
         self._mood_worker.error.connect(self._on_mood_error)
+        self._mood_worker.notice.connect(self.mood_status.setText)
         self._mood_worker.result_ready.connect(self.mood_results.add_result)
         self._mood_worker.result_ready.connect(self._apply_result_to_db)
 
@@ -1128,6 +1133,7 @@ class AnalysisPanel(QWidget):
         )
         self._genre_worker.finished_work.connect(self._on_genre_finished)
         self._genre_worker.error.connect(self._on_genre_error)
+        self._genre_worker.notice.connect(self.genre_status.setText)
         self._genre_worker.result_ready.connect(self.genre_results.add_result)
         self._genre_worker.result_ready.connect(self._apply_result_to_db)
 
@@ -1198,6 +1204,7 @@ class AnalysisPanel(QWidget):
         )
         self._genre_worker.finished_work.connect(self._on_genre_finished)
         self._genre_worker.error.connect(self._on_genre_error)
+        self._genre_worker.notice.connect(self.genre_status.setText)
         self._genre_worker.result_ready.connect(self.genre_results.add_result)
         self._genre_worker.result_ready.connect(self._apply_result_to_db)
 

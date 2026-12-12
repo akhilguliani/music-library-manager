@@ -437,6 +437,7 @@ class WorkflowPanel(QWidget):
         self._energy_worker.result_ready.connect(self._apply_result_to_db)
         self._energy_worker.result_ready.connect(self._on_energy_result)
         self._energy_worker.finished_work.connect(self._on_energy_finished)
+        self._energy_worker.notice.connect(self.status_label.setText)
         self._energy_worker.error.connect(lambda e: self._on_worker_error("Energy", e))
 
         self.energy_progress.reset()
@@ -478,6 +479,7 @@ class WorkflowPanel(QWidget):
         self._mood_worker.result_ready.connect(self._apply_result_to_db)
         self._mood_worker.result_ready.connect(self._on_mood_result)
         self._mood_worker.finished_work.connect(self._on_mood_finished)
+        self._mood_worker.notice.connect(self.status_label.setText)
         self._mood_worker.error.connect(lambda e: self._on_worker_error("Mood", e))
 
         self.mood_progress.reset()
@@ -516,6 +518,7 @@ class WorkflowPanel(QWidget):
         self._genre_worker.result_ready.connect(self._apply_result_to_db)
         self._genre_worker.result_ready.connect(self._on_genre_result)
         self._genre_worker.finished_work.connect(self._on_genre_finished)
+        self._genre_worker.notice.connect(self.status_label.setText)
         self._genre_worker.error.connect(lambda e: self._on_worker_error("Genre", e))
 
         self.genre_progress.reset()

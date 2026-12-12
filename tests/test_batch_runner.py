@@ -5,7 +5,7 @@ from concurrent.futures.process import BrokenProcessPool
 from unittest.mock import patch
 
 from vdj_manager.analysis import batch_runner
-from vdj_manager.analysis.batch_runner import RunGuards, run_isolated, run_tracks
+from vdj_manager.analysis.batch_runner import RunControl, RunGuards, run_isolated, run_tracks
 from vdj_manager.analysis.run_guards import CooldownScheduler
 
 
@@ -60,7 +60,7 @@ def test_crash_isolates_culprit_only():
     with patch.object(
         batch_runner,
         "run_isolated",
-        side_effect=lambda job, items: [
+        side_effect=lambda job, items, *rest: [
             batch_runner.crash_result(p) if p == "b" else job(*a) for p, a in items
         ],
     ) as isolated:
@@ -122,3 +122,114 @@ def test_thermal_guard_checked():
     with patch.object(batch_runner, "wait_for_thermals") as thermals:
         _run([("a", ("a",))], guards=RunGuards(thermal=True))
     thermals.assert_called()
+
+
+# --- pause / cancel (RunControl) and custom error words ----------------------
+
+
+def test_cancel_stops_submitting_and_does_not_wait_for_the_pool():
+    pools, results = [], []
+
+    class Recording(InlinePool):
+        def __init__(self):
+            super().__init__()
+            pools.append(self)
+
+        def shutdown(self, wait=True, cancel_futures=False):
+            self.shutdown_args = (wait, cancel_futures)
+
+    control = RunControl(cancelled=lambda: bool(results))
+    with patch.object(batch_runner, "new_pool", side_effect=lambda n: Recording()):
+        run_tracks(
+            ok_job,
+            [(str(i), (str(i),)) for i in range(20)],
+            workers=2,
+            on_result=results.append,
+            log=lambda m: None,
+            control=control,
+        )
+    assert len(results) == 4  # the first window only
+    assert pools[0].shutdown_args == (False, True)
+
+
+def test_paused_run_reports_running_tracks_but_submits_nothing_new():
+    """Pause must not hold back results of tracks already running, and must
+    block (not spin) once nothing is running."""
+    state = {"paused": False, "blocked": 0}
+    results = []
+
+    def on_result(res):
+        results.append(res)
+        state["paused"] = len(results) == 4  # pause after the first window
+
+    def wait_if_paused():
+        state["blocked"] += 1
+        assert len(results) == 4  # the window was delivered before blocking
+        state["paused"] = False
+
+    control = RunControl(paused=lambda: state["paused"], wait_if_paused=wait_if_paused)
+    with patch.object(batch_runner, "new_pool", side_effect=lambda n: InlinePool()):
+        run_tracks(
+            ok_job,
+            [(str(i), (str(i),)) for i in range(8)],
+            workers=2,
+            on_result=on_result,
+            log=lambda m: None,
+            control=control,
+        )
+    assert len(results) == 8 and state["blocked"] == 1
+
+
+def test_recovery_after_a_crash_stops_on_cancel():
+    with patch.object(batch_runner, "new_pool", side_effect=lambda n: InlinePool()):
+        results = run_isolated(ok_job, [(p, (p,)) for p in "abc"], cancelled=lambda: True)
+    assert results == []
+
+
+def test_crashed_hook_builds_the_result():
+    class Crashy(InlinePool):
+        crash_on = {"b"}
+
+    with patch.object(batch_runner, "new_pool", side_effect=lambda n: Crashy()):
+        results = run_isolated(
+            ok_job, [("b", ("b",))], crashed=lambda p: {"file_path": p, "status": "boom"}
+        )
+    assert results == [{"file_path": "b", "status": "boom"}]
+
+
+def test_custom_error_words_are_retried_after_a_dropout():
+    drive = {"gone": False, "dropped": False}
+
+    def flaky(path):
+        if not drive["dropped"]:
+            drive.update(gone=True, dropped=True)
+        return {"file_path": path, "status": "failed" if drive["gone"] else "ok"}
+
+    with (
+        patch("os.path.ismount", side_effect=lambda r: not drive["gone"]),
+        patch(
+            "vdj_manager.analysis.run_guards.time.sleep",
+            side_effect=lambda s: drive.update(gone=False),
+        ),
+    ):
+        results, _ = _run(
+            [("a", ("a",))],
+            job=flaky,
+            guards=RunGuards(volume="/Volumes/Fake"),
+            is_error=lambda r: r["status"] == "failed",
+        )
+    assert [r["status"] for r in results] == ["ok"]
+
+
+def test_volume_wait_ends_on_cancel():
+    from vdj_manager.analysis.run_guards import wait_for_volume
+
+    sleeps = []
+    waited = wait_for_volume(
+        "/Volumes/Gone",
+        lambda m: None,
+        is_mounted=lambda r: False,
+        sleep=sleeps.append,
+        cancelled=lambda: len(sleeps) >= 2,
+    )
+    assert waited == 60.0
