@@ -1101,7 +1101,7 @@ class TestAnalysisPanelMoodHandlers:
     def test_mood_error_handler(self, qapp):
         panel = AnalysisPanel()
         panel.mood_btn.setEnabled(False)
-        panel._on_mood_error("Worker crashed")
+        panel._on_error("mood", "Worker crashed")
         assert panel.mood_btn.isEnabled()
         assert "Error: Worker crashed" in panel.mood_status.text()
 

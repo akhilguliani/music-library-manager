@@ -396,7 +396,7 @@ class TestAnalysisPanelHandlers:
         mock_db = MagicMock()
         panel.set_database(mock_db, [_make_song("/a.mp3")])
 
-        panel._on_energy_error("librosa not installed")
+        panel._on_error("energy", "librosa not installed")
         assert "Error" in panel.energy_status.text()
         assert panel.energy_all_btn.isEnabled()
 
@@ -921,7 +921,7 @@ class TestGenreHandlers:
 
     def test_genre_error_shows_message(self, qapp):
         panel = AnalysisPanel()
-        panel._on_genre_error("Test error")
+        panel._on_error("genre", "Test error")
         assert "Test error" in panel.genre_status.text()
         assert panel.genre_btn.isEnabled()
 
@@ -929,3 +929,57 @@ class TestGenreHandlers:
         panel = AnalysisPanel()
         assert hasattr(panel, "genre_online_checkbox")
         assert panel.genre_online_checkbox.isChecked()
+
+
+class TestSharedRunHelpers:
+    """Every sub-tab starts and finishes a worker the same way."""
+
+    def _panel(self):
+        panel = AnalysisPanel()
+        panel._database = MagicMock()
+        return panel
+
+    def test_launch_locks_every_button_of_the_tab_and_finish_unlocks(self, qapp):
+        panel = self._panel()
+        for button in panel._tabs["mood"].buttons:
+            button.setEnabled(True)
+        worker = MagicMock()
+        panel._launch("mood", worker, 3, "Analyzing...")
+        assert panel._mood_worker is worker
+        assert not any(b.isEnabled() for b in panel._tabs["mood"].buttons)
+        worker.start.assert_called_once()
+        panel._on_mood_finished({"analyzed": 1, "failed": 0, "cached": 0, "results": []})
+        assert all(b.isEnabled() for b in panel._tabs["mood"].buttons)
+        assert panel.mood_status.text() == "Done: 1 analyzed, 0 failed"
+
+    def test_progress_controls_reach_the_current_worker_only(self, qapp):
+        """Pause/cancel used to stay connected to every earlier worker."""
+        panel = self._panel()
+        first, second = MagicMock(), MagicMock()
+        panel._launch("energy", first, 1, "Analyzing...")
+        panel._launch("energy", second, 1, "Analyzing...")
+        panel.energy_progress.pause_requested.emit()
+        panel.energy_progress.cancel_requested.emit()
+        first.pause.assert_not_called()
+        second.pause.assert_called_once()
+        second.cancel.assert_called_once()
+
+    def test_status_says_so_when_the_save_failed(self, qapp):
+        panel = self._panel()
+        panel._unsaved_count = 2
+        with patch("vdj_manager.ui.widgets.analysis_panel.save_database", return_value=False):
+            panel._on_mik_finished({"found": 2, "updated": 2, "results": []})
+        assert panel.mik_status.text().endswith("NOT saved to the database")
+        assert panel._unsaved_count == 2
+
+    def test_file_checks_are_cached_until_the_next_click(self, qapp):
+        panel = self._panel()
+        panel._tracks = [_make_song("/m/a.mp3")]
+        with patch("pathlib.Path.exists", return_value=True) as exists:
+            panel._get_audio_tracks()
+            panel._get_mood_tracks()
+            panel._get_genre_tracks()
+            assert exists.call_count == 1
+            panel._can_start()
+            panel._get_audio_tracks()
+            assert exists.call_count == 2

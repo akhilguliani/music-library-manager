@@ -2,7 +2,11 @@
 
 import logging
 import multiprocessing
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Signal, Slot
 from PySide6.QtWidgets import (
@@ -48,6 +52,17 @@ from vdj_manager.ui.workers.analysis_workers import (
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class _Tab:
+    """The widgets of one analysis sub-tab and its completion handler."""
+
+    buttons: tuple[QPushButton, ...]
+    status: QLabel
+    results: ConfigurableResultsTable
+    progress: ProgressWidget
+    finished: Callable[[dict], None]
+
+
 class AnalysisPanel(QWidget):
     """Panel for audio analysis operations.
 
@@ -73,6 +88,7 @@ class AnalysisPanel(QWidget):
         self._mood_worker: MoodWorker | None = None
         self._genre_worker: GenreWorker | None = None
         self._unsaved_count: int = 0
+        self._exists: dict[str, bool] = {}  # file checks, per loaded database / click
 
         self._setup_ui()
 
@@ -94,16 +110,10 @@ class AnalysisPanel(QWidget):
         # Switch to content when database is loaded, empty state otherwise
         self._stacked.setCurrentIndex(1 if database is not None else 0)
 
+        self._exists.clear()
         has_db = database is not None and len(self._tracks) > 0
-        self.energy_all_btn.setEnabled(has_db)
-        self.energy_untagged_btn.setEnabled(has_db)
-        self.mik_scan_btn.setEnabled(has_db)
-        self.mood_btn.setEnabled(has_db)
-        self.mood_reanalyze_btn.setEnabled(has_db)
-        self.mood_reanalyze_all_btn.setEnabled(has_db)
-        self.genre_btn.setEnabled(has_db)
-        self.genre_untagged_btn.setEnabled(has_db)
-        self.genre_redetect_btn.setEnabled(has_db)
+        for tab in self._tabs.values():
+            self._set_buttons(tab, has_db)
         self._update_track_info()
 
     def _setup_ui(self) -> None:
@@ -167,6 +177,45 @@ class AnalysisPanel(QWidget):
         self._create_mik_tab()
         self._create_mood_tab()
         self._create_genre_tab()
+
+        self._tabs = {
+            "energy": _Tab(
+                (self.energy_all_btn, self.energy_untagged_btn),
+                self.energy_status,
+                self.energy_results,
+                self.energy_progress,
+                self._on_energy_finished,
+            ),
+            "mik": _Tab(
+                (self.mik_scan_btn,),
+                self.mik_status,
+                self.mik_results,
+                self.mik_progress,
+                self._on_mik_finished,
+            ),
+            "mood": _Tab(
+                (self.mood_btn, self.mood_reanalyze_btn, self.mood_reanalyze_all_btn),
+                self.mood_status,
+                self.mood_results,
+                self.mood_progress,
+                self._on_mood_finished,
+            ),
+            "genre": _Tab(
+                (self.genre_btn, self.genre_untagged_btn, self.genre_redetect_btn),
+                self.genre_status,
+                self.genre_results,
+                self.genre_progress,
+                self._on_genre_finished,
+            ),
+        }
+        # Pause/resume/cancel go to whichever worker the tab is running.
+        for kind, tab in self._tabs.items():
+            for signal, action in (
+                (tab.progress.pause_requested, "pause"),
+                (tab.progress.resume_requested, "resume"),
+                (tab.progress.cancel_requested, "cancel"),
+            ):
+                signal.connect(lambda k=kind, a=action: self._control(k, a))
 
         content_layout.addWidget(self.sub_tabs)
         self._stacked.addWidget(content_widget)
@@ -545,200 +594,176 @@ class AnalysisPanel(QWidget):
                 f"{len(genre_tracks)} eligible tracks, {len(no_genre)} without genre"
             )
 
+    # ------------------------------------------------------------------
+    # Track selection
+    # ------------------------------------------------------------------
+
+    def _file_exists(self, track: Song) -> bool:
+        """Whether a local-path track's file exists (checked once per load/click)."""
+        path = track.file_path
+        if path not in self._exists:
+            self._exists[path] = Path(path).exists()
+        return self._exists[path]
+
+    def _within_limits(self, tracks: list[Song]) -> list[Song]:
+        """Apply the Max Duration and Limit settings (tracks without a
+        length are kept)."""
+        max_duration = self.max_duration_spin.value() * 60
+        if max_duration > 0:
+            tracks = [
+                t
+                for t in tracks
+                if not (t.infos and t.infos.song_length and t.infos.song_length > max_duration)
+            ]
+        limit = self.limit_spin.value()
+        return tracks[:limit] if limit > 0 else tracks
+
+    def _audio(self) -> list[Song]:
+        return [t for t in self._tracks if not t.is_netsearch and t.extension in AUDIO_EXTENSIONS]
+
     def _get_audio_tracks(self, untagged_only: bool = False) -> list[Song]:
-        """Get filterable audio tracks, respecting duration and count limits.
-
-        Args:
-            untagged_only: If True, only return tracks without energy tags.
-
-        Returns:
-            List of Song objects.
-        """
-        tracks = []
-        for track in self._tracks:
-            if track.is_netsearch:
-                continue
-            if track.extension not in AUDIO_EXTENSIONS:
-                continue
-            if untagged_only and track.energy is not None:
-                continue
-            if not track.is_windows_path and not Path(track.file_path).exists():
-                continue
-            tracks.append(track)
-
-        # Duration filter (minutes -> seconds); tracks without metadata are kept
-        max_duration = self.max_duration_spin.value() * 60
-        if max_duration > 0:
-            tracks = [
+        """Audio tracks whose file can be read (``D:/`` tracks are resolved by
+        the workers), optionally only those without an energy value."""
+        return self._within_limits(
+            [
                 t
-                for t in tracks
-                if not (t.infos and t.infos.song_length and t.infos.song_length > max_duration)
+                for t in self._audio()
+                if not (untagged_only and t.energy is not None)
+                and (t.is_windows_path or self._file_exists(t))
             ]
+        )
 
-        # Count limit
-        limit = self.limit_spin.value()
-        if limit > 0:
-            tracks = tracks[:limit]
+    def _lookup_tracks(self) -> list[Song]:
+        """Audio tracks that can be read or looked up online by artist/title."""
+        return [
+            t
+            for t in self._audio()
+            if t.is_windows_path
+            or self._file_exists(t)
+            or (t.tags and (t.tags.author or t.tags.title))
+        ]
 
-        return tracks
-
-    def _get_mood_tracks(self) -> list:
-        """Get tracks eligible for mood analysis.
-
-        Unlike _get_audio_tracks, includes Windows-path tracks when online
-        mode is enabled since online lookup only needs artist/title metadata.
-        """
-        tracks = []
-        for track in self._tracks:
-            if track.is_netsearch:
-                continue
-            if track.extension not in AUDIO_EXTENSIONS:
-                continue
-            file_exists = not track.is_windows_path and Path(track.file_path).exists()
-            has_metadata = track.tags and (track.tags.author or track.tags.title)
-            if not file_exists and not has_metadata and not track.is_windows_path:
-                continue
-            tracks.append(track)
-
-        # Duration filter
-        max_duration = self.max_duration_spin.value() * 60
-        if max_duration > 0:
-            tracks = [
-                t
-                for t in tracks
-                if not (t.infos and t.infos.song_length and t.infos.song_length > max_duration)
-            ]
-
-        # Count limit
-        limit = self.limit_spin.value()
-        if limit > 0:
-            tracks = tracks[:limit]
-
-        return tracks
+    def _get_mood_tracks(self) -> list[Song]:
+        return self._within_limits(self._lookup_tracks())
 
     def _get_genre_tracks(self, untagged_only: bool = False) -> list[Song]:
-        """Get tracks eligible for genre detection.
+        return self._within_limits(
+            [t for t in self._lookup_tracks() if not (untagged_only and t.tags and t.tags.genre)]
+        )
 
-        Like _get_mood_tracks, includes Windows-path tracks when online
-        mode is enabled since online lookup only needs artist/title metadata.
+    # ------------------------------------------------------------------
+    # Running a worker (shared by every sub-tab)
+    # ------------------------------------------------------------------
 
-        Args:
-            untagged_only: If True, only return tracks without genre tags.
-
-        Returns:
-            List of Song objects.
-        """
-        tracks = []
-        for track in self._tracks:
-            if track.is_netsearch:
-                continue
-            if track.extension not in AUDIO_EXTENSIONS:
-                continue
-            if untagged_only and track.tags and track.tags.genre:
-                continue
-            file_exists = not track.is_windows_path and Path(track.file_path).exists()
-            has_metadata = track.tags and (track.tags.author or track.tags.title)
-            if not file_exists and not has_metadata and not track.is_windows_path:
-                continue
-            tracks.append(track)
-
-        # Duration filter
-        max_duration = self.max_duration_spin.value() * 60
-        if max_duration > 0:
-            tracks = [
-                t
-                for t in tracks
-                if not (t.infos and t.infos.song_length and t.infos.song_length > max_duration)
-            ]
-
-        # Count limit
-        limit = self.limit_spin.value()
-        if limit > 0:
-            tracks = tracks[:limit]
-
-        return tracks
+    def _workers(self) -> list[Any]:
+        return [self._energy_worker, self._mik_worker, self._mood_worker, self._genre_worker]
 
     def is_running(self) -> bool:
         """Check if any analysis operation is currently running."""
-        for worker in (
-            self._energy_worker,
-            self._mik_worker,
-            self._mood_worker,
-            self._genre_worker,
-        ):
-            if worker is not None and worker.isRunning():
-                return True
-        return False
+        return any(worker is not None and worker.isRunning() for worker in self._workers())
 
-    # ------------------------------------------------------------------
-    # Energy handlers
-    # ------------------------------------------------------------------
-
-    def _on_energy_clicked(self, untagged_only: bool = False) -> None:
-        """Handle energy analysis button click."""
+    def _can_start(self) -> bool:
         if self.is_running():
             QMessageBox.warning(self, "Already Running", "An analysis is already in progress.")
-            return
-        if self._database is None:
-            return
+            return False
+        self._exists.clear()
+        return self._database is not None
 
-        tracks = self._get_audio_tracks(untagged_only=untagged_only)
-        if not tracks:
-            QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
-            return
-        chosen = tracks_to_overwrite(self, "an energy value", tracks, has_energy, ENERGY_NOTE)
-        if not chosen:
-            return
-        tracks = chosen
+    def _no_tracks(self, title: str = "No Tracks", text: str = "No tracks to analyze.") -> None:
+        QMessageBox.information(self, title, text)
 
-        if not ready_to_write(self, self._database, "pre_energy", require_backup=False):
-            return
+    def _ready(self, backup_label: str) -> bool:
+        assert self._database is not None
+        return ready_to_write(self, self._database, backup_label, require_backup=False)
 
-        self.energy_all_btn.setEnabled(False)
-        self.energy_untagged_btn.setEnabled(False)
-        self.energy_status.setText("Analyzing...")
-        self.energy_results.clear()
-
-        self._energy_worker = EnergyWorker(
-            tracks,
-            max_workers=self.workers_spin.value(),
-            cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
+    def _confirm(self, title: str, text: str) -> bool:
+        reply = QMessageBox.question(
+            self,
+            title,
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-        self._energy_worker.finished_work.connect(self._on_energy_finished)
-        self._energy_worker.error.connect(self._on_energy_error)
-        self._energy_worker.notice.connect(self.energy_status.setText)
-        self._energy_worker.result_ready.connect(self.energy_results.add_result)
-        self._energy_worker.result_ready.connect(self._apply_result_to_db)
+        return reply == QMessageBox.StandardButton.Yes
 
-        # Set up progress widget
-        self.energy_progress.reset()
-        self.energy_progress.start(len(tracks))
-        self.energy_progress.setVisible(True)
-        self._energy_worker.progress.connect(self.energy_progress.update_progress)
-        self._energy_worker.status_changed.connect(self.energy_progress.on_status_changed)
-        self._energy_worker.finished_work.connect(
-            lambda _: self.energy_progress.on_finished(True, "Done")
-        )
-        self.energy_progress.pause_requested.connect(self._energy_worker.pause)
-        self.energy_progress.resume_requested.connect(self._energy_worker.resume)
-        self.energy_progress.cancel_requested.connect(self._energy_worker.cancel)
+    def _worker_args(self) -> dict[str, Any]:
+        return {
+            "max_workers": self.workers_spin.value(),
+            "cache_db_path": str(DEFAULT_ANALYSIS_CACHE_PATH),
+        }
 
-        self._energy_worker.start()
+    @staticmethod
+    def _online_args(checkbox: QCheckBox) -> dict[str, Any]:
+        online = checkbox.isChecked()
+        return {
+            "enable_online": online,
+            "lastfm_api_key": get_lastfm_api_key() if online else None,
+        }
 
-    # ------------------------------------------------------------------
-    # Main-thread DB mutation handler
-    # ------------------------------------------------------------------
+    def _mood_args(self) -> dict[str, Any]:
+        return {
+            "model_name": self.mood_model_combo.currentData(),
+            "threshold": self.mood_threshold_spin.value(),
+            "max_tags": self.mood_max_tags_spin.value(),
+        }
+
+    @staticmethod
+    def _set_buttons(tab: _Tab, enabled: bool) -> None:
+        for button in tab.buttons:
+            button.setEnabled(enabled)
+
+    def _control(self, kind: str, action: str) -> None:
+        """Pause, resume or cancel the worker of a sub-tab."""
+        worker = getattr(self, f"_{kind}_worker")
+        if worker is not None:
+            getattr(worker, action)()
+
+    def _launch(self, kind: str, worker: Any, total: int, status: str) -> None:
+        """Start ``worker`` for a sub-tab: lock its buttons and wire results,
+        progress, notices and completion."""
+        tab = self._tabs[kind]
+        self._set_buttons(tab, False)
+        tab.status.setText(status)
+        tab.results.clear()
+        setattr(self, f"_{kind}_worker", worker)
+
+        worker.finished_work.connect(tab.finished)
+        worker.error.connect(lambda message: self._on_error(kind, message))
+        worker.notice.connect(tab.status.setText)
+        worker.result_ready.connect(tab.results.add_result)
+        worker.result_ready.connect(self._apply_result_to_db)
+
+        tab.progress.reset()
+        tab.progress.start(total)
+        tab.progress.setVisible(True)
+        worker.progress.connect(tab.progress.update_progress)
+        worker.status_changed.connect(tab.progress.on_status_changed)
+        worker.finished_work.connect(lambda _: tab.progress.on_finished(True, "Done"))
+
+        worker.start()
+
+    def _finish(self, kind: str, status: str, changed: bool) -> None:
+        """End of a run: save, unlock the buttons, report."""
+        saved = self._save_if_needed()
+        tab = self._tabs[kind]
+        self._set_buttons(tab, True)
+        tab.status.setText(status if saved else f"{status} — NOT saved to the database")
+        if changed:
+            self.database_changed.emit()
+
+    def _on_error(self, kind: str, error: str) -> None:
+        """A worker failed as a whole."""
+        tab = self._tabs[kind]
+        self._set_buttons(tab, True)
+        tab.status.setText(f"Error: {error}")
 
     @Slot(dict)
     def _apply_result_to_db(self, result: dict) -> None:
-        """Apply tag updates from a worker result to the database.
+        """Apply a worker result's tag updates to the database.
 
-        Called on the main thread via signal connection, ensuring
-        VDJDatabase is never mutated from a worker QThread.
-
-        Only updates in-memory state here; disk save is deferred to
-        ``_save_if_needed()`` which is called once when the worker
-        finishes, avoiding redundant I/O during batch processing.
+        Runs on the main thread (signal connection), so the database is
+        never mutated from a worker thread. Only memory changes here; the
+        save happens once, when the worker finishes.
         """
         tag_updates = result.get("tag_updates")
         if not tag_updates or self._database is None:
@@ -756,11 +781,9 @@ class AnalysisPanel(QWidget):
 
     @staticmethod
     def _format_failure_summary(results: list[dict], failed_count: int) -> str:
-        """Build a failure breakdown by format, e.g. '(.flac: 2, .wav: 1)'."""
+        """Build a failure breakdown by format, e.g. ' (.flac: 2, .wav: 1)'."""
         if failed_count == 0:
             return ""
-        from collections import Counter
-
         fmt_counts: Counter[str] = Counter()
         for r in results:
             status = str(r.get("status", "")).lower()
@@ -771,501 +794,171 @@ class AnalysisPanel(QWidget):
         breakdown = ", ".join(f"{fmt}: {cnt}" for fmt, cnt in fmt_counts.most_common())
         return f" ({breakdown})"
 
-    @Slot(object)
-    def _on_energy_finished(self, result: dict) -> None:
-        """Handle energy analysis completion."""
-        self._save_if_needed()
-        self.energy_all_btn.setEnabled(True)
-        self.energy_untagged_btn.setEnabled(True)
-
-        analyzed = result["analyzed"]
-        failed = result["failed"]
-        cached = result.get("cached", 0)
-        parts = [f"{analyzed} analyzed"]
-        if cached:
-            parts.append(f"{cached} cached")
-        parts.append(f"{failed} failed")
+    def _finish_counted(self, kind: str, result: dict, verb: str = "analyzed") -> None:
+        """Finish a run whose result counts analyzed / cached / failed tracks."""
+        done, failed, cached = result["analyzed"], result["failed"], result.get("cached", 0)
+        parts = [f"{done} {verb}", *([f"{cached} cached"] if cached else []), f"{failed} failed"]
         summary = f"Done: {', '.join(parts)}"
         summary += self._format_failure_summary(result.get("results", []), failed)
-        self.energy_status.setText(summary)
-
-        if analyzed + cached > 0:
-            self.database_changed.emit()
-
-    @Slot(str)
-    def _on_energy_error(self, error: str) -> None:
-        """Handle energy analysis error."""
-        self.energy_all_btn.setEnabled(True)
-        self.energy_untagged_btn.setEnabled(True)
-        self.energy_status.setText(f"Error: {error}")
+        self._finish(kind, summary, done + cached > 0)
 
     # ------------------------------------------------------------------
-    # MIK handlers
+    # Energy
+    # ------------------------------------------------------------------
+
+    def _on_energy_clicked(self, untagged_only: bool = False) -> None:
+        if not self._can_start():
+            return
+        tracks = self._get_audio_tracks(untagged_only=untagged_only)
+        if not tracks:
+            return self._no_tracks()
+        chosen = tracks_to_overwrite(self, "an energy value", tracks, has_energy, ENERGY_NOTE)
+        if chosen and self._ready("pre_energy"):
+            worker = EnergyWorker(chosen, **self._worker_args())
+            self._launch("energy", worker, len(chosen), "Analyzing...")
+
+    @Slot(object)
+    def _on_energy_finished(self, result: dict) -> None:
+        self._finish_counted("energy", result)
+
+    # ------------------------------------------------------------------
+    # Mixed In Key import
     # ------------------------------------------------------------------
 
     def _on_mik_clicked(self) -> None:
-        """Handle MIK import button click."""
-        if self.is_running():
-            QMessageBox.warning(self, "Already Running", "An analysis is already in progress.")
+        if not self._can_start():
             return
-        if self._database is None:
-            return
-
         tracks = self._get_audio_tracks()
         if not tracks:
-            QMessageBox.information(self, "No Tracks", "No tracks to scan.")
-            return
-
-        if not ready_to_write(self, self._database, "pre_mik", require_backup=False):
-            return
-
-        self.mik_scan_btn.setEnabled(False)
-        self.mik_status.setText("Scanning...")
-        self.mik_results.clear()
-
-        self._mik_worker = MIKImportWorker(
-            tracks,
-            max_workers=self.workers_spin.value(),
-            cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
-        )
-        self._mik_worker.finished_work.connect(self._on_mik_finished)
-        self._mik_worker.error.connect(self._on_mik_error)
-        self._mik_worker.notice.connect(self.mik_status.setText)
-        self._mik_worker.result_ready.connect(self.mik_results.add_result)
-        self._mik_worker.result_ready.connect(self._apply_result_to_db)
-
-        # Set up progress widget
-        self.mik_progress.reset()
-        self.mik_progress.start(len(tracks))
-        self.mik_progress.setVisible(True)
-        self._mik_worker.progress.connect(self.mik_progress.update_progress)
-        self._mik_worker.status_changed.connect(self.mik_progress.on_status_changed)
-        self._mik_worker.finished_work.connect(
-            lambda _: self.mik_progress.on_finished(True, "Done")
-        )
-        self.mik_progress.pause_requested.connect(self._mik_worker.pause)
-        self.mik_progress.resume_requested.connect(self._mik_worker.resume)
-        self.mik_progress.cancel_requested.connect(self._mik_worker.cancel)
-
-        self._mik_worker.start()
+            return self._no_tracks(text="No tracks to scan.")
+        if self._ready("pre_mik"):
+            worker = MIKImportWorker(tracks, **self._worker_args())
+            self._launch("mik", worker, len(tracks), "Scanning...")
 
     @Slot(object)
     def _on_mik_finished(self, result: dict) -> None:
-        """Handle MIK import completion."""
-        self._save_if_needed()
-        self.mik_scan_btn.setEnabled(True)
-
-        found = result["found"]
-        updated = result["updated"]
-        self.mik_status.setText(f"Done: {found} found, {updated} updated")
-
-        if updated > 0:
-            self.database_changed.emit()
-
-    @Slot(str)
-    def _on_mik_error(self, error: str) -> None:
-        """Handle MIK import error."""
-        self.mik_scan_btn.setEnabled(True)
-        self.mik_status.setText(f"Error: {error}")
+        found, updated = result["found"], result["updated"]
+        self._finish("mik", f"Done: {found} found, {updated} updated", updated > 0)
 
     # ------------------------------------------------------------------
-    # Mood handlers
+    # Mood
     # ------------------------------------------------------------------
 
     def _on_mood_clicked(self) -> None:
-        """Handle mood analysis button click."""
-        if self.is_running():
-            QMessageBox.warning(self, "Already Running", "An analysis is already in progress.")
+        if not self._can_start():
             return
-        if self._database is None:
-            return
-
         tracks = self._get_mood_tracks()
         if not tracks:
-            QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
-            return
-        if not confirm_mood_tags(self, tracks):
-            return
-
-        if not ready_to_write(self, self._database, "pre_mood", require_backup=False):
-            return
-
-        self.mood_btn.setEnabled(False)
-        self.mood_status.setText("Analyzing...")
-        self.mood_results.clear()
-
-        enable_online = self.mood_online_checkbox.isChecked()
-        lastfm_api_key = get_lastfm_api_key() if enable_online else None
-
-        model_name = self.mood_model_combo.currentData()
-        threshold = self.mood_threshold_spin.value()
-        max_tags = self.mood_max_tags_spin.value()
-
-        self._mood_worker = MoodWorker(
-            tracks,
-            max_workers=self.workers_spin.value(),
-            cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
-            enable_online=enable_online,
-            lastfm_api_key=lastfm_api_key,
-            model_name=model_name,
-            threshold=threshold,
-            max_tags=max_tags,
-        )
-        self._mood_worker.finished_work.connect(self._on_mood_finished)
-        self._mood_worker.error.connect(self._on_mood_error)
-        self._mood_worker.notice.connect(self.mood_status.setText)
-        self._mood_worker.result_ready.connect(self.mood_results.add_result)
-        self._mood_worker.result_ready.connect(self._apply_result_to_db)
-
-        # Set up progress widget
-        self.mood_progress.reset()
-        self.mood_progress.start(len(tracks))
-        self.mood_progress.setVisible(True)
-        self._mood_worker.progress.connect(self.mood_progress.update_progress)
-        self._mood_worker.status_changed.connect(self.mood_progress.on_status_changed)
-        self._mood_worker.finished_work.connect(
-            lambda _: self.mood_progress.on_finished(True, "Done")
-        )
-        self.mood_progress.pause_requested.connect(self._mood_worker.pause)
-        self.mood_progress.resume_requested.connect(self._mood_worker.resume)
-        self.mood_progress.cancel_requested.connect(self._mood_worker.cancel)
-
-        self._mood_worker.start()
+            return self._no_tracks()
+        if confirm_mood_tags(self, tracks) and self._ready("pre_mood"):
+            worker = MoodWorker(
+                tracks,
+                **self._worker_args(),
+                **self._online_args(self.mood_online_checkbox),
+                **self._mood_args(),
+            )
+            self._launch("mood", worker, len(tracks), "Analyzing...")
 
     def _on_mood_reanalyze_clicked(self) -> None:
-        """Re-analyze tracks with #unknown mood using online lookup."""
-        if self.is_running():
-            QMessageBox.warning(self, "Already Running", "An analysis is already in progress.")
+        """Re-analyze tracks tagged #unknown, with the online lookup."""
+        if not self._can_start():
             return
-        if self._database is None:
-            return
-
-        # Filter to tracks with #unknown in User2
-        all_tracks = self._get_mood_tracks()
         tracks = [
             t
-            for t in all_tracks
-            if t.tags and t.tags.user2 and "#unknown" in (t.tags.user2 or "").split()
+            for t in self._get_mood_tracks()
+            if t.tags and "#unknown" in (t.tags.user2 or "").split()
         ]
         if not tracks:
-            QMessageBox.information(
-                self, "No Unknown Tracks", "No tracks with #unknown mood tag found."
+            return self._no_tracks("No Unknown Tracks", "No tracks with #unknown mood tag found.")
+        if self._ready("pre_mood_reanalyze"):
+            worker = MoodWorker(
+                tracks,
+                **self._worker_args(),
+                enable_online=True,
+                lastfm_api_key=get_lastfm_api_key(),
+                skip_cache=True,
+                **self._mood_args(),
             )
-            return
-
-        if not ready_to_write(self, self._database, "pre_mood_reanalyze", require_backup=False):
-            return
-
-        self.mood_btn.setEnabled(False)
-        self.mood_reanalyze_btn.setEnabled(False)
-        self.mood_status.setText(f"Re-analyzing {len(tracks)} unknown tracks...")
-        self.mood_results.clear()
-
-        lastfm_api_key = get_lastfm_api_key()
-
-        model_name = self.mood_model_combo.currentData()
-        threshold = self.mood_threshold_spin.value()
-        max_tags = self.mood_max_tags_spin.value()
-
-        self._mood_worker = MoodWorker(
-            tracks,
-            max_workers=self.workers_spin.value(),
-            cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
-            enable_online=True,
-            lastfm_api_key=lastfm_api_key,
-            skip_cache=True,
-            model_name=model_name,
-            threshold=threshold,
-            max_tags=max_tags,
-        )
-        self._mood_worker.finished_work.connect(self._on_mood_finished)
-        self._mood_worker.error.connect(self._on_mood_error)
-        self._mood_worker.notice.connect(self.mood_status.setText)
-        self._mood_worker.result_ready.connect(self.mood_results.add_result)
-        self._mood_worker.result_ready.connect(self._apply_result_to_db)
-
-        # Set up progress widget
-        self.mood_progress.reset()
-        self.mood_progress.start(len(tracks))
-        self.mood_progress.setVisible(True)
-        self._mood_worker.progress.connect(self.mood_progress.update_progress)
-        self._mood_worker.status_changed.connect(self.mood_progress.on_status_changed)
-        self._mood_worker.finished_work.connect(
-            lambda _: self.mood_progress.on_finished(True, "Done")
-        )
-        self.mood_progress.pause_requested.connect(self._mood_worker.pause)
-        self.mood_progress.resume_requested.connect(self._mood_worker.resume)
-        self.mood_progress.cancel_requested.connect(self._mood_worker.cancel)
-
-        self._mood_worker.start()
+            status = f"Re-analyzing {len(tracks)} unknown tracks..."
+            self._launch("mood", worker, len(tracks), status)
 
     def _on_mood_reanalyze_all_clicked(self) -> None:
-        """Re-analyze ALL tracks, invalidating mood cache first."""
-        if self.is_running():
-            QMessageBox.warning(self, "Already Running", "An analysis is already in progress.")
+        """Re-analyze every track, invalidating the mood cache first."""
+        if not self._can_start():
             return
-        if self._database is None:
-            return
-
         tracks = self._get_mood_tracks()
         if not tracks:
-            QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
-            return
-
-        reply = QMessageBox.question(
-            self,
+            return self._no_tracks()
+        if not self._confirm(
             "Re-analyze All",
             f"This will re-analyze mood for all {len(tracks)} audio tracks, "
             "invalidating existing mood cache.\n\nContinue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
+        ):
             return
-
-        if not ready_to_write(self, self._database, "pre_mood_reanalyze_all", require_backup=False):
+        if not self._ready("pre_mood_reanalyze_all"):
             return
-
-        # Invalidate all mood cache entries
         from vdj_manager.analysis.analysis_cache import AnalysisCache
 
-        cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
-        cache.invalidate_by_type_prefix("mood:")
-
-        self.mood_btn.setEnabled(False)
-        self.mood_reanalyze_btn.setEnabled(False)
-        self.mood_reanalyze_all_btn.setEnabled(False)
-        self.mood_status.setText(f"Re-analyzing all {len(tracks)} tracks...")
-        self.mood_results.clear()
-
-        model_name = self.mood_model_combo.currentData()
-        threshold = self.mood_threshold_spin.value()
-        max_tags = self.mood_max_tags_spin.value()
-        enable_online = self.mood_online_checkbox.isChecked()
-        lastfm_api_key = get_lastfm_api_key() if enable_online else None
-
-        self._mood_worker = MoodWorker(
+        AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH).invalidate_by_type_prefix("mood:")
+        worker = MoodWorker(
             tracks,
-            max_workers=self.workers_spin.value(),
-            cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
-            enable_online=enable_online,
-            lastfm_api_key=lastfm_api_key,
+            **self._worker_args(),
+            **self._online_args(self.mood_online_checkbox),
             skip_cache=True,
-            model_name=model_name,
-            threshold=threshold,
-            max_tags=max_tags,
+            **self._mood_args(),
         )
-        self._mood_worker.finished_work.connect(self._on_mood_finished)
-        self._mood_worker.error.connect(self._on_mood_error)
-        self._mood_worker.notice.connect(self.mood_status.setText)
-        self._mood_worker.result_ready.connect(self.mood_results.add_result)
-        self._mood_worker.result_ready.connect(self._apply_result_to_db)
-
-        self.mood_progress.reset()
-        self.mood_progress.start(len(tracks))
-        self.mood_progress.setVisible(True)
-        self._mood_worker.progress.connect(self.mood_progress.update_progress)
-        self._mood_worker.status_changed.connect(self.mood_progress.on_status_changed)
-        self._mood_worker.finished_work.connect(
-            lambda _: self.mood_progress.on_finished(True, "Done")
-        )
-        self.mood_progress.pause_requested.connect(self._mood_worker.pause)
-        self.mood_progress.resume_requested.connect(self._mood_worker.resume)
-        self.mood_progress.cancel_requested.connect(self._mood_worker.cancel)
-
-        self._mood_worker.start()
+        self._launch("mood", worker, len(tracks), f"Re-analyzing all {len(tracks)} tracks...")
 
     @Slot(object)
     def _on_mood_finished(self, result: dict) -> None:
-        """Handle mood analysis completion."""
-        self._save_if_needed()
-        self.mood_btn.setEnabled(True)
-        self.mood_reanalyze_btn.setEnabled(True)
-        self.mood_reanalyze_all_btn.setEnabled(True)
-
         if result.get("error"):
-            self.mood_status.setText(f"Error: {result['error']}")
-            return
-
-        analyzed = result["analyzed"]
-        failed = result["failed"]
-        cached = result.get("cached", 0)
-        parts = [f"{analyzed} analyzed"]
-        if cached:
-            parts.append(f"{cached} cached")
-        parts.append(f"{failed} failed")
-        summary = f"Done: {', '.join(parts)}"
-        summary += self._format_failure_summary(result.get("results", []), failed)
-        self.mood_status.setText(summary)
-
-        if analyzed + cached > 0:
-            self.database_changed.emit()
-
-    @Slot(str)
-    def _on_mood_error(self, error: str) -> None:
-        """Handle mood analysis error."""
-        self.mood_btn.setEnabled(True)
-        self.mood_reanalyze_btn.setEnabled(True)
-        self.mood_reanalyze_all_btn.setEnabled(True)
-        self.mood_status.setText(f"Error: {error}")
+            self._finish("mood", f"Error: {result['error']}", False)
+        else:
+            self._finish_counted("mood", result)
 
     # ------------------------------------------------------------------
-    # Genre handlers
+    # Genre
     # ------------------------------------------------------------------
 
     def _on_genre_clicked(self, untagged_only: bool = False) -> None:
-        """Handle genre detection button click."""
-        if self.is_running():
-            QMessageBox.warning(self, "Already Running", "An analysis is already in progress.")
+        if not self._can_start():
             return
-        if self._database is None:
-            return
-
         tracks = self._get_genre_tracks(untagged_only=untagged_only)
         if not tracks:
-            QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
-            return
+            return self._no_tracks()
         chosen = tracks_to_overwrite(self, "a genre", tracks, has_genre)
-        if not chosen:
-            return
-        tracks = chosen
-
-        if not ready_to_write(self, self._database, "pre_genre", require_backup=False):
-            return
-
-        self.genre_btn.setEnabled(False)
-        self.genre_untagged_btn.setEnabled(False)
-        self.genre_redetect_btn.setEnabled(False)
-        self.genre_status.setText("Detecting...")
-        self.genre_results.clear()
-
-        enable_online = self.genre_online_checkbox.isChecked()
-        lastfm_api_key = get_lastfm_api_key() if enable_online else None
-
-        self._genre_worker = GenreWorker(
-            tracks,
-            max_workers=self.workers_spin.value(),
-            cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
-            enable_online=enable_online,
-            lastfm_api_key=lastfm_api_key,
-        )
-        self._genre_worker.finished_work.connect(self._on_genre_finished)
-        self._genre_worker.error.connect(self._on_genre_error)
-        self._genre_worker.notice.connect(self.genre_status.setText)
-        self._genre_worker.result_ready.connect(self.genre_results.add_result)
-        self._genre_worker.result_ready.connect(self._apply_result_to_db)
-
-        # Set up progress widget
-        self.genre_progress.reset()
-        self.genre_progress.start(len(tracks))
-        self.genre_progress.setVisible(True)
-        self._genre_worker.progress.connect(self.genre_progress.update_progress)
-        self._genre_worker.status_changed.connect(self.genre_progress.on_status_changed)
-        self._genre_worker.finished_work.connect(
-            lambda _: self.genre_progress.on_finished(True, "Done")
-        )
-        self.genre_progress.pause_requested.connect(self._genre_worker.pause)
-        self.genre_progress.resume_requested.connect(self._genre_worker.resume)
-        self.genre_progress.cancel_requested.connect(self._genre_worker.cancel)
-
-        self._genre_worker.start()
+        if chosen and self._ready("pre_genre"):
+            worker = GenreWorker(
+                chosen, **self._worker_args(), **self._online_args(self.genre_online_checkbox)
+            )
+            self._launch("genre", worker, len(chosen), "Detecting...")
 
     def _on_genre_redetect_all_clicked(self) -> None:
-        """Re-detect genre for ALL tracks, invalidating genre cache first."""
-        if self.is_running():
-            QMessageBox.warning(self, "Already Running", "An analysis is already in progress.")
+        """Re-detect genre for every track, invalidating the genre cache first."""
+        if not self._can_start():
             return
-        if self._database is None:
-            return
-
         tracks = self._get_genre_tracks()
         if not tracks:
-            QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
-            return
-
-        reply = QMessageBox.question(
-            self,
+            return self._no_tracks()
+        if not self._confirm(
             "Re-detect All",
             f"This will re-detect genre for all {len(tracks)} audio tracks, "
             "invalidating existing genre cache.\n\nContinue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
+        ):
             return
-
-        if not ready_to_write(self, self._database, "pre_genre_redetect", require_backup=False):
+        if not self._ready("pre_genre_redetect"):
             return
-
-        # Invalidate all genre cache entries
         from vdj_manager.analysis.analysis_cache import AnalysisCache
 
-        cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
-        cache.invalidate_by_type("genre")
-
-        self.genre_btn.setEnabled(False)
-        self.genre_untagged_btn.setEnabled(False)
-        self.genre_redetect_btn.setEnabled(False)
-        self.genre_status.setText(f"Re-detecting all {len(tracks)} tracks...")
-        self.genre_results.clear()
-
-        enable_online = self.genre_online_checkbox.isChecked()
-        lastfm_api_key = get_lastfm_api_key() if enable_online else None
-
-        self._genre_worker = GenreWorker(
+        AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH).invalidate_by_type("genre")
+        worker = GenreWorker(
             tracks,
-            max_workers=self.workers_spin.value(),
-            cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
-            enable_online=enable_online,
-            lastfm_api_key=lastfm_api_key,
+            **self._worker_args(),
+            **self._online_args(self.genre_online_checkbox),
             skip_cache=True,
         )
-        self._genre_worker.finished_work.connect(self._on_genre_finished)
-        self._genre_worker.error.connect(self._on_genre_error)
-        self._genre_worker.notice.connect(self.genre_status.setText)
-        self._genre_worker.result_ready.connect(self.genre_results.add_result)
-        self._genre_worker.result_ready.connect(self._apply_result_to_db)
-
-        self.genre_progress.reset()
-        self.genre_progress.start(len(tracks))
-        self.genre_progress.setVisible(True)
-        self._genre_worker.progress.connect(self.genre_progress.update_progress)
-        self._genre_worker.status_changed.connect(self.genre_progress.on_status_changed)
-        self._genre_worker.finished_work.connect(
-            lambda _: self.genre_progress.on_finished(True, "Done")
-        )
-        self.genre_progress.pause_requested.connect(self._genre_worker.pause)
-        self.genre_progress.resume_requested.connect(self._genre_worker.resume)
-        self.genre_progress.cancel_requested.connect(self._genre_worker.cancel)
-
-        self._genre_worker.start()
+        self._launch("genre", worker, len(tracks), f"Re-detecting all {len(tracks)} tracks...")
 
     @Slot(object)
     def _on_genre_finished(self, result: dict) -> None:
-        """Handle genre detection completion."""
-        self._save_if_needed()
-        self.genre_btn.setEnabled(True)
-        self.genre_untagged_btn.setEnabled(True)
-        self.genre_redetect_btn.setEnabled(True)
-
-        analyzed = result["analyzed"]
-        failed = result["failed"]
-        cached = result.get("cached", 0)
-        parts = [f"{analyzed} detected"]
-        if cached:
-            parts.append(f"{cached} cached")
-        parts.append(f"{failed} failed")
-        summary = f"Done: {', '.join(parts)}"
-        summary += self._format_failure_summary(result.get("results", []), failed)
-        self.genre_status.setText(summary)
-
-        if analyzed + cached > 0:
-            self.database_changed.emit()
-
-    @Slot(str)
-    def _on_genre_error(self, error: str) -> None:
-        """Handle genre detection error."""
-        self.genre_btn.setEnabled(True)
-        self.genre_untagged_btn.setEnabled(True)
-        self.genre_redetect_btn.setEnabled(True)
-        self.genre_status.setText(f"Error: {error}")
+        self._finish_counted("genre", result, verb="detected")
