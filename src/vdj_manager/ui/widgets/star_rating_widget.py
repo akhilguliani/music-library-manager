@@ -5,15 +5,26 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QEvent, QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QPolygonF
+from PySide6.QtGui import (
+    QColor,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import QWidget
+
+from vdj_manager.ui.theme import ThemeManager
 
 
 class StarRatingWidget(QWidget):
     """Interactive 5-star rating widget.
 
     Displays filled and empty stars. Click to set rating, click
-    same star again to clear rating to 0.
+    same star again to clear rating to 0. With keyboard focus: Left/Right
+    (or Down/Up) change the rating by one, 0-5 set it, Delete clears it.
 
     Signals:
         rating_changed(int): Emitted when user changes rating (0-5).
@@ -24,6 +35,7 @@ class StarRatingWidget(QWidget):
     STAR_COUNT = 5
     STAR_SIZE = 20
     STAR_SPACING = 4
+    MARGIN = 2
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -32,12 +44,24 @@ class StarRatingWidget(QWidget):
         self._read_only = False
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFixedSize(self.sizeHint())
-        self.setToolTip("Click to rate (1-5 stars). Click same star to clear.")
+        self.setToolTip(
+            "Click to rate (1-5 stars); click the same star to clear. "
+            "Keyboard: arrows, 0-5, Delete."
+        )
+        self.setAccessibleName("Rating")
+        self._describe()
 
     def sizeHint(self) -> QSize:
         w = self.STAR_COUNT * (self.STAR_SIZE + self.STAR_SPACING) - self.STAR_SPACING
-        return QSize(w, self.STAR_SIZE + 4)
+        # 2 px on every side for the focus outline
+        return QSize(w + 2 * self.MARGIN, self.STAR_SIZE + 2 * self.MARGIN)
+
+    def _describe(self) -> None:
+        self.setAccessibleDescription(
+            f"{self._rating} of {self.STAR_COUNT} stars" if self._rating else "Not rated"
+        )
 
     @property
     def rating(self) -> int:
@@ -48,6 +72,7 @@ class StarRatingWidget(QWidget):
         value = max(0, min(5, value))
         if value != self._rating:
             self._rating = value
+            self._describe()
             self.update()
 
     def set_read_only(self, read_only: bool) -> None:
@@ -55,11 +80,19 @@ class StarRatingWidget(QWidget):
         self.setCursor(
             Qt.CursorShape.ArrowCursor if read_only else Qt.CursorShape.PointingHandCursor
         )
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus if read_only else Qt.FocusPolicy.StrongFocus)
+
+    def _set_by_user(self, value: int) -> None:
+        """Change the rating from user input and announce it."""
+        value = max(0, min(self.STAR_COUNT, value))
+        if value != self._rating:
+            self.rating = value
+            self.rating_changed.emit(value)
 
     def _star_at(self, x: int) -> int:
         """Return 1-based star index at x position, or 0 if outside."""
         for i in range(self.STAR_COUNT):
-            left = i * (self.STAR_SIZE + self.STAR_SPACING)
+            left = self.MARGIN + i * (self.STAR_SIZE + self.STAR_SPACING)
             right = left + self.STAR_SIZE
             if left <= x <= right:
                 return i + 1
@@ -70,10 +103,22 @@ class StarRatingWidget(QWidget):
             return
         star = self._star_at(int(event.position().x()))
         if star > 0:
-            new_rating = 0 if star == self._rating else star
-            self._rating = new_rating
-            self.update()
-            self.rating_changed.emit(new_rating)
+            self._set_by_user(0 if star == self._rating else star)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        if self._read_only:
+            super().keyPressEvent(event)
+        elif key in (Qt.Key.Key_Right, Qt.Key.Key_Up):
+            self._set_by_user(self._rating + 1)
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Down):
+            self._set_by_user(self._rating - 1)
+        elif Qt.Key.Key_0 <= key <= Qt.Key.Key_5:
+            self._set_by_user(key - Qt.Key.Key_0)
+        elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self._set_by_user(0)
+        else:
+            super().keyPressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._read_only:
@@ -94,9 +139,14 @@ class StarRatingWidget(QWidget):
         display_rating = self._hover_rating if self._hover_rating > 0 else self._rating
 
         for i in range(self.STAR_COUNT):
-            x = i * (self.STAR_SIZE + self.STAR_SPACING)
+            x = self.MARGIN + i * (self.STAR_SIZE + self.STAR_SPACING)
             filled = i < display_rating
-            self._draw_star(painter, x, 2, self.STAR_SIZE, filled)
+            self._draw_star(painter, x, self.MARGIN, self.STAR_SIZE, filled)
+
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(ThemeManager().theme.border_focus), 1))
+            painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
 
         painter.end()
 
@@ -117,11 +167,12 @@ class StarRatingWidget(QWidget):
 
         polygon = QPolygonF(points)
 
+        t = ThemeManager().theme
         if filled:
-            painter.setBrush(QColor("#ffc107"))
-            painter.setPen(QPen(QColor("#ffa000"), 1))
+            painter.setBrush(QColor(t.rating_filled))
+            painter.setPen(QPen(QColor(t.rating_filled_border), 1))
         else:
-            painter.setBrush(QColor("#444"))
-            painter.setPen(QPen(QColor("#666"), 1))
+            painter.setBrush(QColor(t.rating_empty))
+            painter.setPen(QPen(QColor(t.rating_empty_border), 1))
 
         painter.drawPolygon(polygon)

@@ -235,7 +235,7 @@ class WorkflowPanel(QWidget):
 
         self.energy_current_file = QLabel("")
         self.energy_current_file.setStyleSheet(
-            f"color: {ThemeManager().theme.text_disabled}; font-size: 11px; padding-left: 4px;"
+            f"color: {ThemeManager().theme.text_muted}; font-size: 11px; padding-left: 4px;"
         )
         self.energy_current_file.setVisible(False)
         layout.addWidget(self.energy_current_file)
@@ -259,7 +259,7 @@ class WorkflowPanel(QWidget):
 
         self.mood_current_file = QLabel("")
         self.mood_current_file.setStyleSheet(
-            f"color: {ThemeManager().theme.text_disabled}; font-size: 11px; padding-left: 4px;"
+            f"color: {ThemeManager().theme.text_muted}; font-size: 11px; padding-left: 4px;"
         )
         self.mood_current_file.setVisible(False)
         layout.addWidget(self.mood_current_file)
@@ -283,7 +283,7 @@ class WorkflowPanel(QWidget):
 
         self.genre_current_file = QLabel("")
         self.genre_current_file.setStyleSheet(
-            f"color: {ThemeManager().theme.text_disabled}; font-size: 11px; padding-left: 4px;"
+            f"color: {ThemeManager().theme.text_muted}; font-size: 11px; padding-left: 4px;"
         )
         self.genre_current_file.setVisible(False)
         layout.addWidget(self.genre_current_file)
@@ -308,7 +308,7 @@ class WorkflowPanel(QWidget):
 
         self.norm_current_file = QLabel("")
         self.norm_current_file.setStyleSheet(
-            f"color: {ThemeManager().theme.text_disabled}; font-size: 11px; padding-left: 4px;"
+            f"color: {ThemeManager().theme.text_muted}; font-size: 11px; padding-left: 4px;"
         )
         self.norm_current_file.setVisible(False)
         layout.addWidget(self.norm_current_file)

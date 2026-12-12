@@ -3,7 +3,6 @@
 from pathlib import Path
 
 from PySide6.QtCore import Signal, Slot
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -25,7 +24,7 @@ from vdj_manager.files.path_remapper import PathRemapper
 from vdj_manager.files.validator import FileValidator
 from vdj_manager.ui.saving import ready_to_write, save_database
 from vdj_manager.ui.widgets.empty_state import EmptyStateWidget
-from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable
+from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable, status_qcolor
 from vdj_manager.ui.workers.file_workers import (
     DuplicateWorker,
     ImportWorker,
@@ -233,7 +232,7 @@ class FilesPanel(QWidget):
                 {
                     "name": "Status",
                     "key": "status",
-                    "color_fn": lambda v: QColor("green") if v == "OK" else QColor("red"),
+                    "color_fn": lambda v: status_qcolor("success" if v == "OK" else "error"),
                 },
             ]
         )
@@ -426,7 +425,7 @@ class FilesPanel(QWidget):
                 {
                     "name": "Exists",
                     "key": "exists",
-                    "color_fn": lambda v: QColor("green") if v == "Yes" else QColor("orange"),
+                    "color_fn": lambda v: status_qcolor("success" if v == "Yes" else "warning"),
                 },
             ]
         )

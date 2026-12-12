@@ -19,6 +19,11 @@ from PySide6.QtWidgets import (
 from vdj_manager.ui.theme import ThemeManager
 
 
+def status_qcolor(status: str) -> QColor:
+    """The theme's colour for a status word ("success", "error", "warning", ...)."""
+    return QColor(ThemeManager().status_color(status))
+
+
 class ResultsTable(QWidget):
     """Table widget for displaying normalization/analysis results.
 
@@ -99,11 +104,11 @@ class ResultsTable(QWidget):
 
             # Color code gain
             if gain > 3:
-                gain_item.setForeground(QColor("red"))
+                gain_item.setForeground(status_qcolor("error"))
             elif gain < -3:
-                gain_item.setForeground(QColor("orange"))
+                gain_item.setForeground(status_qcolor("warning"))
             else:
-                gain_item.setForeground(QColor("green"))
+                gain_item.setForeground(status_qcolor("success"))
         else:
             gain_item = QTableWidgetItem("-")
 
@@ -114,11 +119,11 @@ class ResultsTable(QWidget):
         success = result.get("success", True)
         if success:
             status_item = QTableWidgetItem("OK")
-            status_item.setForeground(QColor("green"))
+            status_item.setForeground(status_qcolor("success"))
         else:
             error = result.get("error", "Failed")
             status_item = QTableWidgetItem("FAIL")
-            status_item.setForeground(QColor("red"))
+            status_item.setForeground(status_qcolor("error"))
             status_item.setToolTip(error)
 
         status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -279,12 +284,12 @@ class ConfigurableResultsTable(QWidget):
             if col["key"] == "status" and value is not None:
                 status_str = str(value).lower()
                 if status_str in self._OK_STATUSES:
-                    item.setForeground(QColor("#22aa22"))
+                    item.setForeground(status_qcolor("success"))
                 elif status_str.startswith("error"):
-                    item.setForeground(QColor("#dd2222"))
+                    item.setForeground(status_qcolor("error"))
                     item.setToolTip(str(value))
                 elif status_str in self._FAIL_STATUSES:
-                    item.setForeground(QColor("#cc8800"))
+                    item.setForeground(status_qcolor("warning"))
 
             # Custom color function (overrides built-in)
             color_fn = col.get("color_fn")

@@ -8,7 +8,11 @@ import pytest
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 
-from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable, ResultsTable
+from vdj_manager.ui.widgets.results_table import (
+    ConfigurableResultsTable,
+    ResultsTable,
+    status_qcolor,
+)
 
 
 @pytest.fixture(scope="module")
@@ -169,7 +173,7 @@ class TestConfigurableResultsTable:
         table = ConfigurableResultsTable(columns)
         table.add_result({"status": "ok"})
 
-        assert table.table.item(0, 0).foreground().color() == QColor("#22aa22")
+        assert table.table.item(0, 0).foreground().color() == status_qcolor("success")
 
     def test_status_color_coding_error(self, qapp):
         """Status starting with 'error' should be red with tooltip."""
@@ -177,7 +181,7 @@ class TestConfigurableResultsTable:
         table = ConfigurableResultsTable(columns)
         table.add_result({"status": "error: file not found"})
 
-        assert table.table.item(0, 0).foreground().color() == QColor("#dd2222")
+        assert table.table.item(0, 0).foreground().color() == status_qcolor("error")
         assert table.table.item(0, 0).toolTip() == "error: file not found"
 
     def test_status_color_coding_failed(self, qapp):
@@ -186,7 +190,7 @@ class TestConfigurableResultsTable:
         table = ConfigurableResultsTable(columns)
         table.add_result({"status": "failed"})
 
-        assert table.table.item(0, 0).foreground().color() == QColor("#cc8800")
+        assert table.table.item(0, 0).foreground().color() == status_qcolor("warning")
 
     def test_status_color_coding_cached(self, qapp):
         """Status 'cached' should be green."""
@@ -194,7 +198,7 @@ class TestConfigurableResultsTable:
         table = ConfigurableResultsTable(columns)
         table.add_result({"status": "cached"})
 
-        assert table.table.item(0, 0).foreground().color() == QColor("#22aa22")
+        assert table.table.item(0, 0).foreground().color() == status_qcolor("success")
 
     def test_sorting_enabled(self, qapp):
         """Table should have sorting enabled."""

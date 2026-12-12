@@ -97,6 +97,57 @@ class TestStarRating:
     def test_size_hint(self, qapp):
         widget = StarRatingWidget()
         size = widget.sizeHint()
-        expected_w = 5 * (20 + 4) - 4  # 116
-        assert size.width() == expected_w
-        assert size.height() == 24
+        assert size.width() == 5 * (20 + 4) - 4 + 2 * StarRatingWidget.MARGIN
+        assert size.height() == 20 + 2 * StarRatingWidget.MARGIN
+
+
+class TestStarRatingKeyboard:
+    """The rating can be set without a mouse."""
+
+    def _press(self, widget, key, modifiers=None):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        widget.keyPressEvent(
+            QKeyEvent(QEvent.Type.KeyPress, key, modifiers or Qt.KeyboardModifier.NoModifier)
+        )
+
+    def test_arrows_digits_and_delete(self, qapp):
+        from PySide6.QtCore import Qt
+
+        widget = StarRatingWidget()
+        changes = []
+        widget.rating_changed.connect(changes.append)
+        self._press(widget, Qt.Key.Key_Right)
+        self._press(widget, Qt.Key.Key_Up)
+        self._press(widget, Qt.Key.Key_Left)
+        self._press(widget, Qt.Key.Key_4)
+        self._press(widget, Qt.Key.Key_Delete)
+        assert changes == [1, 2, 1, 4, 0]
+
+    def test_stays_within_range_and_silent_when_unchanged(self, qapp):
+        from PySide6.QtCore import Qt
+
+        widget = StarRatingWidget()
+        widget.rating = 5
+        changes = []
+        widget.rating_changed.connect(changes.append)
+        self._press(widget, Qt.Key.Key_Right)
+        self._press(widget, Qt.Key.Key_5)
+        assert changes == [] and widget.rating == 5
+
+    def test_read_only_ignores_keys_and_takes_no_focus(self, qapp):
+        from PySide6.QtCore import Qt
+
+        widget = StarRatingWidget()
+        widget.set_read_only(True)
+        self._press(widget, Qt.Key.Key_3)
+        assert widget.rating == 0
+        assert widget.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+    def test_accessible_description_follows_the_rating(self, qapp):
+        widget = StarRatingWidget()
+        assert widget.accessibleName() == "Rating"
+        assert widget.accessibleDescription() == "Not rated"
+        widget.rating = 3
+        assert widget.accessibleDescription() == "3 of 5 stars"

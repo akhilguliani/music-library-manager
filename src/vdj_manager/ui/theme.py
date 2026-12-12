@@ -10,6 +10,13 @@ import threading
 from dataclasses import dataclass
 
 
+def _rgb(hex_color: str) -> tuple[int, int, int]:
+    hex_color = hex_color.lstrip("#")
+    if len(hex_color) == 3:
+        hex_color = "".join(c * 2 for c in hex_color)
+    return int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+
+
 def _lighten(hex_color: str, factor: float = 0.2) -> str:
     """Lighten a hex color by blending it toward white.
 
@@ -20,12 +27,7 @@ def _lighten(hex_color: str, factor: float = 0.2) -> str:
     Returns:
         A 7-character hex color string (e.g. "#3a3a4e").
     """
-    hex_color = hex_color.lstrip("#")
-    if len(hex_color) == 3:
-        hex_color = "".join(c * 2 for c in hex_color)
-    r = int(hex_color[0:2], 16)
-    g = int(hex_color[2:4], 16)
-    b = int(hex_color[4:6], 16)
+    r, g, b = _rgb(hex_color)
     r = min(255, int(r + (255 - r) * factor))
     g = min(255, int(g + (255 - g) * factor))
     b = min(255, int(b + (255 - b) * factor))
@@ -42,16 +44,28 @@ def _darken(hex_color: str, factor: float = 0.2) -> str:
     Returns:
         A 7-character hex color string (e.g. "#446da3").
     """
-    hex_color = hex_color.lstrip("#")
-    if len(hex_color) == 3:
-        hex_color = "".join(c * 2 for c in hex_color)
-    r = int(hex_color[0:2], 16)
-    g = int(hex_color[2:4], 16)
-    b = int(hex_color[4:6], 16)
+    r, g, b = _rgb(hex_color)
     r = max(0, int(r * (1.0 - factor)))
     g = max(0, int(g * (1.0 - factor)))
     b = max(0, int(b * (1.0 - factor)))
     return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def contrast_ratio(color_a: str, color_b: str) -> float:
+    """WCAG contrast ratio of two hex colours (1.0 to 21.0)."""
+
+    def luminance(hex_color: str) -> float:
+        channels = [c / 255 for c in _rgb(hex_color)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    lighter, darker = sorted((luminance(color_a), luminance(color_b)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def readable_on(background: str) -> str:
+    """Black or white, whichever reads better on ``background``."""
+    return max("#000000", "#ffffff", key=lambda text: contrast_ratio(text, background))
 
 
 @dataclass(frozen=True)
@@ -69,29 +83,31 @@ class ThemeColors:
     bg_pressed: str = "#3a3a5e"
     bg_selected: str = "#1a3a6e"
 
-    # Text
+    # Text. Everything down to ``text_muted`` is readable (WCAG AA, 4.5:1) on
+    # the panel backgrounds; ``text_disabled`` is for disabled controls and
+    # decoration only.
     text_primary: str = "#e0e0e0"
     text_secondary: str = "#aaaaaa"
-    text_tertiary: str = "#888888"
-    text_muted: str = "#666666"
+    text_tertiary: str = "#9e9e9e"
+    text_muted: str = "#949494"
     text_disabled: str = "#555555"
 
     # Borders
     border: str = "#444444"
     border_light: str = "#555555"
-    border_focus: str = "#5588cc"
+    border_focus: str = "#7fb0ff"  # keyboard-focus outline (3:1 on every background)
 
     # Accent
     accent: str = "#5588cc"
     accent_hover: str = "#6699dd"
     accent_pressed: str = "#4477bb"
 
-    # Status colors
-    status_success: str = "#4caf50"
-    status_error: str = "#f44336"
+    # Status colors (text: 4.5:1 on the panel and table backgrounds)
+    status_success: str = "#66bb6a"
+    status_error: str = "#ff6b5e"
     status_warning: str = "#ff9800"
-    status_info: str = "#2196f3"
-    status_loading: str = "#2196f3"
+    status_info: str = "#42a5f5"
+    status_loading: str = "#42a5f5"
 
     # Scrollbar
     scrollbar_bg: str = "#1a1a2e"
@@ -119,6 +135,23 @@ class ThemeColors:
     waveform_unplayed_top: str = "#1565c0"
     waveform_unplayed_bottom: str = "#0d47a1"
     waveform_playhead: str = "#ffffff"
+    # One colour per VDJ cue number (1-8)
+    cue_colors: tuple[str, ...] = (
+        "#ff9800",  # orange
+        "#4caf50",  # green
+        "#e91e63",  # pink
+        "#9c27b0",  # purple
+        "#00bcd4",  # cyan
+        "#ffeb3b",  # yellow
+        "#ff5722",  # deep orange
+        "#8bc34a",  # light green
+    )
+
+    # Star rating
+    rating_filled: str = "#ffc107"
+    rating_filled_border: str = "#ffa000"
+    rating_empty: str = "#444444"
+    rating_empty_border: str = "#8a8a8a"
 
 
 DARK_THEME = ThemeColors()
@@ -172,7 +205,6 @@ def generate_stylesheet(theme: ThemeColors | None = None) -> str:
     # Pre-compute derived colors using lighten/darken helpers
     btn_hover = _lighten(t.bg_hover, 0.15)
     btn_pressed = _darken(t.bg_hover, 0.15)
-    accent_light = _lighten(t.accent, 0.15)
     accent_dark = _darken(t.accent, 0.2)
     input_hover_border = _lighten(t.border, 0.2)
     scrollbar_pressed = _lighten(t.scrollbar_handle_hover, 0.15)
@@ -256,22 +288,25 @@ QPushButton:pressed {{
     background-color: {btn_pressed};
     border-color: {t.accent};
 }}
+QPushButton:focus {{
+    border-color: {t.border_focus};
+}}
 QPushButton:disabled {{
     background-color: {t.bg_secondary};
     color: {t.text_disabled};
     border-color: {t.bg_secondary};
 }}
 QPushButton[class="accent"] {{
-    background-color: {t.accent};
-    border-color: {t.accent};
+    background-color: {t.accent_pressed};
+    border-color: {t.accent_pressed};
     color: #ffffff;
 }}
 QPushButton[class="accent"]:hover {{
-    background-color: {accent_light};
-    border-color: {accent_light};
+    background-color: {accent_dark};
+    border-color: {t.accent_hover};
 }}
 QPushButton[class="accent"]:pressed {{
-    background-color: {accent_dark};
+    background-color: {_darken(t.accent, 0.35)};
     border-color: {accent_dark};
 }}
 QPushButton[class="accent"]:disabled {{
@@ -282,8 +317,11 @@ QPushButton[class="accent"]:disabled {{
 QPushButton[class="danger"] {{
     color: {t.status_error};
     font-weight: bold;
-    border: none;
+    border: 1px solid transparent;
     background: transparent;
+}}
+QPushButton[class="danger"]:focus {{
+    border-color: {t.border_focus};
 }}
 QPushButton[class="danger"]:hover {{
     color: {danger_hover};
@@ -349,6 +387,9 @@ QTabBar::tab:hover:!selected {{
     color: {t.text_primary};
     border-color: {tab_hover_border};
 }}
+QTabBar::tab:focus {{
+    border-color: {t.border_focus};
+}}
 QTabBar::tab:disabled {{
     color: {t.text_disabled};
     background-color: {t.bg_secondary};
@@ -363,6 +404,9 @@ QTableView, QTreeView, QListView, QListWidget {{
     selection-background-color: {t.bg_selected};
     selection-color: {t.text_primary};
     alternate-background-color: {t.bg_primary};
+}}
+QTableView:focus, QTreeView:focus, QListView:focus, QListWidget:focus {{
+    border-color: {t.border_focus};
 }}
 QTableView::item:hover {{
     background-color: {table_item_hover};
@@ -476,6 +520,12 @@ QGroupBox::title {{
 QCheckBox, QRadioButton {{
     color: {t.text_primary};
     spacing: 6px;
+    padding: 1px 2px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+}}
+QCheckBox:focus, QRadioButton:focus {{
+    border-color: {t.border_focus};
 }}
 QCheckBox:hover, QRadioButton:hover {{
     color: {_lighten(t.text_primary, 0.1)};
@@ -489,6 +539,13 @@ QCheckBox::indicator, QRadioButton::indicator {{
 }}
 
 /* ---- Sliders ---- */
+QSlider {{
+    border: 1px solid transparent;
+    border-radius: 3px;
+}}
+QSlider:focus {{
+    border-color: {t.border_focus};
+}}
 QSlider::groove:horizontal {{
     background-color: {t.progress_bg};
     height: 4px;

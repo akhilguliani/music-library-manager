@@ -82,16 +82,19 @@ class MiniPlayer(QWidget):
         self.prev_btn = QPushButton("\u23ee")  # Previous
         self.prev_btn.setFixedSize(36, 28)
         self.prev_btn.setToolTip("Previous track")
+        self.prev_btn.setAccessibleName("Previous track")
         layout.addWidget(self.prev_btn)
 
         self.play_btn = QPushButton("\u25b6")  # Play
         self.play_btn.setFixedSize(40, 28)
         self.play_btn.setToolTip("Play / Pause")
+        self.play_btn.setAccessibleName("Play")
         layout.addWidget(self.play_btn)
 
         self.next_btn = QPushButton("\u23ed")  # Next
         self.next_btn.setFixedSize(36, 28)
         self.next_btn.setToolTip("Next track")
+        self.next_btn.setAccessibleName("Next track")
         layout.addWidget(self.next_btn)
 
         # Progress slider
@@ -99,6 +102,7 @@ class MiniPlayer(QWidget):
         self.progress_slider.setRange(0, 1000)
         self.progress_slider.setMinimumWidth(200)
         self.progress_slider.setToolTip("Seek")
+        self.progress_slider.setAccessibleName("Playback position")
         layout.addWidget(self.progress_slider, stretch=1)
 
         # Time display
@@ -122,12 +126,14 @@ class MiniPlayer(QWidget):
         self.volume_slider.setValue(80)
         self.volume_slider.setFixedWidth(80)
         self.volume_slider.setToolTip("Volume")
+        self.volume_slider.setAccessibleName("Volume")
         layout.addWidget(self.volume_slider)
 
         # Expand button
         self.expand_btn = QPushButton("\u25b2")  # Up arrow
         self.expand_btn.setFixedSize(28, 28)
         self.expand_btn.setToolTip("Open full player")
+        self.expand_btn.setAccessibleName("Open full player")
         layout.addWidget(self.expand_btn)
 
     def _connect_signals(self) -> None:
@@ -158,9 +164,11 @@ class MiniPlayer(QWidget):
         if state == "playing":
             self.play_btn.setText("\u23f8")  # Pause
             self.play_btn.setToolTip("Pause")
+            self.play_btn.setAccessibleName("Pause")
         else:
             self.play_btn.setText("\u25b6")  # Play
             self.play_btn.setToolTip("Play")
+            self.play_btn.setAccessibleName("Play")
 
     @Slot(object)
     def _on_track_changed(self, track: TrackInfo) -> None:

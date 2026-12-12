@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1615 tests)
+pytest tests/ -v                    # Run all tests (1628 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -232,6 +232,8 @@ vdj_manager/
 - Checkpoint system saves state at batch boundaries for task recovery
 - All destructive operations auto-backup the database first
 - Qt signals require event loop pumping in tests: `QCoreApplication.processEvents()`
+- Colours live in `ui/theme.py` only (`ThemeColors`; `status_qcolor()` for table cells, `readable_on()` for text on a coloured fill); `tests/test_theme.py::TestContrast` enforces 4.5:1 for text/status colours and 3:1 for the focus outline, so check `contrast_ratio()` before changing a colour
+- Keyboard focus: QSS `:focus` rules use `border_focus`; custom-painted widgets draw their own outline in `paintEvent` when `hasFocus()` (star rating: arrows/0-5/Delete; waveform: Left/Right 5 s, Shift 30 s, Home); icon-only buttons need `setAccessibleName`
 
 ## Configuration Paths
 

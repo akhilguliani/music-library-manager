@@ -162,6 +162,7 @@ class PlayerPanel(QWidget):
         self.speed_slider.setValue(100)
         self.speed_slider.setFixedHeight(100)
         self.speed_slider.setToolTip("Playback speed")
+        self.speed_slider.setAccessibleName("Playback speed")
         speed_col.addWidget(self.speed_slider, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.speed_label = QLabel("1.0x")

@@ -728,6 +728,30 @@ snapshot), total still 0.78 s.
 The backup copy stays on the main thread: 0.03 s for the same file, and the
 VirtualDJ check 0.02 s.
 
+## Overwrite guard, accessibility and theme (2026-12-12)
+
+**Overwrite guard.** Energy and Genre in the Analysis and Workflow tabs ask
+before replacing existing values (replace / keep existing and analyse only
+the rest / cancel); Mood asks before adding its legacy hashtags next to
+existing ones.
+
+**Theme and accessibility.**
+
+- Contrast (WCAG): `text_tertiary` 4.3 -> 5.7:1 and `text_muted` 2.7 -> 5.0:1
+  on the input background; error/info/success text raised to 4.5:1+; accent
+  buttons use a darker fill (white text 3.6 -> 4.6:1); cue badges pick black
+  or white text per colour (white on yellow was 1.2:1). A test enforces the
+  ratios.
+- Focus: outline colour `border_focus` (3:1 on every background) on buttons,
+  tabs, tables/lists, checkboxes, radios and sliders; star rating and
+  waveform paint their own. Checked on offscreen renders.
+- Keyboard: star rating (arrows, 0-5, Delete), waveform (Left/Right 5 s,
+  Shift 30 s, Home).
+- Names for assistive tech: transport buttons, sliders, cue delete buttons,
+  rating ("3 of 5 stars"), waveform.
+- No colour literals left outside `ui/theme.py` (star, cue markers, table
+  status colours, named colours like "green").
+
 ## Commits
 
 | Commit | Summary |
