@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1583 tests)
+pytest tests/ -v                    # Run all tests (1584 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -177,7 +177,7 @@ vdj_manager/
 - `analyze hashtags` previews by default; learnable = hand tags with `HASHTAG_RULES["min_positives"]`+ tracks, excluding `hashtags.tool_words()` (other vocabularies, legacy mood, `exclude`)
 - Positives = hand tags not owned by family `hashtags` (never train on our output) + Labeling "yes" (tasks with `source.kind == "hashtag"`, `source.tag`); "no" = never tagged; everything else is a negative while training (positive-unlabeled)
 - `linear_model.fit_linear_per_output`: one gram, best alpha per tag by OOF AUC averaged over `cv_repeats` fold assignments (a 10-track tag's AUC moves +-0.1 between seeds; search up to 1e5: few positives want strong shrinkage); written only if that AUC >= `min_auc`
-- Share of the library per tag = share reaching the OOF score at `recall` of your tracks, at most `max_share`; the threshold is that quantile of the *final* model's scores (an OOF threshold on in-sample scores broke the cap); rule values are in the model key and in `cv["rules"]`
+- Share of the library per tag = share reaching the OOF score at `recall` of your tracks, at most `max_share` and `max_per_example` x your examples (an 11-track tag passing the gate otherwise spread to 450 tracks, mostly wrong); the threshold is that quantile of the *final* model's scores (an OOF threshold on in-sample scores broke the cap); rule values are in the model key and in `cv["rules"]`
 - "Hashtag: suggest more" (`load_hashtag_inputs`) excludes tags the `hashtags` family wrote from its positives (`LabelContext.tool_hashtags`)
 - Written in the user's most common spelling (`#ClearBeat`); `plan_user2` compares case-insensitively, so a hand-tagged track never gets a duplicate
 - Answers come from `LabelStore.answers_by_tag("hashtag")` (one query, tags via `labels.norm_tag`); `--untagged` = tracks without a tag this family owns

@@ -163,6 +163,18 @@ def test_written_tag_never_exceeds_max_share_of_the_library(tmp_path):
         assert 0 < count <= limit, (tag, count, limit)
 
 
+def test_small_tag_spreads_at_most_max_per_example_times_its_examples(tmp_path):
+    candidates, inputs = _library(n=800)
+    labels = hashtag_labels(candidates, TagHistory(tmp_path / "t.db"))
+    with patch.dict(HASHTAG_RULES, {"max_per_example": 1.5, "max_share": 1.0}):
+        model = fit_hashtags(inputs, labels, [])
+        tagged = tag_tracks(model, inputs, labels)
+    assert model.written
+    for tag in model.written:
+        count = sum(tag.lstrip("#") in t.tags for t in tagged.values())
+        assert 0 < count <= np.ceil(1.5 * len(labels.positive[tag])), (tag, count)
+
+
 def test_rule_change_forces_a_refit(tmp_path):
     candidates, inputs = _library()
     labels = hashtag_labels(candidates, TagHistory(tmp_path / "t.db"))

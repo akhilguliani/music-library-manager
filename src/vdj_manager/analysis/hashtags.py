@@ -11,7 +11,7 @@ every tag. A tag is written only when its AUC, averaged over ``cv_repeats``
 fold assignments, clears ``HASHTAG_RULES["min_auc"]``. Each written tag goes
 to the top-scoring ``share`` of the library: the share of tracks that reach
 the score your own examples reach at ``recall`` out of fold, at most
-``max_share``. Hand tags are never removed (family ``hashtags`` owns only
+``max_share`` and at most ``max_per_example`` tracks per hand-tagged track. Hand tags are never removed (family ``hashtags`` owns only
 what it wrote) and are written in your spelling.
 """
 
@@ -161,7 +161,10 @@ class HashtagModel:
 
 def fit_rules() -> dict[str, Any]:
     """The rule values a fitted model depends on."""
-    return {k: HASHTAG_RULES[k] for k in ("min_auc", "cv_repeats", "recall", "max_share")}
+    return {
+        k: HASHTAG_RULES[k]
+        for k in ("min_auc", "cv_repeats", "recall", "max_share", "max_per_example")
+    }
 
 
 def model_key(models: list[str], labels: HashtagLabels) -> tuple[str, str, str]:
@@ -175,7 +178,8 @@ def fit_hashtags(
     """Fit one ridge over every learnable tag.
 
     The share of the library a tag may reach comes from the out-of-fold
-    scores; the threshold is then read off the *final* model's scores, the
+    scores, capped by ``max_share`` and by ``max_per_example`` tracks per
+    hand-tagged track; the threshold is then read off the *final* model's scores, the
     ones tagging uses. (In-sample scores spread wider than out-of-fold ones,
     so an out-of-fold threshold applied to them broke the ``max_share`` cap.)
     """
@@ -195,7 +199,11 @@ def fit_hashtags(
     for j, tag in enumerate(labels.tags):
         pos = y[:, j].astype(bool)
         cut = float(np.quantile(oof[pos, j], 1 - rules["recall"]))
-        share = min(float((oof[:, j] >= cut).mean()), rules["max_share"])
+        share = min(
+            float((oof[:, j] >= cut).mean()),
+            rules["max_share"],
+            rules["max_per_example"] * pos.sum() / len(paths),
+        )
         oof_threshold = float(np.quantile(oof[:, j], 1 - share))
         thresholds.append(float(np.quantile(final[:, j], 1 - share)))
         stats[tag] = {

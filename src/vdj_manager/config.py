@@ -311,7 +311,7 @@ STYLE_RULES: dict = {
 # examples are learned; a tag is written only when its cross-validated AUC is
 # at least ``min_auc``. A track gets the tag when it scores at least as high
 # as the weakest ``recall`` share of your own examples (capped at
-# ``max_share`` of the library). ``exclude``: tags another tool already uses.
+# ``max_share`` of the library and ``max_per_example`` tracks per example). ``exclude``: tags another tool already uses.
 HASHTAGS_VERSION = "hashtags-v2"  # v2: repeated grouped CV gate, cap on final scores
 HASHTAG_RULES: dict = {
     "min_positives": 10,
@@ -319,6 +319,9 @@ HASHTAG_RULES: dict = {
     "cv_repeats": 5,  # fold assignments the AUC is averaged over
     "recall": 0.5,
     "max_share": 0.03,
+    # A tag reaches at most this many tracks per track you tagged (an 11-track
+    # tag passing the AUC gate would otherwise spread to 3% = 450 tracks).
+    "max_per_example": 5,
     "exclude": ["#kiz"],
 }
 
