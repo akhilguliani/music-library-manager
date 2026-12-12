@@ -615,6 +615,44 @@ searches get a socket timeout.
   tracks. The AUC gate does not bound precision; consider capping additions
   relative to the number of examples.
 
+## Audit P1 + hashtag re-apply (2026-12-12)
+
+**P1 (dead code).** Removed three unused modules with their tests
+(`ui/widgets/operation_panel.py`, `player/color_extract.py`,
+`ui/constants.py`), four unused classes, `LIGHT_THEME`, 16 unused methods,
+the `construct` dependency, and the `--all` flag on `analyze energy`,
+`analyze mood`, `normalize measure` and `export serato` (accepted but
+ignored; `analyze genre --all` is real and stays). About 500 lines of source
+gone; 1,584 tests.
+
+Kept: `BackupManager.restore_backup` (unused, but the only restore path) and
+`wiki/UI-UX-Research.md` (identical to the docs copy, but `wiki/` mirrors
+`docs/` by design).
+
+**Hashtag cap per example.** `HASHTAG_RULES["max_per_example"] = 5`: a tag
+reaches at most five tracks per hand-tagged track. Before, an 11-track tag
+that passed the AUC gate spread to the 3% cap (about 450 tracks) and the
+random examples were mostly wrong (`#Desi` on Maluma, Rosalia). With the
+cap, 4 of 8 random `#Desi` examples were Indian tracks.
+
+**Run #6 (MyNVMe, hashtags-v2).** Backup
+`database_mynvme_pre_hashtags_tags_20261212_005749.xml`. 1,769 tracks changed:
+
+| Tag | Added | Removed | Now in database (hand + tool) |
+|---|---|---|---|
+| #Cineamatic | 47 | 0 | 59 |
+| #ClearBeat | 37 | 100 | 511 |
+| #Desi | 55 | 0 | 68 |
+| #Mellow | 0 | 360 | 237 |
+| #neo | 0 | 343 | 188 |
+| #rnb | 0 | 337 | 163 |
+| #Tribal | 0 | 401 | 128 |
+| #Traditional | 0 | 349 | 10 (hand only; AUC 0.80 is below the gate) |
+
+The Recall column now reads 0-22%: with the caps, most of a tag's reach is
+the model's best guesses, not a recovery of held-out hand tags. The Labeling
+tab's suggestion queue is the way to grow a tag.
+
 ## Commits
 
 | Commit | Summary |
@@ -630,3 +668,6 @@ searches get a socket timeout.
 | `a9e46ac` | Audit P0: non-blocking waveform, playback errors reported, MusicBrainz timeout |
 | `33d0e5e` | Audit P0: debounced database save in a worker thread |
 | `3f22022` | Audit P0: grouped CV folds, hashtag gate and cap, suggestion queue |
+| `07fac7b` | `/simplify` pass on the audit P0 fixes |
+| `d408495` | Audit P1: dead code and ignored `--all` flags removed |
+| `112973f` | Hashtags: `max_per_example` cap |
