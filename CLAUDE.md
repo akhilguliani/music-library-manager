@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1601 tests)
+pytest tests/ -v                    # Run all tests (1602 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -133,7 +133,7 @@ vdj_manager/
 - `track_filter.skip_reason()` is the single source of skip rules (folders, 2-8 min, non-audio, netsearch)
 - CLI pre-downloads models in the main process (workers would race on temp files); default 4 workers (TF already multithreads)
 - `find_uncached()` filters cached tracks in the parent with one `get_batch` query; workers reuse one AnalysisCache per process; pass `with_models=False` when essentia is missing so entries count as complete
-- `batch_runner.run_tracks()` is the shared long-run loop (sliding window, workers recycled every 500 tasks on 3.11+, BrokenProcessPool → re-run unfinished tracks one by one, outage epochs so errors during a drive dropout are retried, cool-down + thermal guard); `RunControl` adds pause (no new submissions, running tracks still reported) and cancel; `is_error`/`crashed` adapt it to a job's status words. The GUI analysis workers run through it via `PausableAnalysisWorker._run_tracks` (drive guard always, thermal guard for energy and local mood, `notice` signal for run messages); `tensorflow_workers()` is the shared worker cap (CLI features, GUI MTG-Jamendo mood)
+- `batch_runner.run_tracks()` is the shared long-run loop (sliding window, workers recycled every 500 tasks on 3.11+, BrokenProcessPool → re-run unfinished tracks one by one, outage epochs so errors during a drive dropout are retried, cool-down + thermal guard); `RunControl` adds pause (no new submissions, running tracks still reported) and cancel; `is_error`/`crashed` adapt it to a job's status words. The GUI analysis workers run through it via `PausableAnalysisWorker._run_tracks` (drive guard always, thermal guard for energy and local mood, `notice` signal for run messages; jobs get `media_path()` local files and cache by them, results carry the database path again); `tensorflow_workers()` is the shared worker cap (CLI features, GUI MTG-Jamendo mood)
 - K-weight each window once; block powers via cumulative sum (no blocks×block matrix); integrated loudness gated over the windows' 400 ms blocks
 - `ANALYSIS_PATH_FALLBACKS` ("D:/" catch-all) is resolver-only; never add catch-alls to `DEFAULT_PATH_MAPPINGS` (used by `files remap --apply` to rewrite database paths)
 

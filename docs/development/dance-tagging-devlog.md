@@ -704,9 +704,15 @@ They now run through `batch_runner.run_tracks`, like `analyze features`.
 - Mood no longer caches `unknown` for a file on an unmounted drive, and a
   track that found nothing while the drive dropped out is run again.
 
-Not done: the GUI still passes database paths to the jobs, so `D:/` tracks
-are not resolved to the local drive (the CLI does); normalization workers
-keep their own pools.
+`D:/` paths (follow-up commit): `_run_tracks` resolves each database path
+with `player.paths.media_path()`, the job reads and caches by the local
+file, and results carry the database path again. Checked on four real `D:/`
+tracks of the MyNVMe database (energy and MIK import, no writes). Side
+effect to know: the Energy tab's "Analyze all" now really overwrites
+Grouping on `D:/` tracks with the old heuristic energy, where it used to
+fail; the 1-10 spread scale comes from `analyze energy-scale`.
+
+Not done: normalization workers keep their own pools.
 
 ## Commits
 

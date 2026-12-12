@@ -26,6 +26,7 @@ from vdj_manager.core.models import Song
 from ...analysis.batch_runner import Item, RunControl, RunGuards, run_tracks, tensorflow_workers
 from ...analysis.stderr import suppress_stderr
 from ...files.validator import volume_root
+from ...player.paths import media_path
 
 
 def _no_result(result: dict) -> bool:
@@ -510,29 +511,46 @@ class PausableAnalysisWorker(QThread):
     def _run_tracks(
         self,
         job: Callable[..., dict],
-        items: list[Item],
+        tracks: list[Song],
+        args: Callable[[Song, str], tuple],
         workers: int,
         record: Callable[[dict], None],
         blank: dict[str, Any],
         thermal: bool = False,
     ) -> list[dict]:
-        """Run ``job`` over ``items`` with crash isolation, the drive guard,
-        pause and cancel; returns the results, each passed to ``record``
-        (counts, ``tag_updates``) and then streamed via ``result_ready``.
+        """Run ``job(*args(track, local_path))`` for every track with crash
+        isolation, the drive guard, pause and cancel; returns the results,
+        each passed to ``record`` (counts, ``tag_updates``) and then streamed
+        via ``result_ready``.
+
+        The job reads the local file (a ``D:/...`` database path resolved to
+        the external drive, as the CLI does; cache entries are keyed by it).
+        Results carry the database path again, so the panel can look the
+        song up.
 
         ``blank`` = the job's result fields for a track whose worker process
         crashed. ``thermal``: wait while macOS reports thermal pressure
         (for CPU-heavy jobs).
         """
         results: list[dict] = []
-        if not items:
+        if not tracks:
             return results
+        # Two database entries can point at one file: it is analysed once.
+        db_paths: dict[str, list[str]] = {}
+        items: list[Item] = []
+        for track in tracks:
+            local = media_path(track.file_path)
+            if local not in db_paths:
+                items.append((local, args(track, local)))
+            db_paths.setdefault(local, []).append(track.file_path)
 
-        def on_result(result: dict) -> None:
-            record(result)
-            results.append(result)
-            self.result_ready.emit(result)
-            self._emit_progress(len(results), len(items))
+        def on_result(found: dict) -> None:
+            for db_path in db_paths[found["file_path"]]:
+                result = {**found, "file_path": db_path}
+                record(result)
+                results.append(result)
+                self.result_ready.emit(result)
+                self._emit_progress(len(results), len(tracks))
 
         def crashed(path: str) -> dict:
             return {
@@ -627,7 +645,8 @@ class EnergyWorker(PausableAnalysisWorker):
 
         results = self._run_tracks(
             _analyze_energy_single,
-            [(t.file_path, (t.file_path, self._cache_db_path)) for t in self._tracks],
+            self._tracks,
+            lambda track, local: (local, self._cache_db_path),
             self._max_workers,
             record,
             {"energy": None},
@@ -672,7 +691,8 @@ class MIKImportWorker(PausableAnalysisWorker):
 
         results = self._run_tracks(
             _import_mik_single,
-            [(t.file_path, (t.file_path, self._cache_db_path)) for t in self._tracks],
+            self._tracks,
+            lambda track, local: (local, self._cache_db_path),
             self._max_workers,
             record,
             {"energy": None, "key": None},
@@ -764,10 +784,8 @@ class MoodWorker(PausableAnalysisWorker):
         )
         results = self._run_tracks(
             job,
-            [
-                (t.file_path, (t.file_path, self._cache_db_path, *_artist_title(t)))
-                for t in self._tracks
-            ],
+            self._tracks,
+            lambda track, local: (local, self._cache_db_path, *_artist_title(track)),
             self._worker_count(),
             record,
             {"mood": "unknown", "mood_tags": []},
@@ -818,10 +836,8 @@ class GenreWorker(PausableAnalysisWorker):
         )
         results = self._run_tracks(
             job,
-            [
-                (t.file_path, (t.file_path, self._cache_db_path, *_artist_title(t)))
-                for t in self._tracks
-            ],
+            self._tracks,
+            lambda track, local: (local, self._cache_db_path, *_artist_title(track)),
             1 if self._enable_online else self._max_workers,  # online: rate limits
             record,
             {"genre": None, "source": "none"},

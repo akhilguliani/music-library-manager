@@ -144,3 +144,32 @@ def test_track_hit_by_a_dropout_is_run_again(qapp):
         summary = worker.do_work()
     assert drive["calls"] == 2
     assert [r["mood"] for r in summary["results"]] == ["happy"]
+
+
+def test_database_path_is_resolved_for_the_job_and_restored_in_results(qapp):
+    """The job reads the local file; results name the database path, so the
+    panel finds the song (D:/ tracks used to fail: the file was never found)."""
+    seen = []
+
+    def energy(path, cache=None):
+        seen.append(path)
+        return {"file_path": path, "format": ".mp3", "energy": 6, "status": "ok"}
+
+    local = {"D:/Music/a.mp3": "/Volumes/Fake/Music/a.mp3"}
+    with (
+        patch.object(batch_runner, "new_pool", side_effect=lambda n: InlinePool()),
+        patch.object(analysis_workers, "_analyze_energy_single", energy),
+        patch.object(analysis_workers, "media_path", side_effect=lambda p: local.get(p, p)),
+        patch("os.path.ismount", return_value=True),
+    ):
+        summary = EnergyWorker(
+            _songs("D:/Music/a.mp3", "/Volumes/Fake/Music/a.mp3", "/m/b.mp3"), max_workers=1
+        ).do_work()
+
+    assert seen == ["/Volumes/Fake/Music/a.mp3", "/m/b.mp3"]  # one file, analysed once
+    assert sorted(r["file_path"] for r in summary["results"]) == [
+        "/Volumes/Fake/Music/a.mp3",
+        "/m/b.mp3",
+        "D:/Music/a.mp3",
+    ]
+    assert summary["analyzed"] == 3
