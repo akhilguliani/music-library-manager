@@ -25,7 +25,15 @@ from vdj_manager.analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
 from vdj_manager.config import AUDIO_EXTENSIONS, get_lastfm_api_key
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
-from vdj_manager.ui.saving import ready_to_write, save_database
+from vdj_manager.ui.saving import (
+    ENERGY_NOTE,
+    confirm_mood_tags,
+    has_energy,
+    has_genre,
+    ready_to_write,
+    save_database,
+    tracks_to_overwrite,
+)
 from vdj_manager.ui.theme import ThemeManager
 from vdj_manager.ui.widgets.empty_state import EmptyStateWidget
 from vdj_manager.ui.widgets.progress_widget import ProgressWidget
@@ -678,6 +686,10 @@ class AnalysisPanel(QWidget):
         if not tracks:
             QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
             return
+        chosen = tracks_to_overwrite(self, "an energy value", tracks, has_energy, ENERGY_NOTE)
+        if not chosen:
+            return
+        tracks = chosen
 
         if not ready_to_write(self, self._database, "pre_energy", require_backup=False):
             return
@@ -871,6 +883,8 @@ class AnalysisPanel(QWidget):
         tracks = self._get_mood_tracks()
         if not tracks:
             QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
+            return
+        if not confirm_mood_tags(self, tracks):
             return
 
         if not ready_to_write(self, self._database, "pre_mood", require_backup=False):
@@ -1111,6 +1125,10 @@ class AnalysisPanel(QWidget):
         if not tracks:
             QMessageBox.information(self, "No Tracks", "No tracks to analyze.")
             return
+        chosen = tracks_to_overwrite(self, "a genre", tracks, has_genre)
+        if not chosen:
+            return
+        tracks = chosen
 
         if not ready_to_write(self, self._database, "pre_genre", require_backup=False):
             return

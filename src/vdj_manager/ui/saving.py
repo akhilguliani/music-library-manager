@@ -1,5 +1,8 @@
 """Database writes from the GUI: one place for the guards and the dialogs.
 
+``tracks_to_overwrite`` / ``confirm_mood_tags`` ask before an analysis
+replaces values the user (or a newer command) already wrote.
+
 VirtualDJ rewrites database.xml when it quits, so nothing may be written
 while it is open. ``ready_to_write`` is the check before an operation
 starts; ``save_database`` is the save at its end, which keeps the changes
@@ -18,6 +21,7 @@ from PySide6.QtCore import QEventLoop, Qt, QThread
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from vdj_manager.core.database import VDJDatabase, write_snapshot
+from vdj_manager.core.models import Song
 
 logger = logging.getLogger(__name__)
 
@@ -100,3 +104,69 @@ def save_database(parent: QWidget, database: VDJDatabase) -> bool:
             )
             if reply != QMessageBox.StandardButton.Retry:
                 return False
+
+
+def tracks_to_overwrite(
+    parent: QWidget | None,
+    what: str,
+    tracks: list[Song],
+    has_value: Callable[[Song], bool],
+    note: str = "",
+) -> list[Song] | None:
+    """Ask before an analysis replaces values that already exist.
+
+    Returns the tracks to process: all of them (Yes, replace), only those
+    without a value (No, keep existing), or None (Cancel). Asks nothing when
+    no track has a value yet.
+    """
+    filled = sum(1 for track in tracks if has_value(track))
+    if not filled:
+        return tracks
+    reply = QMessageBox.question(
+        parent,
+        f"Replace Existing {what.title()}?",
+        f"{filled:,} of {len(tracks):,} tracks already have {what}. {note}\n\n"
+        f"Yes: analyse all tracks and replace the existing values.\n"
+        f"No: keep them and analyse only the {len(tracks) - filled:,} tracks without.",
+        QMessageBox.StandardButton.Yes
+        | QMessageBox.StandardButton.No
+        | QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.No,
+    )
+    if reply == QMessageBox.StandardButton.Yes:
+        return tracks
+    if reply == QMessageBox.StandardButton.No:
+        return [track for track in tracks if not has_value(track)]
+    return None
+
+
+ENERGY_NOTE = (
+    "This analysis writes its own 1-10 estimate, not the Mixed In Key based scale "
+    "from `analyze energy-scale`."
+)
+
+
+def has_energy(track: Song) -> bool:
+    return track.energy is not None
+
+
+def has_genre(track: Song) -> bool:
+    return bool(track.tags and track.tags.genre)
+
+
+def confirm_mood_tags(parent: QWidget | None, tracks: list[Song]) -> bool:
+    """Ask before mood analysis adds its hashtags next to existing ones."""
+    tagged = sum(1 for t in tracks if t.tags and "#" in (t.tags.user2 or ""))
+    if not tagged:
+        return True
+    reply = QMessageBox.question(
+        parent,
+        "Add Mood Hashtags?",
+        f"{tagged:,} of {len(tracks):,} tracks already have hashtags in User 2 "
+        "(dance, element, style or your own).\n\n"
+        "Mood analysis adds its older mood hashtags (#happy, #relaxed, ...) next to "
+        "them; `analyze dance-tags` has replaced it. Add mood hashtags anyway?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return reply == QMessageBox.StandardButton.Yes

@@ -31,7 +31,15 @@ from vdj_manager.analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
 from vdj_manager.config import AUDIO_EXTENSIONS, get_lastfm_api_key
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
-from vdj_manager.ui.saving import ready_to_write, save_database
+from vdj_manager.ui.saving import (
+    ENERGY_NOTE,
+    confirm_mood_tags,
+    has_energy,
+    has_genre,
+    ready_to_write,
+    save_database,
+    tracks_to_overwrite,
+)
 from vdj_manager.ui.theme import ThemeManager
 from vdj_manager.ui.widgets.progress_widget import ProgressWidget
 from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable
@@ -391,6 +399,25 @@ class WorkflowPanel(QWidget):
             QMessageBox.warning(self, "No Operations", "Select at least one operation to run.")
             return
 
+        # Ask before replacing values that exist; an operation left with no
+        # tracks (or declined) is skipped.
+        chosen_tracks: dict[str, list[Song]] = {}
+        if "energy" in checked:
+            chosen = tracks_to_overwrite(
+                self, "an energy value", self._get_audio_tracks(), has_energy, ENERGY_NOTE
+            )
+            if chosen is None:
+                return
+            chosen_tracks["energy"] = chosen
+        if "mood" in checked:
+            mood_tracks = self._get_metadata_eligible_tracks()
+            chosen_tracks["mood"] = mood_tracks if confirm_mood_tags(self, mood_tracks) else []
+        if "genre" in checked:
+            chosen = tracks_to_overwrite(self, "a genre", self._get_genre_tracks(), has_genre)
+            if chosen is None:
+                return
+            chosen_tracks["genre"] = chosen
+
         if not ready_to_write(self, self._database, "pre_workflow", require_backup=False):
             return
 
@@ -400,13 +427,13 @@ class WorkflowPanel(QWidget):
         self._completed_workers.clear()
 
         if "energy" in checked:
-            self._start_energy()
+            self._start_energy(chosen_tracks["energy"])
 
         if "mood" in checked:
-            self._start_mood()
+            self._start_mood(chosen_tracks["mood"])
 
         if "genre" in checked:
-            self._start_genre()
+            self._start_genre(chosen_tracks["genre"])
 
         if "norm" in checked:
             self._start_norm()
@@ -421,9 +448,8 @@ class WorkflowPanel(QWidget):
 
         self.status_label.setText(f"Running {self._workers_running} operation(s)...")
 
-    def _start_energy(self) -> None:
+    def _start_energy(self, tracks: list[Song]) -> None:
         """Start energy analysis worker."""
-        tracks = self._get_audio_tracks()
         if not tracks:
             return
 
@@ -455,9 +481,8 @@ class WorkflowPanel(QWidget):
 
         self._energy_worker.start()
 
-    def _start_mood(self) -> None:
+    def _start_mood(self, tracks: list[Song]) -> None:
         """Start mood analysis worker."""
-        tracks = self._get_metadata_eligible_tracks()
         if not tracks:
             return
 
@@ -497,9 +522,8 @@ class WorkflowPanel(QWidget):
 
         self._mood_worker.start()
 
-    def _start_genre(self) -> None:
+    def _start_genre(self, tracks: list[Song]) -> None:
         """Start genre detection worker."""
-        tracks = self._get_genre_tracks()
         if not tracks:
             return
 
