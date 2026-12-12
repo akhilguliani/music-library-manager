@@ -377,3 +377,11 @@ class TestContrast:
             "QTableView:focus",
         ):
             assert selector in qss
+
+
+def test_multi_line_text_boxes_are_themed():
+    """The progress log (QTextEdit) was left on the system palette: a white
+    box with light text in the dark theme."""
+    qss = generate_stylesheet(DARK_THEME)
+    rule = qss[qss.index("/* ---- Inputs ---- */") :].split("{", 1)[0]
+    assert "QTextEdit" in rule and "QPlainTextEdit" in rule

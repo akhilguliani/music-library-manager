@@ -454,3 +454,37 @@ class TestWorkflowPanelResultsUI:
         assert "5 analyzed" in panel.genre_current_file.text()
         assert "3 cached" in panel.genre_current_file.text()
         assert "2 failed" in panel.genre_current_file.text()
+
+
+class TestSharedLaunch:
+    """Every operation starts its worker the same way."""
+
+    def test_launch_shows_the_section_and_counts_the_worker(self, qapp):
+        panel = WorkflowPanel()
+        worker = MagicMock()
+        panel._launch("genre", "Genre", worker, 5)
+        assert panel._genre_worker is worker
+        assert panel._workers_running == 1
+        assert not panel.genre_progress.isHidden()
+        assert not panel.genre_results_table.isHidden()
+        worker.result_ready.connect.assert_any_call(panel._apply_result_to_db)
+        worker.start.assert_called_once()
+
+    def test_normalization_results_are_not_applied_as_tags(self, qapp):
+        panel = WorkflowPanel()
+        worker = MagicMock()
+        panel._launch("norm", "Normalization", worker, 2)
+        connected = [c.args[0] for c in worker.result_ready.connect.call_args_list]
+        assert connected == [panel._on_norm_result]
+
+    def test_progress_controls_reach_the_current_worker_only(self, qapp):
+        panel = WorkflowPanel()
+        first, second = MagicMock(), MagicMock()
+        panel._launch("energy", "Energy", first, 1)
+        panel._launch("energy", "Energy", second, 1)
+        panel.energy_progress.pause_requested.emit()
+        panel.energy_progress.cancel_requested.emit()
+        first.pause.assert_not_called()
+        first.cancel.assert_not_called()
+        second.pause.assert_called_once()
+        second.cancel.assert_called_once()

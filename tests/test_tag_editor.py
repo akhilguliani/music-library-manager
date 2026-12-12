@@ -1,0 +1,95 @@
+"""Tests for the tag editor widget and its hand-off to the Database panel."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from vdj_manager.core.models import Song, Tags
+from vdj_manager.ui.widgets.database_panel import DatabasePanel
+from vdj_manager.ui.widgets.tag_editor import TagEditor
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+def _edits(editor: TagEditor) -> list[tuple[str, dict]]:
+    seen: list[tuple[str, dict]] = []
+    editor.tags_edited.connect(lambda path, updates: seen.append((path, updates)))
+    return seen
+
+
+class TestTagEditor:
+    def test_save_emits_only_the_changed_fields(self, qapp):
+        editor = TagEditor()
+        seen = _edits(editor)
+        editor.show_track(
+            Song(file_path="/m/a.mp3", tags=Tags(title="A", author="X", year=2020, grouping="7"))
+        )
+        editor.tag_title_input.setText("B")
+        editor.tag_year_spin.setValue(0)
+        editor.tag_energy_spin.setValue(8)
+        editor.tag_bpm_spin.setValue(92.5)
+        editor._on_tag_save_clicked()
+        assert seen == [("/m/a.mp3", {"Title": "B", "Year": None, "Bpm": "92.5", "Grouping": "8"})]
+
+    def test_nothing_emitted_without_changes(self, qapp):
+        editor = TagEditor()
+        seen = _edits(editor)
+        editor.show_track(Song(file_path="/m/a.mp3", tags=Tags(title="A", bpm=100.0, rating=3)))
+        editor._on_tag_save_clicked()
+        assert seen == []
+
+    def test_track_without_tags(self, qapp):
+        editor = TagEditor()
+        seen = _edits(editor)
+        editor.show_track(Song(file_path="/m/a.mp3"))
+        assert editor.tag_title_input.text() == ""
+        editor.tag_genre_combo.setCurrentText("Zouk")
+        editor._on_tag_save_clicked()
+        assert seen == [("/m/a.mp3", {"Genre": "Zouk"})]
+
+    def test_file_to_vdj_emits_the_file_values(self, qapp, tmp_path):
+        audio = tmp_path / "a.mp3"
+        audio.write_bytes(b"x")
+        editor = TagEditor()
+        seen = _edits(editor)
+        editor.show_track(Song(file_path=str(audio), tags=Tags(title="Old")))
+        with (
+            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+            patch(
+                "vdj_manager.files.id3_editor.FileTagEditor.read_tags",
+                return_value={"title": "From file"},
+            ),
+        ):
+            editor._on_sync_file_to_vdj()
+        assert seen == [(str(audio), {"Title": "From file"})]
+
+
+class TestPanelAppliesEdits:
+    def test_second_edit_compares_against_the_saved_value(self, qapp):
+        """The editor kept the track as it was before the first save, so
+        changing a value back (A -> B -> A) was seen as 'no change'."""
+        panel = DatabasePanel()
+        first = Song(file_path="/m/a.mp3", tags=Tags(title="A"))
+        panel._tracks = [first]
+        panel.track_model.set_tracks(panel._tracks)
+        db = MagicMock()
+        db.get_song.return_value = Song(file_path="/m/a.mp3", tags=Tags(title="B"))
+        panel._database = db
+        editor = panel.tag_editor
+
+        editor.show_track(first)
+        editor.tag_title_input.setText("B")
+        editor._on_tag_save_clicked()
+        assert editor.track.tags.title == "B"
+
+        editor.tag_title_input.setText("A")
+        editor._on_tag_save_clicked()
+        assert [c.kwargs for c in db.update_song_tags.call_args_list] == [
+            {"Title": "B"},
+            {"Title": "A"},
+        ]

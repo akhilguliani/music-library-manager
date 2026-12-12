@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1632 tests)
+pytest tests/ -v                    # Run all tests (1641 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -94,7 +94,8 @@ vdj_manager/
     ├── state/          # Checkpoint persistence for task recovery
     └── widgets/        # Qt widgets
         ├── main_window.py         # MainWindow with tab widget + mini player
-        ├── database_panel.py      # DB load, stats, track browser, tag editing, operation log
+        ├── database_panel.py      # DB load, stats, track browser, operation log; applies the tag editor's edits
+        ├── tag_editor.py          # TagEditor: Common/Extended/File Tags for one track (table-driven fields)
         ├── normalization_panel.py # Measure, apply, CSV export, limit
         ├── files_panel.py         # 5 sub-tabs: scan, import, remove, remap, duplicates
         ├── analysis_panel.py      # 3 sub-tabs: energy, MIK import, mood
@@ -226,6 +227,8 @@ vdj_manager/
 - `SimpleWorker` for quick operations (backup, clean)
 - Analysis workers stream results via `result_ready = Signal(dict)` for real-time GUI updates
 - Analysis panel uses `ProgressWidget` for pause/resume/cancel controls on all 3 sub-tabs
+- Analysis and Workflow panels start every worker through `_launch(kind, ...)`; progress pause/resume/cancel are connected once and routed by `_control(kind, action)` to the current worker (never connect them per run)
+- `TagEditor` never touches the database: it emits `tags_edited(path, updates)`, `DatabasePanel._on_tags_edited` writes, and `_refresh_single_track` hands the stored song back to the editor
 - Mood analysis: model selector (MTG-Jamendo 56-class CNN or heuristic), threshold, max tags controls
 - Online mood enrichment: Last.fm → MusicBrainz → local model fallback chain
 - `MoodBackend` protocol allows pluggable model backends (MTG-Jamendo, heuristic, future Music2Emo)

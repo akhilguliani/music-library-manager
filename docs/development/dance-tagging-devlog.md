@@ -752,6 +752,35 @@ existing ones.
 - No colour literals left outside `ui/theme.py` (star, cue markers, table
   status colours, named colours like "green").
 
+## Panel refactors (2026-12-12)
+
+No new features; less repeated code and four defects found on the way.
+
+| File | Lines before | after |
+|---|---|---|
+| `analysis_panel.py` | 1,271 | 964 |
+| `database_panel.py` | 1,483 | 902 (+ `tag_editor.py`, 480) |
+| `workflow_panel.py` | 809 | 705 |
+
+- Analysis and Workflow panels: one `_launch()` per panel replaces the
+  per-operation copies of button locking, signal wiring and progress setup.
+- Tag editor is its own widget with a field table (label, widget, XML
+  attribute, model field) instead of parallel populate/compare code. It
+  emits edits; the Database panel is the only writer.
+
+Defects fixed:
+
+- Pause/Cancel were connected again on every run, so they also called every
+  earlier worker of that tab. Now connected once and routed to the current
+  worker.
+- A Mood run left "Re-analyze" buttons enabled; a run now locks every button
+  of its tab.
+- Tag editor compared against the track as it was before the last save:
+  changing a value back (A -> B -> A) was treated as "no change" and not
+  written.
+- Progress log box was unstyled (white box, light text in the dark theme).
+- Analysis status line now says when the final save failed.
+
 ## Commits
 
 | Commit | Summary |

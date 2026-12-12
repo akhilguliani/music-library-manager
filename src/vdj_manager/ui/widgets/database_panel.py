@@ -16,9 +16,7 @@ from PySide6.QtCore import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -28,11 +26,9 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QSpinBox,
     QSplitter,
     QStackedWidget,
     QTableView,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -54,6 +50,7 @@ from vdj_manager.ui.theme import ThemeManager
 from vdj_manager.ui.widgets.column_browser import ColumnBrowser
 from vdj_manager.ui.widgets.column_filter_row import ColumnFilterRow
 from vdj_manager.ui.widgets.empty_state import EmptyStateWidget
+from vdj_manager.ui.widgets.tag_editor import TagEditor
 from vdj_manager.ui.workers.database_worker import (
     BackupWorker,
     CleanWorker,
@@ -77,20 +74,6 @@ class DatabasePanel(QWidget):
         track_selected: Emitted when a track is selected (Song)
         track_double_clicked: Emitted when a track is double-clicked (Song)
     """
-
-    # File Tags tab: tag name -> ``file_tag_<name>`` line edit
-    _FILE_TAG_FIELDS = (
-        "title",
-        "artist",
-        "album",
-        "genre",
-        "year",
-        "track_number",
-        "bpm",
-        "key",
-        "composer",
-        "comment",
-    )
 
     database_loaded = Signal(object)  # VDJDatabase
     track_selected = Signal(object)  # Song
@@ -116,14 +99,6 @@ class DatabasePanel(QWidget):
         self._backup_worker: BackupWorker | None = None
         self._validate_worker: ValidateWorker | None = None
         self._clean_worker: CleanWorker | None = None
-        self._editing_track: Song | None = None
-        # Path whose embedded tags the File Tags fields currently show
-        self._file_tags_path: str | None = None
-        # Read file tags only for the track the selection settles on
-        self._file_tag_timer = QTimer(self)
-        self._file_tag_timer.setSingleShot(True)
-        self._file_tag_timer.setInterval(150)
-        self._file_tag_timer.timeout.connect(lambda: self._on_file_tag_read(quiet=True))
 
         self._setup_ui()
 
@@ -187,10 +162,11 @@ class DatabasePanel(QWidget):
         splitter.addWidget(self._browser_splitter)
 
         # Tag editing group (hidden until a track is selected)
-        tag_group = self._create_tag_edit_group()
-        self._tag_group = tag_group
-        tag_group.setVisible(False)
-        splitter.addWidget(tag_group)
+        self.tag_editor = TagEditor()
+        self.tag_editor.setVisible(False)
+        self.tag_editor.tags_edited.connect(self._on_tags_edited)
+        self.tag_editor.message.connect(self._on_editor_message)
+        splitter.addWidget(self.tag_editor)
 
         # Operation log
         log_group = QGroupBox("Operation Log")
@@ -556,6 +532,24 @@ class DatabasePanel(QWidget):
             if i >= 0:
                 self._tracks[i] = updated_song
                 self.track_model.update_track(i, updated_song)
+                # The editor compares against the stored values: keep them current
+                editing = self.tag_editor.track
+                if editing is not None and editing.file_path == file_path:
+                    self.tag_editor.show_track(updated_song)
+
+    def _on_tags_edited(self, file_path: str, updates: dict) -> None:
+        """Apply the tag editor's changes to the database."""
+        if self._database is None:
+            return
+        self._database.update_song_tags(file_path, **updates)
+        self._refresh_single_track(file_path)
+        self.save_requested.emit()
+
+    def _on_editor_message(self, text: str, status: str) -> None:
+        self.status_label.setText(text)
+        self._set_status_color(status)
+        if status == "success":
+            self._log_operation(text)
 
     def _on_tag_edit_requested(self, file_path: str, field: str, value: str) -> None:
         """Handle inline tag edit from the track table."""
@@ -638,7 +632,7 @@ class DatabasePanel(QWidget):
         source_index = self._map_to_source(indexes[0])
         track = self.track_model.get_track(source_index.row())
         if track:
-            self._populate_tag_fields(track)
+            self.tag_editor.show_track(track)
             self.track_selected.emit(track)
 
     @Slot(QModelIndex)
@@ -705,575 +699,6 @@ class DatabasePanel(QWidget):
             self.play_next_requested.emit(selected)
         elif action == add_queue_action:
             self.add_to_queue_requested.emit(selected)
-
-    # Standard musical keys for combo box
-    _STANDARD_KEYS = [
-        "",
-        "C",
-        "Cm",
-        "C#",
-        "C#m",
-        "Db",
-        "Dbm",
-        "D",
-        "Dm",
-        "D#",
-        "D#m",
-        "Eb",
-        "Ebm",
-        "E",
-        "Em",
-        "F",
-        "Fm",
-        "F#",
-        "F#m",
-        "Gb",
-        "Gbm",
-        "G",
-        "Gm",
-        "G#",
-        "G#m",
-        "Ab",
-        "Abm",
-        "A",
-        "Am",
-        "A#",
-        "A#m",
-        "Bb",
-        "Bbm",
-        "B",
-        "Bm",
-        # Camelot notation
-        "1A",
-        "1B",
-        "2A",
-        "2B",
-        "3A",
-        "3B",
-        "4A",
-        "4B",
-        "5A",
-        "5B",
-        "6A",
-        "6B",
-        "7A",
-        "7B",
-        "8A",
-        "8B",
-        "9A",
-        "9B",
-        "10A",
-        "10B",
-        "11A",
-        "11B",
-        "12A",
-        "12B",
-    ]
-
-    # Common DJ genres for combo box
-    _COMMON_GENRES = [
-        "",
-        "House",
-        "Deep House",
-        "Tech House",
-        "Progressive House",
-        "Techno",
-        "Minimal Techno",
-        "Hard Techno",
-        "Trance",
-        "Progressive Trance",
-        "Psytrance",
-        "Drum & Bass",
-        "Dubstep",
-        "Bass Music",
-        "EDM",
-        "Electro",
-        "Breakbeat",
-        "Disco",
-        "Nu-Disco",
-        "Funk",
-        "Hip-Hop",
-        "R&B",
-        "Pop",
-        "Rock",
-        "Ambient",
-        "Downtempo",
-        "Chillout",
-        "Afro House",
-        "Melodic House",
-        "Organic House",
-        "Garage",
-        "UK Garage",
-        "Jersey Club",
-        "Latin",
-        "Reggaeton",
-        "Dancehall",
-    ]
-
-    def _create_tag_edit_group(self) -> QGroupBox:
-        """Create the tag editing group box with Common, Extended, and File Tags tabs."""
-        group = QGroupBox("Edit Tags")
-        layout = QVBoxLayout(group)
-
-        self.tag_track_label = QLabel("No track selected")
-        layout.addWidget(self.tag_track_label)
-
-        self.tag_tabs = QTabWidget()
-
-        # --- Common tab ---
-        common_widget = QWidget()
-        common_form = QFormLayout(common_widget)
-
-        self.tag_title_input = QLineEdit()
-        self.tag_title_input.setPlaceholderText("Track title")
-        common_form.addRow("Title:", self.tag_title_input)
-
-        self.tag_artist_input = QLineEdit()
-        self.tag_artist_input.setPlaceholderText("Artist name")
-        common_form.addRow("Artist:", self.tag_artist_input)
-
-        self.tag_album_input = QLineEdit()
-        self.tag_album_input.setPlaceholderText("Album name")
-        common_form.addRow("Album:", self.tag_album_input)
-
-        self.tag_genre_combo = QComboBox()
-        self.tag_genre_combo.setEditable(True)
-        self.tag_genre_combo.addItems(self._COMMON_GENRES)
-        common_form.addRow("Genre:", self.tag_genre_combo)
-
-        self.tag_year_spin = QSpinBox()
-        self.tag_year_spin.setRange(0, 2100)
-        self.tag_year_spin.setSpecialValueText("None")
-        common_form.addRow("Year:", self.tag_year_spin)
-
-        self.tag_bpm_spin = QDoubleSpinBox()
-        self.tag_bpm_spin.setRange(0.0, 999.0)
-        self.tag_bpm_spin.setDecimals(1)
-        self.tag_bpm_spin.setSpecialValueText("None")
-        common_form.addRow("BPM:", self.tag_bpm_spin)
-
-        self.tag_key_combo = QComboBox()
-        self.tag_key_combo.setEditable(True)
-        self.tag_key_combo.addItems(self._STANDARD_KEYS)
-        # Keep backward compat: expose as tag_key_input for tests
-        self.tag_key_input = self.tag_key_combo
-        common_form.addRow("Key:", self.tag_key_combo)
-
-        self.tag_energy_spin = QSpinBox()
-        self.tag_energy_spin.setRange(0, 10)
-        self.tag_energy_spin.setSpecialValueText("None")
-        self.tag_energy_spin.setToolTip("Energy level (1-10, 0 = clear)")
-        common_form.addRow("Energy:", self.tag_energy_spin)
-
-        self.tag_rating_spin = QSpinBox()
-        self.tag_rating_spin.setRange(0, 5)
-        self.tag_rating_spin.setSpecialValueText("None")
-        common_form.addRow("Rating:", self.tag_rating_spin)
-
-        self.tag_comment_input = QLineEdit()
-        self.tag_comment_input.setPlaceholderText("Comment")
-        common_form.addRow("Comment:", self.tag_comment_input)
-
-        self.tag_tabs.addTab(common_widget, "Common")
-
-        # --- Extended tab ---
-        extended_widget = QWidget()
-        extended_form = QFormLayout(extended_widget)
-
-        self.tag_mood_input = QLineEdit()
-        self.tag_mood_input.setPlaceholderText("#happy #uplifting #summer")
-        self.tag_mood_input.setToolTip("Mood/style hashtags (User2 field)")
-        extended_form.addRow("Mood:", self.tag_mood_input)
-
-        self.tag_composer_input = QLineEdit()
-        extended_form.addRow("Composer:", self.tag_composer_input)
-
-        self.tag_remix_input = QLineEdit()
-        extended_form.addRow("Remix:", self.tag_remix_input)
-
-        self.tag_label_input = QLineEdit()
-        extended_form.addRow("Label:", self.tag_label_input)
-
-        self.tag_track_number_spin = QSpinBox()
-        self.tag_track_number_spin.setRange(0, 999)
-        self.tag_track_number_spin.setSpecialValueText("None")
-        extended_form.addRow("Track #:", self.tag_track_number_spin)
-
-        self.tag_color_input = QLineEdit()
-        self.tag_color_input.setPlaceholderText("VDJ color value")
-        extended_form.addRow("Color:", self.tag_color_input)
-
-        self.tag_flag_spin = QSpinBox()
-        self.tag_flag_spin.setRange(0, 1)
-        self.tag_flag_spin.setSpecialValueText("None")
-        extended_form.addRow("Flag:", self.tag_flag_spin)
-
-        self.tag_tabs.addTab(extended_widget, "Extended")
-
-        # --- File Tags tab (populated in commit 3) ---
-        self._file_tags_widget = QWidget()
-        self._file_tags_form = QFormLayout(self._file_tags_widget)
-
-        self.file_tag_title = QLineEdit()
-        self._file_tags_form.addRow("Title:", self.file_tag_title)
-        self.file_tag_artist = QLineEdit()
-        self._file_tags_form.addRow("Artist:", self.file_tag_artist)
-        self.file_tag_album = QLineEdit()
-        self._file_tags_form.addRow("Album:", self.file_tag_album)
-        self.file_tag_genre = QLineEdit()
-        self._file_tags_form.addRow("Genre:", self.file_tag_genre)
-        self.file_tag_year = QLineEdit()
-        self._file_tags_form.addRow("Year:", self.file_tag_year)
-        self.file_tag_track_number = QLineEdit()
-        self._file_tags_form.addRow("Track #:", self.file_tag_track_number)
-        self.file_tag_bpm = QLineEdit()
-        self._file_tags_form.addRow("BPM:", self.file_tag_bpm)
-        self.file_tag_key = QLineEdit()
-        self._file_tags_form.addRow("Key:", self.file_tag_key)
-        self.file_tag_composer = QLineEdit()
-        self._file_tags_form.addRow("Composer:", self.file_tag_composer)
-        self.file_tag_comment = QLineEdit()
-        self._file_tags_form.addRow("Comment:", self.file_tag_comment)
-
-        file_tag_btn_layout = QHBoxLayout()
-        self.file_tag_read_btn = QPushButton("Read from File")
-        self.file_tag_read_btn.clicked.connect(self._on_file_tag_read)
-        file_tag_btn_layout.addWidget(self.file_tag_read_btn)
-
-        self.file_tag_save_btn = QPushButton("Save to File")
-        self.file_tag_save_btn.clicked.connect(self._on_file_tag_save)
-        file_tag_btn_layout.addWidget(self.file_tag_save_btn)
-
-        self.file_tag_sync_vdj_btn = QPushButton("VDJ \u2192 File")
-        self.file_tag_sync_vdj_btn.setToolTip("Write VDJ database tags to file")
-        self.file_tag_sync_vdj_btn.clicked.connect(self._on_sync_vdj_to_file)
-        file_tag_btn_layout.addWidget(self.file_tag_sync_vdj_btn)
-
-        self.file_tag_import_btn = QPushButton("File \u2192 VDJ")
-        self.file_tag_import_btn.setToolTip("Import file tags into VDJ database")
-        self.file_tag_import_btn.clicked.connect(self._on_sync_file_to_vdj)
-        file_tag_btn_layout.addWidget(self.file_tag_import_btn)
-
-        file_tag_btn_layout.addStretch()
-        self._file_tags_form.addRow(file_tag_btn_layout)
-
-        self._file_tags_tab_index = self.tag_tabs.addTab(self._file_tags_widget, "File Tags")
-
-        # Auto-read file tags when switching to File Tags tab
-        self.tag_tabs.currentChanged.connect(self._on_tag_tab_changed)
-
-        layout.addWidget(self.tag_tabs)
-
-        # Save / Revert buttons
-        btn_layout = QHBoxLayout()
-        self.tag_save_btn = QPushButton("Save Tags")
-        self.tag_save_btn.setEnabled(False)
-        self.tag_save_btn.setToolTip("Save tag changes to VDJ database")
-        self.tag_save_btn.clicked.connect(self._on_tag_save_clicked)
-        btn_layout.addWidget(self.tag_save_btn)
-
-        self.tag_revert_btn = QPushButton("Revert")
-        self.tag_revert_btn.setEnabled(False)
-        self.tag_revert_btn.setToolTip("Revert to saved values")
-        self.tag_revert_btn.clicked.connect(self._on_tag_revert_clicked)
-        btn_layout.addWidget(self.tag_revert_btn)
-
-        btn_layout.addStretch()
-        layout.addLayout(btn_layout)
-
-        return group
-
-    def _populate_tag_fields(self, track: Song) -> None:
-        """Populate tag editing fields from a track."""
-        self._tag_group.setVisible(True)
-        self.tag_track_label.setText(track.display_name)
-        self.tag_save_btn.setEnabled(True)
-        self.tag_revert_btn.setEnabled(True)
-        self._editing_track = track
-
-        tags = track.tags
-
-        # Common tab
-        self.tag_title_input.setText(tags.title or "" if tags else "")
-        self.tag_artist_input.setText(tags.author or "" if tags else "")
-        self.tag_album_input.setText(tags.album or "" if tags else "")
-
-        genre = tags.genre or "" if tags else ""
-        idx = self.tag_genre_combo.findText(genre)
-        if idx >= 0:
-            self.tag_genre_combo.setCurrentIndex(idx)
-        else:
-            self.tag_genre_combo.setCurrentText(genre)
-
-        self.tag_year_spin.setValue(tags.year or 0 if tags else 0)
-
-        bpm = tags.bpm if tags else None
-        self.tag_bpm_spin.setValue(bpm if bpm is not None else 0.0)
-
-        key = tags.key or "" if tags else ""
-        idx = self.tag_key_combo.findText(key)
-        if idx >= 0:
-            self.tag_key_combo.setCurrentIndex(idx)
-        else:
-            self.tag_key_combo.setCurrentText(key)
-
-        energy = track.energy if track.energy is not None else 0
-        self.tag_energy_spin.setValue(energy)
-
-        self.tag_rating_spin.setValue(tags.rating or 0 if tags else 0)
-        self.tag_comment_input.setText(tags.comment or "" if tags else "")
-
-        # Extended tab
-        self.tag_mood_input.setText(tags.user2 or "" if tags else "")
-        self.tag_composer_input.setText(tags.composer or "" if tags else "")
-        self.tag_remix_input.setText(tags.remix or "" if tags else "")
-        self.tag_label_input.setText(tags.label or "" if tags else "")
-        self.tag_track_number_spin.setValue(tags.track_number or 0 if tags else 0)
-        self.tag_color_input.setText(tags.color or "" if tags else "")
-        self.tag_flag_spin.setValue(tags.flag or 0 if tags else 0)
-
-        # Enable file tag buttons for non-Windows paths (errors handled on click)
-        is_local = not track.is_windows_path
-        self.file_tag_read_btn.setEnabled(is_local)
-        self.file_tag_save_btn.setEnabled(is_local)
-        self.file_tag_sync_vdj_btn.setEnabled(is_local)
-        self.file_tag_import_btn.setEnabled(is_local)
-
-        # The File Tags fields belong to one file: never leave another track's
-        # values on screen (Save to File would write them into this track).
-        if self._file_tags_path != track.file_path:
-            self._show_file_tags({}, None)
-            if is_local and self.tag_tabs.currentIndex() == self._file_tags_tab_index:
-                self._file_tag_timer.start()
-
-    def _on_tag_revert_clicked(self) -> None:
-        """Revert tag fields to the current track's saved values."""
-        if self._editing_track is not None:
-            self._populate_tag_fields(self._editing_track)
-
-    def _on_tag_save_clicked(self) -> None:
-        """Handle tag save button click — saves Common + Extended tabs to VDJ database."""
-        if self._database is None or self._editing_track is None:
-            return
-
-        track = self._editing_track
-        tags = track.tags
-        updates: dict[str, str | int | float | None] = {}
-
-        # --- Helper to compare and build update ---
-        def _text_update(alias: str, widget_val: str, old_val: str | None) -> None:
-            val = widget_val.strip()
-            if val:
-                if val != (old_val or ""):
-                    updates[alias] = val
-            elif old_val:
-                updates[alias] = None
-
-        def _int_update(alias: str, widget_val: int, old_val: int | None) -> None:
-            if widget_val > 0:
-                if widget_val != (old_val or 0):
-                    updates[alias] = str(widget_val)
-            elif old_val is not None and old_val > 0:
-                updates[alias] = None
-
-        # Common tab
-        _text_update("Title", self.tag_title_input.text(), tags.title if tags else None)
-        _text_update("Author", self.tag_artist_input.text(), tags.author if tags else None)
-        _text_update("Album", self.tag_album_input.text(), tags.album if tags else None)
-        _text_update("Genre", self.tag_genre_combo.currentText(), tags.genre if tags else None)
-        _int_update("Year", self.tag_year_spin.value(), tags.year if tags else None)
-
-        bpm_val = self.tag_bpm_spin.value()
-        old_bpm = tags.bpm if tags else None
-        if bpm_val > 0.0:
-            if old_bpm is None or abs(bpm_val - old_bpm) > 0.05:
-                updates["Bpm"] = str(bpm_val)
-        elif old_bpm is not None and old_bpm > 0:
-            updates["Bpm"] = None
-
-        _text_update("Key", self.tag_key_combo.currentText(), tags.key if tags else None)
-
-        energy_val = self.tag_energy_spin.value()
-        if energy_val > 0:
-            if energy_val != (track.energy or 0):
-                updates["Grouping"] = str(energy_val)
-        elif track.energy is not None:
-            updates["Grouping"] = None
-
-        _int_update("Rating", self.tag_rating_spin.value(), tags.rating if tags else None)
-        _text_update("Comment", self.tag_comment_input.text(), tags.comment if tags else None)
-
-        # Extended tab
-        _text_update("User2", self.tag_mood_input.text(), tags.user2 if tags else None)
-        _text_update("Composer", self.tag_composer_input.text(), tags.composer if tags else None)
-        _text_update("Remix", self.tag_remix_input.text(), tags.remix if tags else None)
-        _text_update("Label", self.tag_label_input.text(), tags.label if tags else None)
-        _int_update(
-            "TrackNumber", self.tag_track_number_spin.value(), tags.track_number if tags else None
-        )
-        _text_update("Color", self.tag_color_input.text(), tags.color if tags else None)
-        _int_update("Flag", self.tag_flag_spin.value(), tags.flag if tags else None)
-
-        if not updates:
-            return
-
-        self._database.update_song_tags(track.file_path, **updates)
-        self.save_requested.emit()
-
-        self.status_label.setText(f"Tags saved for {track.display_name}")
-        self._set_status_color("success")
-        self._log_operation(f"Tags saved for {track.display_name}")
-
-        # Refresh single track in-place (preserves selection/scroll)
-        self._refresh_single_track(track.file_path)
-
-    # --- File Tags tab handlers ---
-
-    def _on_tag_tab_changed(self, index: int) -> None:
-        """Auto-read file tags when switching to File Tags tab."""
-        if index == self._file_tags_tab_index and self._editing_track is not None:
-            self._on_file_tag_read()
-
-    def _show_file_tags(self, file_tags: dict, path: str | None) -> None:
-        """Fill the File Tags fields and remember which file they came from."""
-        for name in self._FILE_TAG_FIELDS:
-            getattr(self, f"file_tag_{name}").setText(file_tags.get(name) or "")
-        self._file_tags_path = path
-
-    def _on_file_tag_read(self, _checked: bool = False, quiet: bool = False) -> None:
-        """Read embedded tags from the audio file.
-
-        ``quiet`` skips the dialogs (used when a selection change re-reads).
-        """
-        if self._editing_track is None:
-            return
-
-        track = self._editing_track
-        if track.is_windows_path:
-            if not quiet:
-                QMessageBox.information(
-                    self, "Not Available", "Cannot read file tags for Windows-path tracks."
-                )
-            return
-
-        file_path = track.file_path
-        if not Path(file_path).exists():
-            if not quiet:
-                QMessageBox.warning(self, "File Not Found", f"File not found:\n{file_path}")
-            return
-
-        try:
-            from vdj_manager.files.id3_editor import FileTagEditor
-
-            editor = FileTagEditor()
-            file_tags = editor.read_tags(file_path)
-        except Exception as e:
-            if not quiet:
-                QMessageBox.warning(self, "Read Error", f"Failed to read file tags:\n{e}")
-            return
-
-        self._show_file_tags(file_tags, file_path)
-
-    def _on_file_tag_save(self) -> None:
-        """Write file tag fields to the audio file."""
-        if self._editing_track is None:
-            return
-
-        file_path = self._editing_track.file_path
-        if self._editing_track.is_windows_path or not Path(file_path).exists():
-            return
-        if self._file_tags_path != file_path:
-            # Fields were never read from this file: writing them would replace
-            # its tags with blanks or with another track's values.
-            self.status_label.setText("Read the file's tags before saving")
-            self._set_status_color("error")
-            return
-
-        file_tags = {
-            name: getattr(self, f"file_tag_{name}").text().strip() or None
-            for name in self._FILE_TAG_FIELDS
-        }
-
-        try:
-            from vdj_manager.files.id3_editor import FileTagEditor
-
-            editor = FileTagEditor()
-            ok = editor.write_tags(file_path, file_tags)
-            if ok:
-                self.status_label.setText("File tags saved")
-                self._set_status_color("success")
-                self._log_operation(f"File tags saved for {self._editing_track.display_name}")
-            else:
-                self.status_label.setText("File tags save failed")
-                self._set_status_color("error")
-        except Exception as e:
-            QMessageBox.warning(self, "Write Error", f"Failed to write file tags:\n{e}")
-
-    def _on_sync_vdj_to_file(self) -> None:
-        """Sync VDJ database tags to the audio file."""
-        if self._editing_track is None or self._editing_track.is_windows_path:
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Confirm Sync",
-            "Overwrite file tags with VDJ database values?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-
-        try:
-            from vdj_manager.files.id3_editor import FileTagEditor, vdj_tags_to_file_tags
-
-            file_tags = vdj_tags_to_file_tags(self._editing_track)
-            editor = FileTagEditor()
-            ok = editor.write_tags(self._editing_track.file_path, file_tags)
-            if ok:
-                self.status_label.setText("VDJ tags synced to file")
-                self._set_status_color("success")
-                self._log_operation(f"VDJ \u2192 File sync for {self._editing_track.display_name}")
-                # Re-read to show updated values
-                self._on_file_tag_read()
-            else:
-                self.status_label.setText("Sync failed")
-                self._set_status_color("error")
-        except Exception as e:
-            QMessageBox.warning(self, "Sync Error", f"Failed to sync:\n{e}")
-
-    def _on_sync_file_to_vdj(self) -> None:
-        """Import file tags into VDJ database."""
-        if self._editing_track is None or self._database is None:
-            return
-        if self._editing_track.is_windows_path:
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Confirm Import",
-            "Overwrite VDJ database tags with values from the audio file?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-
-        try:
-            from vdj_manager.files.id3_editor import FileTagEditor, file_tags_to_vdj_kwargs
-
-            editor = FileTagEditor()
-            file_tags = editor.read_tags(self._editing_track.file_path)
-            vdj_kwargs = file_tags_to_vdj_kwargs(file_tags)
-            if vdj_kwargs:
-                self._database.update_song_tags(self._editing_track.file_path, **vdj_kwargs)
-                self.save_requested.emit()
-                self._refresh_single_track(self._editing_track.file_path)
-                self.status_label.setText("File tags imported to VDJ")
-                self._set_status_color("success")
-                self._log_operation(
-                    f"File \u2192 VDJ import for {self._editing_track.display_name}"
-                )
-        except Exception as e:
-            QMessageBox.warning(self, "Import Error", f"Failed to import:\n{e}")
 
     def refresh_tracks(self, tracks: list | None = None) -> None:
         """Refresh the track table with updated data.

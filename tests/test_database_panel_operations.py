@@ -247,14 +247,14 @@ class TestDatabasePanelTagEditing:
 
     def test_tag_edit_group_exists(self, qapp):
         panel = DatabasePanel()
-        assert panel.tag_energy_spin is not None
-        assert panel.tag_key_combo is not None
-        assert panel.tag_comment_input is not None
-        assert panel.tag_save_btn is not None
+        assert panel.tag_editor.tag_energy_spin is not None
+        assert panel.tag_editor.tag_key_combo is not None
+        assert panel.tag_editor.tag_comment_input is not None
+        assert panel.tag_editor.tag_save_btn is not None
 
     def test_tag_save_disabled_initially(self, qapp):
         panel = DatabasePanel()
-        assert not panel.tag_save_btn.isEnabled()
+        assert not panel.tag_editor.tag_save_btn.isEnabled()
 
     def test_populate_tag_fields(self, qapp):
         panel = DatabasePanel()
@@ -264,22 +264,22 @@ class TestDatabasePanelTagEditing:
                 author="Artist", title="Title", grouping="7", key="Am", comment="Mood: happy"
             ),
         )
-        panel._populate_tag_fields(track)
+        panel.tag_editor.show_track(track)
 
-        assert panel.tag_energy_spin.value() == 7
-        assert panel.tag_key_combo.currentText() == "Am"
-        assert panel.tag_comment_input.text() == "Mood: happy"
-        assert panel.tag_save_btn.isEnabled()
-        assert "Artist - Title" in panel.tag_track_label.text()
+        assert panel.tag_editor.tag_energy_spin.value() == 7
+        assert panel.tag_editor.tag_key_combo.currentText() == "Am"
+        assert panel.tag_editor.tag_comment_input.text() == "Mood: happy"
+        assert panel.tag_editor.tag_save_btn.isEnabled()
+        assert "Artist - Title" in panel.tag_editor.tag_track_label.text()
 
     def test_populate_tag_fields_no_tags(self, qapp):
         panel = DatabasePanel()
         track = Song(file_path="/music/test.mp3", tags=Tags())
-        panel._populate_tag_fields(track)
+        panel.tag_editor.show_track(track)
 
-        assert panel.tag_energy_spin.value() == 0  # "None"
-        assert panel.tag_key_combo.currentText() == ""
-        assert panel.tag_comment_input.text() == ""
+        assert panel.tag_editor.tag_energy_spin.value() == 0  # "None"
+        assert panel.tag_editor.tag_key_combo.currentText() == ""
+        assert panel.tag_editor.tag_comment_input.text() == ""
 
     def test_tag_save_updates_database(self, qapp):
         panel = DatabasePanel()
@@ -288,16 +288,16 @@ class TestDatabasePanelTagEditing:
         panel._database = mock_db
 
         track = Song(file_path="/music/test.mp3", tags=Tags())
-        panel._populate_tag_fields(track)
-        panel.tag_energy_spin.setValue(5)
-        panel.tag_key_combo.setCurrentText("Cm")
-        panel.tag_comment_input.setText("energetic")
+        panel.tag_editor.show_track(track)
+        panel.tag_editor.tag_energy_spin.setValue(5)
+        panel.tag_editor.tag_key_combo.setCurrentText("Cm")
+        panel.tag_editor.tag_comment_input.setText("energetic")
 
         # Track save_requested signal emission instead of direct save
         save_signals = []
         panel.save_requested.connect(lambda: save_signals.append(True))
 
-        panel._on_tag_save_clicked()
+        panel.tag_editor._on_tag_save_clicked()
 
         mock_db.update_song_tags.assert_called_once_with(
             "/music/test.mp3",
@@ -318,49 +318,49 @@ class TestDatabasePanelTagEditing:
             file_path="/music/test.mp3",
             tags=Tags(grouping="7"),
         )
-        panel._populate_tag_fields(track)
-        panel.tag_energy_spin.setValue(0)  # Clear energy
+        panel.tag_editor.show_track(track)
+        panel.tag_editor.tag_energy_spin.setValue(0)  # Clear energy
 
-        panel._on_tag_save_clicked()
+        panel.tag_editor._on_tag_save_clicked()
 
         call_kwargs = mock_db.update_song_tags.call_args
         assert call_kwargs[1]["Grouping"] is None
 
     def test_tag_save_no_database_does_nothing(self, qapp):
         panel = DatabasePanel()
-        panel._on_tag_save_clicked()
+        panel.tag_editor._on_tag_save_clicked()
         # Should not crash
 
     def test_tag_tabs_count(self, qapp):
         """Tag editor should have 3 tabs: Common, Extended, File Tags."""
         panel = DatabasePanel()
-        assert panel.tag_tabs.count() == 3
-        assert panel.tag_tabs.tabText(0) == "Common"
-        assert panel.tag_tabs.tabText(1) == "Extended"
-        assert panel.tag_tabs.tabText(2) == "File Tags"
+        assert panel.tag_editor.tag_tabs.count() == 3
+        assert panel.tag_editor.tag_tabs.tabText(0) == "Common"
+        assert panel.tag_editor.tag_tabs.tabText(1) == "Extended"
+        assert panel.tag_editor.tag_tabs.tabText(2) == "File Tags"
 
     def test_common_tab_has_all_widgets(self, qapp):
         """Common tab should have title, artist, album, genre, year, bpm, key, energy, rating, comment."""
         panel = DatabasePanel()
-        assert hasattr(panel, "tag_title_input")
-        assert hasattr(panel, "tag_artist_input")
-        assert hasattr(panel, "tag_album_input")
-        assert hasattr(panel, "tag_genre_combo")
-        assert hasattr(panel, "tag_year_spin")
-        assert hasattr(panel, "tag_bpm_spin")
-        assert hasattr(panel, "tag_key_combo")
-        assert hasattr(panel, "tag_rating_spin")
+        assert hasattr(panel.tag_editor, "tag_title_input")
+        assert hasattr(panel.tag_editor, "tag_artist_input")
+        assert hasattr(panel.tag_editor, "tag_album_input")
+        assert hasattr(panel.tag_editor, "tag_genre_combo")
+        assert hasattr(panel.tag_editor, "tag_year_spin")
+        assert hasattr(panel.tag_editor, "tag_bpm_spin")
+        assert hasattr(panel.tag_editor, "tag_key_combo")
+        assert hasattr(panel.tag_editor, "tag_rating_spin")
 
     def test_extended_tab_has_all_widgets(self, qapp):
         """Extended tab should have mood, composer, remix, label, track_number, color, flag."""
         panel = DatabasePanel()
-        assert hasattr(panel, "tag_mood_input")
-        assert hasattr(panel, "tag_composer_input")
-        assert hasattr(panel, "tag_remix_input")
-        assert hasattr(panel, "tag_label_input")
-        assert hasattr(panel, "tag_track_number_spin")
-        assert hasattr(panel, "tag_color_input")
-        assert hasattr(panel, "tag_flag_spin")
+        assert hasattr(panel.tag_editor, "tag_mood_input")
+        assert hasattr(panel.tag_editor, "tag_composer_input")
+        assert hasattr(panel.tag_editor, "tag_remix_input")
+        assert hasattr(panel.tag_editor, "tag_label_input")
+        assert hasattr(panel.tag_editor, "tag_track_number_spin")
+        assert hasattr(panel.tag_editor, "tag_color_input")
+        assert hasattr(panel.tag_editor, "tag_flag_spin")
 
     def test_populate_all_fields(self, qapp):
         """_populate_tag_fields should fill all Common + Extended widgets."""
@@ -387,30 +387,33 @@ class TestDatabasePanelTagEditing:
                 flag=1,
             ),
         )
-        panel._populate_tag_fields(track)
+        panel.tag_editor.show_track(track)
 
-        assert panel.tag_title_input.text() == "My Track"
-        assert panel.tag_artist_input.text() == "DJ Test"
-        assert panel.tag_album_input.text() == "Album"
-        assert panel.tag_genre_combo.currentText() == "House"
-        assert panel.tag_year_spin.value() == 2024
-        assert panel.tag_bpm_spin.value() == 128.0
-        assert panel.tag_key_combo.currentText() == "Am"
-        assert panel.tag_energy_spin.value() == 7
-        assert panel.tag_rating_spin.value() == 4
-        assert panel.tag_comment_input.text() == "Nice"
-        assert panel.tag_mood_input.text() == "#happy #uplifting"
-        assert panel.tag_composer_input.text() == "Comp"
-        assert panel.tag_remix_input.text() == "Extended Mix"
-        assert panel.tag_label_input.text() == "Records"
-        assert panel.tag_track_number_spin.value() == 5
-        assert panel.tag_color_input.text() == "0xFF0000"
-        assert panel.tag_flag_spin.value() == 1
+        assert panel.tag_editor.tag_title_input.text() == "My Track"
+        assert panel.tag_editor.tag_artist_input.text() == "DJ Test"
+        assert panel.tag_editor.tag_album_input.text() == "Album"
+        assert panel.tag_editor.tag_genre_combo.currentText() == "House"
+        assert panel.tag_editor.tag_year_spin.value() == 2024
+        assert panel.tag_editor.tag_bpm_spin.value() == 128.0
+        assert panel.tag_editor.tag_key_combo.currentText() == "Am"
+        assert panel.tag_editor.tag_energy_spin.value() == 7
+        assert panel.tag_editor.tag_rating_spin.value() == 4
+        assert panel.tag_editor.tag_comment_input.text() == "Nice"
+        assert panel.tag_editor.tag_mood_input.text() == "#happy #uplifting"
+        assert panel.tag_editor.tag_composer_input.text() == "Comp"
+        assert panel.tag_editor.tag_remix_input.text() == "Extended Mix"
+        assert panel.tag_editor.tag_label_input.text() == "Records"
+        assert panel.tag_editor.tag_track_number_spin.value() == 5
+        assert panel.tag_editor.tag_color_input.text() == "0xFF0000"
+        assert panel.tag_editor.tag_flag_spin.value() == 1
 
     def test_key_combo_has_standard_keys(self, qapp):
         """Key combo should contain standard musical keys and Camelot notation."""
         panel = DatabasePanel()
-        items = [panel.tag_key_combo.itemText(i) for i in range(panel.tag_key_combo.count())]
+        items = [
+            panel.tag_editor.tag_key_combo.itemText(i)
+            for i in range(panel.tag_editor.tag_key_combo.count())
+        ]
         assert "Am" in items
         assert "8A" in items
         assert "12B" in items
@@ -418,7 +421,10 @@ class TestDatabasePanelTagEditing:
     def test_genre_combo_has_common_genres(self, qapp):
         """Genre combo should contain common DJ genres."""
         panel = DatabasePanel()
-        items = [panel.tag_genre_combo.itemText(i) for i in range(panel.tag_genre_combo.count())]
+        items = [
+            panel.tag_editor.tag_genre_combo.itemText(i)
+            for i in range(panel.tag_editor.tag_genre_combo.count())
+        ]
         assert "House" in items
         assert "Techno" in items
         assert "Trance" in items
@@ -430,14 +436,14 @@ class TestDatabasePanelTagEditing:
             file_path="/music/test.mp3",
             tags=Tags(title="Original", author="Artist", grouping="5"),
         )
-        panel._populate_tag_fields(track)
-        panel.tag_title_input.setText("Changed")
-        panel.tag_energy_spin.setValue(9)
+        panel.tag_editor.show_track(track)
+        panel.tag_editor.tag_title_input.setText("Changed")
+        panel.tag_editor.tag_energy_spin.setValue(9)
 
-        panel._on_tag_revert_clicked()
+        panel.tag_editor._on_tag_revert_clicked()
 
-        assert panel.tag_title_input.text() == "Original"
-        assert panel.tag_energy_spin.value() == 5
+        assert panel.tag_editor.tag_title_input.text() == "Original"
+        assert panel.tag_editor.tag_energy_spin.value() == 5
 
     def test_tag_save_sends_correct_xml_aliases(self, qapp):
         """Tag save should send correct XML alias names to update_song_tags."""
@@ -447,12 +453,12 @@ class TestDatabasePanelTagEditing:
         panel._database = mock_db
 
         track = Song(file_path="/music/test.mp3", tags=Tags())
-        panel._populate_tag_fields(track)
-        panel.tag_title_input.setText("New Title")
-        panel.tag_artist_input.setText("New Artist")
-        panel.tag_mood_input.setText("#chill")
+        panel.tag_editor.show_track(track)
+        panel.tag_editor.tag_title_input.setText("New Title")
+        panel.tag_editor.tag_artist_input.setText("New Artist")
+        panel.tag_editor.tag_mood_input.setText("#chill")
 
-        panel._on_tag_save_clicked()
+        panel.tag_editor._on_tag_save_clicked()
 
         kwargs = mock_db.update_song_tags.call_args[1]
         assert kwargs.get("Title") == "New Title"
@@ -466,28 +472,28 @@ class TestDatabasePanelFileTags:
     def test_file_tags_tab_exists(self, qapp):
         """File Tags tab should be the 3rd tab."""
         panel = DatabasePanel()
-        assert panel.tag_tabs.tabText(2) == "File Tags"
+        assert panel.tag_editor.tag_tabs.tabText(2) == "File Tags"
 
     def test_file_tag_widgets_exist(self, qapp):
         """File Tags tab should have all field widgets."""
         panel = DatabasePanel()
-        assert hasattr(panel, "file_tag_title")
-        assert hasattr(panel, "file_tag_artist")
-        assert hasattr(panel, "file_tag_album")
-        assert hasattr(panel, "file_tag_genre")
-        assert hasattr(panel, "file_tag_year")
-        assert hasattr(panel, "file_tag_bpm")
-        assert hasattr(panel, "file_tag_key")
-        assert hasattr(panel, "file_tag_composer")
-        assert hasattr(panel, "file_tag_comment")
+        assert hasattr(panel.tag_editor, "file_tag_title")
+        assert hasattr(panel.tag_editor, "file_tag_artist")
+        assert hasattr(panel.tag_editor, "file_tag_album")
+        assert hasattr(panel.tag_editor, "file_tag_genre")
+        assert hasattr(panel.tag_editor, "file_tag_year")
+        assert hasattr(panel.tag_editor, "file_tag_bpm")
+        assert hasattr(panel.tag_editor, "file_tag_key")
+        assert hasattr(panel.tag_editor, "file_tag_composer")
+        assert hasattr(panel.tag_editor, "file_tag_comment")
 
     def test_file_tag_buttons_exist(self, qapp):
         """File Tags tab should have read/write/sync buttons."""
         panel = DatabasePanel()
-        assert hasattr(panel, "file_tag_read_btn")
-        assert hasattr(panel, "file_tag_save_btn")
-        assert hasattr(panel, "file_tag_sync_vdj_btn")
-        assert hasattr(panel, "file_tag_import_btn")
+        assert hasattr(panel.tag_editor, "file_tag_read_btn")
+        assert hasattr(panel.tag_editor, "file_tag_save_btn")
+        assert hasattr(panel.tag_editor, "file_tag_sync_vdj_btn")
+        assert hasattr(panel.tag_editor, "file_tag_import_btn")
 
     def test_file_tag_buttons_disabled_for_windows_path(self, qapp):
         """File tag buttons should be disabled for Windows-path tracks."""
@@ -496,12 +502,12 @@ class TestDatabasePanelFileTags:
             file_path="D:\\Music\\song.mp3",
             tags=Tags(title="Song"),
         )
-        panel._populate_tag_fields(track)
+        panel.tag_editor.show_track(track)
 
-        assert not panel.file_tag_read_btn.isEnabled()
-        assert not panel.file_tag_save_btn.isEnabled()
-        assert not panel.file_tag_sync_vdj_btn.isEnabled()
-        assert not panel.file_tag_import_btn.isEnabled()
+        assert not panel.tag_editor.file_tag_read_btn.isEnabled()
+        assert not panel.tag_editor.file_tag_save_btn.isEnabled()
+        assert not panel.tag_editor.file_tag_sync_vdj_btn.isEnabled()
+        assert not panel.tag_editor.file_tag_import_btn.isEnabled()
 
     def test_file_tag_read_windows_path_shows_message(self, qapp):
         """Reading file tags from a Windows-path track shows info message."""
@@ -510,10 +516,10 @@ class TestDatabasePanelFileTags:
             file_path="D:\\Music\\song.mp3",
             tags=Tags(title="Song"),
         )
-        panel._editing_track = track
+        panel.tag_editor._track = track
 
         with patch.object(QMessageBox, "information") as mock_info:
-            panel._on_file_tag_read()
+            panel.tag_editor._on_file_tag_read()
             mock_info.assert_called_once()
 
     def test_selecting_another_track_clears_file_tag_fields(self, qapp, tmp_path):
@@ -526,14 +532,14 @@ class TestDatabasePanelFileTags:
         editor.read_tags.return_value = {"title": "A title", "artist": "A artist"}
 
         with patch("vdj_manager.files.id3_editor.FileTagEditor", return_value=editor):
-            panel._populate_tag_fields(Song(file_path=str(a), tags=Tags()))
-            panel._on_file_tag_read()
-            assert panel.file_tag_title.text() == "A title"
+            panel.tag_editor.show_track(Song(file_path=str(a), tags=Tags()))
+            panel.tag_editor._on_file_tag_read()
+            assert panel.tag_editor.file_tag_title.text() == "A title"
 
-            panel._populate_tag_fields(Song(file_path=str(b), tags=Tags()))
-            assert panel.file_tag_title.text() == ""
+            panel.tag_editor.show_track(Song(file_path=str(b), tags=Tags()))
+            assert panel.tag_editor.file_tag_title.text() == ""
 
-            panel._on_file_tag_save()
+            panel.tag_editor._on_file_tag_save()
             editor.write_tags.assert_not_called()
 
     def test_selecting_another_track_rereads_when_file_tags_tab_open(self, qapp, tmp_path):
@@ -547,17 +553,17 @@ class TestDatabasePanelFileTags:
         editor.write_tags.return_value = True
 
         with patch("vdj_manager.files.id3_editor.FileTagEditor", return_value=editor):
-            panel._populate_tag_fields(Song(file_path=str(a), tags=Tags()))
-            panel.tag_tabs.setCurrentIndex(panel._file_tags_tab_index)
-            assert panel.file_tag_title.text() == "a"
+            panel.tag_editor.show_track(Song(file_path=str(a), tags=Tags()))
+            panel.tag_editor.tag_tabs.setCurrentIndex(panel.tag_editor._file_tags_tab_index)
+            assert panel.tag_editor.file_tag_title.text() == "a"
 
-            panel._populate_tag_fields(Song(file_path=str(b), tags=Tags()))
-            assert panel.file_tag_title.text() == ""  # cleared at once
-            assert panel._file_tag_timer.isActive()  # read once the selection settles
-            panel._file_tag_timer.timeout.emit()
-            assert panel.file_tag_title.text() == "b"
+            panel.tag_editor.show_track(Song(file_path=str(b), tags=Tags()))
+            assert panel.tag_editor.file_tag_title.text() == ""  # cleared at once
+            assert panel.tag_editor._file_tag_timer.isActive()  # read once the selection settles
+            panel.tag_editor._file_tag_timer.timeout.emit()
+            assert panel.tag_editor.file_tag_title.text() == "b"
 
-            panel._on_file_tag_save()
+            panel.tag_editor._on_file_tag_save()
             assert editor.write_tags.call_args[0][0] == str(b)
             assert editor.write_tags.call_args[0][1]["title"] == "b"
 
