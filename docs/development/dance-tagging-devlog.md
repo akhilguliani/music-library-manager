@@ -676,6 +676,14 @@ grouped folds do not move the output; the whole diff is the answers (26 wind,
 16 fire, 10 earth, 9 water, 1 none). Seed agreement 68% -> 72% (wind 65 -> 77,
 water 53 -> 46). 62 answers on 600 seeds move a fifth of the library.
 
+**Applied (MyNVMe, 2026-12-12).** Run #7 energy-v2 spread, overwrite: 589
+tracks. Run #8 elements-v3: 3,166 tracks (66 more than the preview: tiers
+follow the new energy levels). Run #9 style-v2: 273 tracks. Database
+re-reads with 16,191 songs. Backups pruned: 111 deleted (1.9 GB), 24 kept
+(326 MB with the folder backups); `BACKUP_RETENTION["auto"]` is now on. The
+exported Play Paths lists predate these runs; re-run `export folders` to
+refresh them.
+
 ## Commits
 
 | Commit | Summary |

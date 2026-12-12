@@ -123,7 +123,7 @@ class TestBackupManager:
         mgr = BackupManager(backup_dir=temp_backup_dir)
         old = self._make(temp_backup_dir, "database_unknown_pre_x_20200105_000000.xml")
         older = self._make(temp_backup_dir, "database_unknown_pre_y_20200101_000000.xml")
-        with patch.dict(BACKUP_RETENTION, {"keep_recent": 1}):
+        with patch.dict(BACKUP_RETENTION, {"keep_recent": 1, "auto": False}):
             mgr.create_backup(sample_db_file)
             assert older.exists()
             with patch.dict(BACKUP_RETENTION, {"auto": True}):

@@ -63,8 +63,8 @@ Options:
 
 Per database it keeps the newest 10 backups, the newest of each day for the
 last 30 days, and the newest of each month before that
-(`config.BACKUP_RETENTION`). Folder backups are not touched. Set
-`BACKUP_RETENTION["auto"]` to prune after every backup.
+(`config.BACKUP_RETENTION`). Folder backups are not touched. The same
+pruning runs after every backup (`BACKUP_RETENTION["auto"]`).
 
 ### `db validate`
 

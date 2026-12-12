@@ -11,8 +11,8 @@ BACKUP_DIR = Path.home() / ".vdj_manager/backups"
 # Which database backups ``BackupManager.prune`` keeps, per database: the
 # newest ``keep_recent``, the newest of each day for ``daily_days`` days, and
 # the newest of each month before that. ``auto``: prune after every backup
-# (off: only ``vdj-manager db prune-backups --apply`` deletes anything).
-BACKUP_RETENTION: dict = {"keep_recent": 10, "daily_days": 30, "auto": False}
+# (``vdj-manager db prune-backups`` previews what would go).
+BACKUP_RETENTION: dict = {"keep_recent": 10, "daily_days": 30, "auto": True}
 CHECKPOINT_DIR = Path.home() / ".vdj_manager/checkpoints"
 LOG_DIR = Path.home() / ".vdj_manager/logs"
 SERATO_LOCAL = Path.home() / "Music/_Serato_"
