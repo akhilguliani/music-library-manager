@@ -532,18 +532,23 @@ class DatabasePanel(QWidget):
             if i >= 0:
                 self._tracks[i] = updated_song
                 self.track_model.update_track(i, updated_song)
-                # The editor compares against the stored values: keep them current
+                # The editor compares against the stored values: keep them
+                # current, without touching what is being typed there
                 editing = self.tag_editor.track
                 if editing is not None and editing.file_path == file_path:
-                    self.tag_editor.show_track(updated_song)
+                    self.tag_editor.set_stored(updated_song)
 
-    def _on_tags_edited(self, file_path: str, updates: dict) -> None:
+    def _on_tags_edited(self, file_path: str, updates: dict, done: str) -> None:
         """Apply the tag editor's changes to the database."""
         if self._database is None:
             return
         self._database.update_song_tags(file_path, **updates)
         self._refresh_single_track(file_path)
         self.save_requested.emit()
+        self._on_editor_message(done, "success")
+        editing = self.tag_editor.track
+        if editing is not None and editing.file_path == file_path:
+            self.tag_editor.show_track(editing)
 
     def _on_editor_message(self, text: str, status: str) -> None:
         self.status_label.setText(text)

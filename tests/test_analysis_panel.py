@@ -967,7 +967,7 @@ class TestSharedRunHelpers:
     def test_status_says_so_when_the_save_failed(self, qapp):
         panel = self._panel()
         panel._unsaved_count = 2
-        with patch("vdj_manager.ui.widgets.analysis_panel.save_database", return_value=False):
+        with patch("vdj_manager.ui.widgets.analysis_run.save_database", return_value=False):
             panel._on_mik_finished({"found": 2, "updated": 2, "results": []})
         assert panel.mik_status.text().endswith("NOT saved to the database")
         assert panel._unsaved_count == 2

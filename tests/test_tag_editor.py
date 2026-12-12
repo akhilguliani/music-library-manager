@@ -18,7 +18,7 @@ def qapp():
 
 def _edits(editor: TagEditor) -> list[tuple[str, dict]]:
     seen: list[tuple[str, dict]] = []
-    editor.tags_edited.connect(lambda path, updates: seen.append((path, updates)))
+    editor.tags_edited.connect(lambda path, updates, _done: seen.append((path, updates)))
     return seen
 
 
@@ -93,3 +93,39 @@ class TestPanelAppliesEdits:
             {"Title": "B"},
             {"Title": "A"},
         ]
+
+    def test_inline_table_edit_keeps_what_is_typed_in_the_editor(self, qapp):
+        panel = DatabasePanel()
+        first = Song(file_path="/m/a.mp3", tags=Tags(title="A"))
+        panel._tracks = [first]
+        panel.track_model.set_tracks(panel._tracks)
+        db = MagicMock()
+        db.get_song.return_value = Song(file_path="/m/a.mp3", tags=Tags(title="A", key="8A"))
+        panel._database = db
+        panel.tag_editor.show_track(first)
+        panel.tag_editor.tag_comment_input.setText("typed, not saved")
+
+        panel._on_tag_edit_requested("/m/a.mp3", "key", "8A")
+
+        assert panel.tag_editor.tag_comment_input.text() == "typed, not saved"
+        assert panel.tag_editor.track.tags.key == "8A"
+
+    def test_no_success_message_without_a_database(self, qapp):
+        panel = DatabasePanel()
+        panel.status_label.setText("")
+        panel.tag_editor.show_track(Song(file_path="/m/a.mp3", tags=Tags(title="A")))
+        panel.tag_editor.tag_title_input.setText("B")
+        panel.tag_editor._on_tag_save_clicked()
+        assert panel.status_label.text() == ""
+
+
+class TestMissingFile:
+    def test_sync_buttons_say_when_the_file_is_missing(self, qapp):
+        """A click on a missing file used to do nothing at all."""
+        editor = TagEditor()
+        editor.show_track(Song(file_path="/nowhere/a.mp3", tags=Tags(title="A")))
+        with patch.object(QMessageBox, "warning") as warning:
+            editor._on_sync_vdj_to_file()
+            editor._on_sync_file_to_vdj()
+            editor._on_file_tag_save()
+        assert warning.call_count == 3

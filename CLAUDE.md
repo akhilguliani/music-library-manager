@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1641 tests)
+pytest tests/ -v                    # Run all tests (1644 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -227,8 +227,8 @@ vdj_manager/
 - `SimpleWorker` for quick operations (backup, clean)
 - Analysis workers stream results via `result_ready = Signal(dict)` for real-time GUI updates
 - Analysis panel uses `ProgressWidget` for pause/resume/cancel controls on all 3 sub-tabs
-- Analysis and Workflow panels start every worker through `_launch(kind, ...)`; progress pause/resume/cancel are connected once and routed by `_control(kind, action)` to the current worker (never connect them per run)
-- `TagEditor` never touches the database: it emits `tags_edited(path, updates)`, `DatabasePanel._on_tags_edited` writes, and `_refresh_single_track` hands the stored song back to the editor
+- Analysis and Workflow panels start every worker through `_launch(kind, ...)` and share `ui/widgets/analysis_run.AnalysisRunMixin` (`_route_controls` connects pause/resume/cancel once and routes them to the current worker, never connect them per run; `_apply_result_to_db`; `_save_if_needed`, so tests patch `analysis_run.save_database`)
+- `TagEditor` never touches the database: it emits `tags_edited(path, updates, done_text)`, `DatabasePanel._on_tags_edited` writes and reports, and `_refresh_single_track` hands the stored song back with `set_stored()` (typed fields untouched)
 - Mood analysis: model selector (MTG-Jamendo 56-class CNN or heuristic), threshold, max tags controls
 - Online mood enrichment: Last.fm → MusicBrainz → local model fallback chain
 - `MoodBackend` protocol allows pluggable model backends (MTG-Jamendo, heuristic, future Music2Emo)

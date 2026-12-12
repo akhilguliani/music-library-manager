@@ -35,10 +35,10 @@ from vdj_manager.ui.saving import (
     has_energy,
     has_genre,
     ready_to_write,
-    save_database,
     tracks_to_overwrite,
 )
 from vdj_manager.ui.theme import ThemeManager
+from vdj_manager.ui.widgets.analysis_run import AnalysisRunMixin
 from vdj_manager.ui.widgets.empty_state import EmptyStateWidget
 from vdj_manager.ui.widgets.progress_widget import ProgressWidget
 from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable
@@ -63,7 +63,7 @@ class _Tab:
     finished: Callable[[dict], None]
 
 
-class AnalysisPanel(QWidget):
+class AnalysisPanel(AnalysisRunMixin, QWidget):
     """Panel for audio analysis operations.
 
     Provides sub-tabs for:
@@ -210,12 +210,7 @@ class AnalysisPanel(QWidget):
         }
         # Pause/resume/cancel go to whichever worker the tab is running.
         for kind, tab in self._tabs.items():
-            for signal, action in (
-                (tab.progress.pause_requested, "pause"),
-                (tab.progress.resume_requested, "resume"),
-                (tab.progress.cancel_requested, "cancel"),
-            ):
-                signal.connect(lambda k=kind, a=action: self._control(k, a))
+            self._route_controls(kind, tab.progress)
 
         content_layout.addWidget(self.sub_tabs)
         self._stacked.addWidget(content_widget)
@@ -712,12 +707,6 @@ class AnalysisPanel(QWidget):
         for button in tab.buttons:
             button.setEnabled(enabled)
 
-    def _control(self, kind: str, action: str) -> None:
-        """Pause, resume or cancel the worker of a sub-tab."""
-        worker = getattr(self, f"_{kind}_worker")
-        if worker is not None:
-            getattr(worker, action)()
-
     def _launch(self, kind: str, worker: Any, total: int, status: str) -> None:
         """Start ``worker`` for a sub-tab: lock its buttons and wire results,
         progress, notices and completion."""
@@ -756,28 +745,6 @@ class AnalysisPanel(QWidget):
         tab = self._tabs[kind]
         self._set_buttons(tab, True)
         tab.status.setText(f"Error: {error}")
-
-    @Slot(dict)
-    def _apply_result_to_db(self, result: dict) -> None:
-        """Apply a worker result's tag updates to the database.
-
-        Runs on the main thread (signal connection), so the database is
-        never mutated from a worker thread. Only memory changes here; the
-        save happens once, when the worker finishes.
-        """
-        tag_updates = result.get("tag_updates")
-        if not tag_updates or self._database is None:
-            return
-        self._database.update_song_tags(result["file_path"], **tag_updates)
-        self._unsaved_count += 1
-
-    def _save_if_needed(self) -> bool:
-        """Save database if there are pending changes. False if they stay unsaved."""
-        if self._unsaved_count > 0 and self._database is not None:
-            if not save_database(self, self._database):
-                return False
-            self._unsaved_count = 0
-        return True
 
     @staticmethod
     def _format_failure_summary(results: list[dict], failed_count: int) -> str:

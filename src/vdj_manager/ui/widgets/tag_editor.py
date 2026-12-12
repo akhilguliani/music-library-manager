@@ -200,12 +200,13 @@ class TagEditor(QGroupBox):
     """Edits the selected track's tags.
 
     Signals:
-        tags_edited: (file path, {XML attribute: value or None}) to write to
-            the database; the owner applies it and shows the track again.
+        tags_edited: (file path, {XML attribute: value or None}, what to
+            report once written) for the owner to apply to the database; it
+            answers with ``set_stored`` or ``show_track``.
         message: (text, status word) for the owner's status line.
     """
 
-    tags_edited = Signal(str, dict)
+    tags_edited = Signal(str, dict, str)
     message = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -301,6 +302,10 @@ class TagEditor(QGroupBox):
             return self._track.energy
         return getattr(self._track.tags, field, None)
 
+    def set_stored(self, track: Song) -> None:
+        """The current track as the database now has it; fields are left as typed."""
+        self._track = track
+
     def show_track(self, track: Song) -> None:
         """Show a track's tags in the fields."""
         self.setVisible(True)
@@ -347,8 +352,7 @@ class TagEditor(QGroupBox):
 
     def _edited(self, updates: dict[str, str | None], text: str) -> None:
         assert self._track is not None
-        self.tags_edited.emit(self._track.file_path, updates)
-        self.message.emit(text, "success")
+        self.tags_edited.emit(self._track.file_path, updates, text)
 
     # ------------------------------------------------------------------
     # File tags
@@ -419,7 +423,7 @@ class TagEditor(QGroupBox):
 
     def _on_file_tag_save(self) -> None:
         """Write the File Tags fields to the audio file."""
-        file_path = self._local_file()
+        file_path = self._local_file(quiet=False)
         if file_path is None:
             return
         if self._file_tags_path != file_path:
@@ -441,7 +445,7 @@ class TagEditor(QGroupBox):
 
     def _on_sync_vdj_to_file(self) -> None:
         """Overwrite the file's tags with the database values."""
-        file_path = self._local_file()
+        file_path = self._local_file(quiet=False)
         if file_path is None or not self._confirm(
             "Confirm Sync", "Overwrite file tags with VDJ database values?"
         ):
@@ -459,7 +463,7 @@ class TagEditor(QGroupBox):
 
     def _on_sync_file_to_vdj(self) -> None:
         """Overwrite the database tags with the file's values."""
-        file_path = self._local_file()
+        file_path = self._local_file(quiet=False)
         if file_path is None or not self._confirm(
             "Confirm Import", "Overwrite VDJ database tags with values from the audio file?"
         ):

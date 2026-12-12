@@ -780,6 +780,9 @@ Defects fixed:
   written.
 - Progress log box was unstyled (white box, light text in the dark theme).
 - Analysis status line now says when the final save failed.
+- Review pass: the two panels share `AnalysisRunMixin`; "VDJ -> File",
+  "File -> VDJ" and "Save to File" say so when the file is missing; an inline
+  table edit no longer resets what is typed in the editor.
 
 ## Commits
 
@@ -799,3 +802,12 @@ Defects fixed:
 | `07fac7b` | `/simplify` pass on the audit P0 fixes |
 | `d408495` | Audit P1: dead code and ignored `--all` flags removed |
 | `112973f` | Hashtags: `max_per_example` cap |
+| `c6ae8dc` | Backup retention: `plan_prune`/`prune`, `db prune-backups` |
+| `08da3de` | Backups pruned automatically after every backup |
+| `decc23f` | GUI analysis workers run through the shared batch runner |
+| `aed08cf` | GUI analysis reads `D:/` tracks from the local drive |
+| `95adb3e` | End-of-operation save writes the file off the main thread |
+| `8546c72` | GUI analyses ask before replacing energy/genre or adding mood tags |
+| `24efe37` | Accessibility and theme: contrast, focus outlines, keyboard control |
+| `2d9aa91` | Analysis panel: shared worker launch/finish |
+| `b730121` | Tag editor widget, shared Workflow launch, themed text boxes |

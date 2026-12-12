@@ -42,6 +42,9 @@ class StarRatingWidget(QWidget):
         self._rating = 0
         self._hover_rating = -1
         self._read_only = False
+        t = ThemeManager().theme
+        self._filled_style = (QColor(t.rating_filled), QPen(QColor(t.rating_filled_border), 1))
+        self._empty_style = (QColor(t.rating_empty), QPen(QColor(t.rating_empty_border), 1))
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -167,12 +170,8 @@ class StarRatingWidget(QWidget):
 
         polygon = QPolygonF(points)
 
-        t = ThemeManager().theme
-        if filled:
-            painter.setBrush(QColor(t.rating_filled))
-            painter.setPen(QPen(QColor(t.rating_filled_border), 1))
-        else:
-            painter.setBrush(QColor(t.rating_empty))
-            painter.setPen(QPen(QColor(t.rating_empty_border), 1))
+        brush, pen = self._filled_style if filled else self._empty_style
+        painter.setBrush(brush)
+        painter.setPen(pen)
 
         painter.drawPolygon(polygon)

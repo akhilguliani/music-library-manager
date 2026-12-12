@@ -37,10 +37,10 @@ from vdj_manager.ui.saving import (
     has_energy,
     has_genre,
     ready_to_write,
-    save_database,
     tracks_to_overwrite,
 )
 from vdj_manager.ui.theme import ThemeManager
+from vdj_manager.ui.widgets.analysis_run import AnalysisRunMixin
 from vdj_manager.ui.widgets.progress_widget import ProgressWidget
 from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable
 from vdj_manager.ui.workers.analysis_workers import EnergyWorker, GenreWorker, MoodWorker
@@ -48,7 +48,7 @@ from vdj_manager.ui.workers.analysis_workers import EnergyWorker, GenreWorker, M
 logger = logging.getLogger(__name__)
 
 
-class WorkflowPanel(QWidget):
+class WorkflowPanel(AnalysisRunMixin, QWidget):
     """Unified launcher for parallel energy, mood, genre, and normalization workflows.
 
     Allows the user to configure and launch multiple analysis operations
@@ -258,13 +258,7 @@ class WorkflowPanel(QWidget):
         )
         # Pause/resume/cancel go to whichever worker the operation is running.
         for kind in ("energy", "mood", "genre", "norm"):
-            progress = getattr(self, f"{kind}_progress")
-            for signal, action in (
-                (progress.pause_requested, "pause"),
-                (progress.resume_requested, "resume"),
-                (progress.cancel_requested, "cancel"),
-            ):
-                signal.connect(lambda k=kind, a=action: self._control(k, a))
+            self._route_controls(kind, getattr(self, f"{kind}_progress"))
 
         layout.addStretch()
 
@@ -290,12 +284,6 @@ class WorkflowPanel(QWidget):
 
     def _workers(self) -> list[Any]:
         return [self._energy_worker, self._mood_worker, self._genre_worker, self._norm_worker]
-
-    def _control(self, kind: str, action: str) -> None:
-        """Pause, resume or cancel the worker of one operation."""
-        worker = getattr(self, f"_{kind}_worker")
-        if worker is not None:
-            getattr(worker, action)()
 
     def _launch(self, kind: str, name: str, worker: Any, total: int) -> None:
         """Start an operation's worker and wire its results, progress and completion."""
@@ -406,7 +394,9 @@ class WorkflowPanel(QWidget):
             mood_tracks = self._get_metadata_eligible_tracks()
             chosen_tracks["mood"] = mood_tracks if confirm_mood_tags(self, mood_tracks) else []
         if "genre" in checked:
-            chosen = tracks_to_overwrite(self, "a genre", self._get_genre_tracks(), has_genre)
+            chosen = tracks_to_overwrite(
+                self, "a genre", self._get_metadata_eligible_tracks(), has_genre
+            )
             if chosen is None:
                 return
             chosen_tracks["genre"] = chosen
@@ -506,15 +496,6 @@ class WorkflowPanel(QWidget):
             max_workers=self.norm_workers_spin.value(),
         )
         self._launch("norm", "Normalization", worker, len(file_paths))
-
-    @Slot(dict)
-    def _apply_result_to_db(self, result: dict) -> None:
-        """Apply tag updates from a worker result to the database."""
-        tag_updates = result.get("tag_updates")
-        if not tag_updates or self._database is None:
-            return
-        self._database.update_song_tags(result["file_path"], **tag_updates)
-        self._unsaved_count += 1
 
     def _on_analysis_result(
         self,
@@ -684,18 +665,6 @@ class WorkflowPanel(QWidget):
                 "All operations complete" if saved else "Finished, but the database was NOT saved"
             )
             self.database_changed.emit()
-
-    def _save_if_needed(self) -> bool:
-        """Save database if there are pending changes. False if they stay unsaved."""
-        if self._unsaved_count > 0 and self._database is not None:
-            if not save_database(self, self._database):
-                return False
-            self._unsaved_count = 0
-        return True
-
-    def _get_genre_tracks(self) -> list[Song]:
-        """Get tracks eligible for genre detection."""
-        return self._get_metadata_eligible_tracks()
 
     def _on_cancel_all_clicked(self) -> None:
         """Cancel all running workers."""
