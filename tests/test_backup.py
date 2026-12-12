@@ -3,9 +3,11 @@
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from unittest.mock import patch
 
 import pytest
 
+from vdj_manager.config import BACKUP_RETENTION
 from vdj_manager.core.backup import BackupManager
 
 
@@ -82,21 +84,51 @@ class TestBackupManager:
         mgr = BackupManager(backup_dir=temp_backup_dir)
         assert mgr.get_latest_backup() is None
 
-    def test_cleanup_old_backups(self, temp_backup_dir, sample_db_file):
-        """Test cleaning up old backups."""
+    def _make(self, directory, name):
+        path = directory / name
+        path.write_text("<x/>")
+        return path
+
+    def test_prune_keeps_recent_daily_and_monthly(self, temp_backup_dir):
+        """Newest N, then one per day, then one per month, per database."""
         mgr = BackupManager(backup_dir=temp_backup_dir)
-
-        # Create 5 backups
-        for i in range(5):
-            mgr.create_backup(sample_db_file, label=f"backup_{i}")
-
+        now = datetime(2026, 12, 12, 12, 0, 0)
+        names = [
+            "database_mynvme_pre_a_20261212_100000.xml",  # recent 1
+            "database_mynvme_pre_b_20261212_090000.xml",  # recent 2
+            "database_mynvme_pre_c_20261212_080000.xml",  # same day: removed
+            "database_mynvme_pre_d_20261211_090000.xml",  # newest of its day
+            "database_mynvme_pre_e_20261211_080000.xml",  # removed
+            "database_mynvme_pre_f_20260915_090000.xml",  # newest of September
+            "database_mynvme_pre_g_20260901_090000.xml",  # removed
+            "database_local_pre_h_20260101_090000.xml",  # other database: recent
+        ]
+        for name in names:
+            self._make(temp_backup_dir, name)
+        with patch.dict(BACKUP_RETENTION, {"keep_recent": 2, "daily_days": 30}):
+            plan = mgr.plan_prune(now)
+            assert sorted(p.name.split("_")[3] for p in plan) == ["c", "e", "g"]
+            assert len(mgr.list_backups()) == 8  # the plan deletes nothing
+            assert mgr.prune(now) == plan
         assert len(mgr.list_backups()) == 5
 
-        # Keep only 2
-        removed = mgr.cleanup_old_backups(keep_count=2)
+    def test_prune_ignores_folder_backups(self, temp_backup_dir):
+        mgr = BackupManager(backup_dir=temp_backup_dir)
+        (temp_backup_dir / "folders_mynvme_20200101_000000").mkdir()
+        with patch.dict(BACKUP_RETENTION, {"keep_recent": 0}):
+            assert mgr.prune() == []
+        assert (temp_backup_dir / "folders_mynvme_20200101_000000").is_dir()
 
-        assert removed == 3
-        assert len(mgr.list_backups()) == 2
+    def test_backup_prunes_only_when_auto_is_on(self, temp_backup_dir, sample_db_file):
+        mgr = BackupManager(backup_dir=temp_backup_dir)
+        old = self._make(temp_backup_dir, "database_unknown_pre_x_20200105_000000.xml")
+        older = self._make(temp_backup_dir, "database_unknown_pre_y_20200101_000000.xml")
+        with patch.dict(BACKUP_RETENTION, {"keep_recent": 1}):
+            mgr.create_backup(sample_db_file)
+            assert older.exists()
+            with patch.dict(BACKUP_RETENTION, {"auto": True}):
+                mgr.create_backup(sample_db_file, label="again")
+        assert old.exists() and not older.exists()
 
     def test_total_backup_size(self, temp_backup_dir, sample_db_file):
         """Test calculating total backup size."""
@@ -151,3 +183,23 @@ class TestBackupManager:
         assert (
             second_mtime > first_mtime
         ), f"Second backup mtime ({second_mtime}) should be > first backup mtime ({first_mtime})"
+
+
+def test_prune_backups_command_previews_then_deletes(temp_backup_dir):
+    from click.testing import CliRunner
+
+    from vdj_manager.cli import cli
+
+    for day in (1, 2, 3):
+        (temp_backup_dir / f"database_local_pre_x_2020010{day}_000000.xml").write_text("<x/>")
+    manager = BackupManager(backup_dir=temp_backup_dir)
+    with (
+        patch("vdj_manager.cli.BackupManager", return_value=manager),
+        patch.dict(BACKUP_RETENTION, {"keep_recent": 1}),
+    ):
+        preview = CliRunner().invoke(cli, ["db", "prune-backups"])
+        assert "Would delete 2 backups" in preview.output
+        assert len(manager.list_backups()) == 3
+        applied = CliRunner().invoke(cli, ["db", "prune-backups", "--apply"])
+    assert "Deleted 2 backups" in applied.output
+    assert [p.name for p in manager.list_backups()] == ["database_local_pre_x_20200103_000000.xml"]

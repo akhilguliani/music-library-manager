@@ -50,6 +50,22 @@ Options:
 vdj-manager db backup --both -l "before_cleanup"
 ```
 
+### `db prune-backups`
+
+Delete old database backups. Previews by default.
+
+```bash
+vdj-manager db prune-backups [OPTIONS]
+
+Options:
+  --apply       Delete the listed backups
+```
+
+Per database it keeps the newest 10 backups, the newest of each day for the
+last 30 days, and the newest of each month before that
+(`config.BACKUP_RETENTION`). Folder backups are not touched. Set
+`BACKUP_RETENTION["auto"]` to prune after every backup.
+
 ### `db validate`
 
 Check file existence and validate entries.

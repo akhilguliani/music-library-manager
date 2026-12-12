@@ -139,6 +139,36 @@ def db_status(db_choice: str, check_files: bool):
         console.print(table)
 
 
+@db.command("prune-backups")
+@click.option("--apply", "apply_", is_flag=True, help="Delete the listed backups")
+def db_prune_backups(apply_: bool):
+    """Delete old database backups (preview by default).
+
+    Per database, keeps the newest backups, the newest of each day for the
+    last weeks and the newest of each month before that
+    (config.BACKUP_RETENTION). Folder backups are not touched.
+    """
+    backup_mgr = BackupManager()
+    remove = backup_mgr.plan_prune()
+    kept = len(backup_mgr.list_backups()) - len(remove)
+    if not remove:
+        console.print(f"Nothing to prune ({kept} backups kept)")
+        return
+    size = sum(p.stat().st_size for p in remove)
+    for path in remove:
+        console.print(f"  [dim]{path.name}[/dim]")
+    if not apply_:
+        console.print(
+            f"Would delete {len(remove)} backups ({format_size(size)}), keep {kept}"
+            " - run with --apply to delete"
+        )
+        return
+    backup_mgr.prune()
+    console.print(
+        f"[green]✓[/green] Deleted {len(remove)} backups ({format_size(size)}), kept {kept}"
+    )
+
+
 @db.command("backup")
 @click.option("--local", "db_choice", flag_value="local", help="Backup local database")
 @click.option("--mynvme", "db_choice", flag_value="mynvme", help="Backup MyNVMe database")

@@ -8,6 +8,11 @@ from pathlib import Path
 LOCAL_VDJ_DB = Path.home() / "Library/Application Support/VirtualDJ/database.xml"
 MYNVME_VDJ_DB = Path("/Volumes/MyNVMe/VirtualDJ/database.xml")
 BACKUP_DIR = Path.home() / ".vdj_manager/backups"
+# Which database backups ``BackupManager.prune`` keeps, per database: the
+# newest ``keep_recent``, the newest of each day for ``daily_days`` days, and
+# the newest of each month before that. ``auto``: prune after every backup
+# (off: only ``vdj-manager db prune-backups --apply`` deletes anything).
+BACKUP_RETENTION: dict = {"keep_recent": 10, "daily_days": 30, "auto": False}
 CHECKPOINT_DIR = Path.home() / ".vdj_manager/checkpoints"
 LOG_DIR = Path.home() / ".vdj_manager/logs"
 SERATO_LOCAL = Path.home() / "Music/_Serato_"

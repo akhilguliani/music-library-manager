@@ -1,10 +1,26 @@
 """Backup management for VDJ databases."""
 
+import logging
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
 
-from ..config import BACKUP_DIR
+from ..config import BACKUP_DIR, BACKUP_RETENTION
+
+logger = logging.getLogger(__name__)
+_STAMP = re.compile(r"_(\d{8}_\d{6})$")
+
+
+def _backup_time(path: Path) -> datetime:
+    """When a backup was made: the stamp in its name, else its mtime."""
+    match = _STAMP.search(path.stem)
+    if match:
+        try:
+            return datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(path.stat().st_mtime)
 
 
 class BackupManager:
@@ -49,6 +65,15 @@ class BackupManager:
         # Update mtime to current time so backups sort correctly by creation order
         # (copy2 preserves source mtime, which breaks sorting when creating multiple backups)
         backup_path.touch()
+
+        if BACKUP_RETENTION["auto"]:
+            try:
+                removed = self.prune()
+            except OSError as e:
+                logger.warning("Backup pruning failed: %s", e)
+            else:
+                if removed:
+                    logger.info("Pruned %d old backups", len(removed))
 
         return backup_path
 
@@ -96,26 +121,37 @@ class BackupManager:
 
         shutil.copy2(backup_path, target_path)
 
-    def cleanup_old_backups(self, keep_count: int = 10, source: str | None = None) -> int:
-        """Remove old backups, keeping the most recent ones.
+    def plan_prune(self, now: datetime | None = None) -> list[Path]:
+        """Backups the retention policy (``config.BACKUP_RETENTION``) would
+        delete, oldest last. Per database (local, mynvme, ...) it keeps the
+        newest ``keep_recent``, the newest of each day for ``daily_days``
+        days, and the newest of each month before that."""
+        now = now or datetime.now()
+        keep_recent = BACKUP_RETENTION["keep_recent"]
+        daily_days = BACKUP_RETENTION["daily_days"]
+        by_source: dict[str, list[tuple[datetime, Path]]] = {}
+        for path in self.backup_dir.glob("*.xml"):
+            parts = path.stem.split("_")
+            source = parts[1] if len(parts) > 1 else "unknown"
+            by_source.setdefault(source, []).append((_backup_time(path), path))
+        remove = []
+        for backups in by_source.values():
+            backups.sort(reverse=True)
+            seen: set[tuple[int, ...]] = set()
+            for i, (made, path) in enumerate(backups):
+                recent_day = (now - made).days <= daily_days
+                slot = (made.year, made.month, made.day) if recent_day else (made.year, made.month)
+                if i >= keep_recent and slot in seen:
+                    remove.append((made, path))
+                seen.add(slot)
+        return [path for _, path in sorted(remove, reverse=True)]
 
-        Args:
-            keep_count: Number of backups to keep
-            source: Filter by source label ('local', 'mynvme', etc.)
-
-        Returns:
-            Number of backups removed
-        """
-        backups = self.list_backups(source)
-
-        if len(backups) <= keep_count:
-            return 0
-
-        to_remove = backups[keep_count:]
-        for backup in to_remove:
-            backup.unlink()
-
-        return len(to_remove)
+    def prune(self, now: datetime | None = None) -> list[Path]:
+        """Delete what :meth:`plan_prune` lists; returns the deleted paths."""
+        removed = self.plan_prune(now)
+        for path in removed:
+            path.unlink()
+        return removed
 
     def get_backup_info(self, backup_path: Path) -> dict:
         """Get information about a backup file.

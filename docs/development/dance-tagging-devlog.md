@@ -653,6 +653,29 @@ The Recall column now reads 0-22%: with the caps, most of a tag's reach is
 the model's best guesses, not a recovery of held-out hand tags. The Labeling
 tab's suggestion queue is the way to grow a tag.
 
+## Backup retention + refit previews (2026-12-12)
+
+**Retention.** `BackupManager.plan_prune()` / `prune()` and
+`vdj-manager db prune-backups [--apply]`. Per database: newest 10, newest of
+each day for 30 days, newest of each month before that
+(`config.BACKUP_RETENTION`). `auto` is off: nothing is deleted unless the
+command runs with `--apply`. Preview on the real folder: 109 of 132 database
+backups (1.9 GB) would go, 62 of them `pre_remap`; every pre-tagging backup
+since 2026-11-29 stays. Folder backups are not touched.
+
+**Refit previews (nothing applied).**
+
+| Model | Would change | What changes |
+|---|---|---|
+| style-v2 | 273 (1.8%) | model-decided tracks only; no label-decided track moves |
+| energy-v2 (spread, overwrite) | 589 (3.9%) | 586 by one level, 3 by two |
+| elements-v3 | 3,100 (20%) | 2,038 primary element, 736 secondary, 326 tier |
+
+Elements: refitting *without* the 62 Labeling answers changes 0 tracks, so
+grouped folds do not move the output; the whole diff is the answers (26 wind,
+16 fire, 10 earth, 9 water, 1 none). Seed agreement 68% -> 72% (wind 65 -> 77,
+water 53 -> 46). 62 answers on 600 seeds move a fifth of the library.
+
 ## Commits
 
 | Commit | Summary |
