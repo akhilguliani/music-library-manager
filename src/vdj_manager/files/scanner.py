@@ -104,27 +104,3 @@ class DirectoryScanner:
                 new_files.append(file_info)
 
         return new_files
-
-    def find_orphaned_files(
-        self,
-        directory: Path,
-        database_paths: set[str],
-        recursive: bool = True,
-    ) -> list[Path]:
-        """Find files on disk not in the database.
-
-        Args:
-            directory: Directory to scan
-            database_paths: Set of file paths in database
-            recursive: Whether to scan subdirectories
-
-        Returns:
-            List of paths to orphaned files
-        """
-        orphaned = []
-
-        for path in self.scan_directory(directory, recursive):
-            if str(path) not in database_paths:
-                orphaned.append(path)
-
-        return orphaned

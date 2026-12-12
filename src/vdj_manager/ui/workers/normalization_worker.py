@@ -265,12 +265,6 @@ class NormalizationWorker(PausableWorker):
             self.error.emit(f"Failed to save checkpoint: {e}")
 
 
-class MeasureWorker(NormalizationWorker):
-    """Worker for measuring loudness only (non-destructive)."""
-
-    pass  # Same implementation as NormalizationWorker
-
-
 class ApplyNormalizationWorker(PausableWorker):
     """Worker for applying normalization with parallel processing.
 

@@ -108,7 +108,7 @@ vdj-manager db status --both
 vdj-manager db validate --mynvme
 
 # 2. Export to Serato (if using Serato as backup)
-vdj-manager export serato --all --mynvme
+vdj-manager export serato --mynvme
 ```
 
 ### Normalizing New Music

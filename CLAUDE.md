@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1621 tests)
+pytest tests/ -v                    # Run all tests (1583 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -84,7 +84,7 @@ vdj_manager/
 │   └── album_art.py    # Album art extraction via mutagen
 └── ui/                 # PySide6 desktop application
     ├── workers/        # QThread-based workers with pause/resume
-    │   ├── base_worker.py         # PausableWorker, SimpleWorker, ProgressSimpleWorker
+    │   ├── base_worker.py         # PausableWorker, SimpleWorker
     │   ├── normalization_worker.py # Measure & apply loudness normalization
     │   ├── database_worker.py     # Load, backup, validate, clean workers
     │   ├── file_workers.py        # Scan, import, remove, remap, duplicate workers
@@ -221,7 +221,7 @@ vdj_manager/
 - Database, Normalization, Files, Analysis, Export, Player, Workflow, Labeling (Ctrl+1..8)
 - `PausableWorker` for long operations with pause/resume (QMutex/QWaitCondition)
 - `PausableAnalysisWorker` for analysis workers with pause/resume/cancel and ProcessPoolExecutor batching
-- `SimpleWorker`/`ProgressSimpleWorker` for quick operations (backup, clean)
+- `SimpleWorker` for quick operations (backup, clean)
 - Analysis workers stream results via `result_ready = Signal(dict)` for real-time GUI updates
 - Analysis panel uses `ProgressWidget` for pause/resume/cancel controls on all 3 sub-tabs
 - Mood analysis: model selector (MTG-Jamendo 56-class CNN or heuristic), threshold, max tags controls

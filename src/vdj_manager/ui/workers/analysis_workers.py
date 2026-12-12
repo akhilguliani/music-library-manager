@@ -35,7 +35,6 @@ _SAVE_INTERVAL = 25
 _process_cache: dict = {}
 
 # Re-exported for existing callers/tests; implementation lives in analysis.
-_suppress_stderr = suppress_stderr
 
 
 def _analyze_energy_single(file_path: str, cache_db_path: str | None = None) -> dict:
@@ -71,7 +70,7 @@ def _analyze_energy_single(file_path: str, cache_db_path: str | None = None) -> 
             _process_cache["energy_analyzer"] = EnergyAnalyzer()
         analyzer = _process_cache["energy_analyzer"]
 
-        with _suppress_stderr():
+        with suppress_stderr():
             energy = analyzer.analyze(file_path)
         if energy is not None:
             if cache is not None:
@@ -161,7 +160,7 @@ def _analyze_mood_single(
             _process_cache[backend_key] = get_backend(MoodModel(model_name))
         backend = _process_cache[backend_key]
 
-        with _suppress_stderr():
+        with suppress_stderr():
             mood_tags = backend.get_mood_tags(file_path, threshold, max_tags)
         if mood_tags:
             mood_str = ", ".join(mood_tags)
@@ -183,7 +182,7 @@ def _analyze_mood_single(
                 _process_cache[fallback_key] = get_backend(MoodModel(fallback_name))
             fallback = _process_cache[fallback_key]
             if fallback.is_available:
-                with _suppress_stderr():
+                with suppress_stderr():
                     mood_tags = fallback.get_mood_tags(file_path, threshold, max_tags)
                 if mood_tags:
                     mood_str = ", ".join(mood_tags)

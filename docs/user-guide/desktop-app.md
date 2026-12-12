@@ -207,7 +207,7 @@ ui/
 │   ├── progress_widget.py     # Progress + pause/resume
 │   └── results_table.py       # ConfigurableResultsTable with dynamic columns
 ├── workers/
-│   ├── base_worker.py         # PausableWorker, SimpleWorker, ProgressSimpleWorker
+│   ├── base_worker.py         # PausableWorker, SimpleWorker
 │   ├── database_worker.py     # Load, backup, validate, clean workers
 │   ├── normalization_worker.py # Parallel measurement with caching
 │   ├── file_workers.py        # Scan, import, remove, remap, duplicate workers

@@ -224,44 +224,6 @@ class NormalizationProcessor:
             return None
         return round(self.target_lufs - current_lufs, 2)
 
-    def normalize_file(
-        self,
-        file_path: str,
-        output_path: str | None = None,
-        backup: bool = True,
-    ) -> bool:
-        """Normalize a file to target loudness (destructive).
-
-        Args:
-            file_path: Path to audio file
-            output_path: Optional output path (default: overwrite original)
-            backup: Whether to create backup before overwriting
-
-        Returns:
-            True if successful
-        """
-        result = _normalize_single_file((file_path, self.target_lufs, self.ffmpeg_path, backup))
-        return result.success
-
-    def calculate_vdj_volume(self, file_path: str) -> float | None:
-        """Calculate VDJ Volume field value for non-destructive normalization.
-
-        VDJ Volume is a multiplier where 1.0 = no change.
-        Values > 1.0 increase volume, < 1.0 decrease volume.
-
-        Args:
-            file_path: Path to audio file
-
-        Returns:
-            VDJ Volume value, or None on error
-        """
-        gain_db = self.calculate_gain(file_path)
-        if gain_db is None:
-            return None
-
-        linear_gain = 10 ** (gain_db / 20)
-        return round(linear_gain, 4)
-
     def measure_batch_parallel(
         self,
         file_paths: list[str],
@@ -360,45 +322,3 @@ class NormalizationProcessor:
             self.measure_batch_parallel(file_paths, callback=result_callback)
 
         return results_dict
-
-    def analyze_library(self, file_paths: list[str]) -> dict:
-        """Analyze loudness distribution of a library using parallel processing.
-
-        Args:
-            file_paths: List of file paths
-
-        Returns:
-            Dict with statistics
-        """
-        results = self.measure_batch_parallel(file_paths)
-
-        successful = [r for r in results if r.success and r.current_lufs is not None]
-
-        if not successful:
-            return {"error": "No files could be measured"}
-
-        # current_lufs and gain_db are guaranteed non-None by the filter above
-        lufs_values: list[float] = [r.current_lufs for r in successful]  # type: ignore[misc]
-        gains_needed: list[float] = [r.gain_db for r in successful]  # type: ignore[misc]
-
-        import statistics
-
-        return {
-            "count": len(successful),
-            "failed": len(results) - len(successful),
-            "target": self.target_lufs,
-            "workers": self.max_workers,
-            "current": {
-                "mean": round(statistics.mean(lufs_values), 1),
-                "median": round(statistics.median(lufs_values), 1),
-                "min": round(min(lufs_values), 1),
-                "max": round(max(lufs_values), 1),
-                "stdev": round(statistics.stdev(lufs_values), 1) if len(lufs_values) > 1 else 0,
-            },
-            "gains": {
-                "mean": round(statistics.mean(gains_needed), 1),
-                "min": round(min(gains_needed), 1),
-                "max": round(max(gains_needed), 1),
-            },
-            "needs_adjustment": sum(1 for g in gains_needed if abs(g) > 1.0),
-        }

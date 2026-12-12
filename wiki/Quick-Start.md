@@ -88,10 +88,10 @@ Classify tracks with AI mood tags:
 
 ```bash
 # Analyze all tracks with MTG-Jamendo (56-class CNN)
-vdj-manager analyze mood --all
+vdj-manager analyze mood
 
 # Use heuristic backend with lower threshold
-vdj-manager analyze mood --all --model heuristic --threshold 0.05
+vdj-manager analyze mood --model heuristic --threshold 0.05
 ```
 
 ### Step 8: Measure Loudness
@@ -132,7 +132,7 @@ vdj-manager db status --both
 vdj-manager db validate --mynvme
 
 # 2. Export to Serato (if using Serato as backup)
-vdj-manager export serato --all --mynvme
+vdj-manager export serato --mynvme
 ```
 
 ### Normalizing New Music

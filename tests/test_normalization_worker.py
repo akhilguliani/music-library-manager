@@ -18,7 +18,6 @@ from vdj_manager.normalize.processor import NormalizationResult
 from vdj_manager.ui.models.task_state import TaskState, TaskStatus, TaskType
 from vdj_manager.ui.state.checkpoint_manager import CheckpointManager
 from vdj_manager.ui.workers.normalization_worker import (
-    MeasureWorker,
     NormalizationWorker,
 )
 
@@ -354,14 +353,6 @@ class TestNormalizationWorker:
             loaded = checkpoint_manager.load(task_state.task_id)
             assert loaded is not None
             assert loaded.status == TaskStatus.CANCELLED
-
-
-class TestMeasureWorker:
-    """Tests for MeasureWorker (alias for NormalizationWorker)."""
-
-    def test_measure_worker_is_normalization_worker(self):
-        """Test MeasureWorker is same as NormalizationWorker."""
-        assert issubclass(MeasureWorker, NormalizationWorker)
 
 
 class TestWorkerEdgeCases:

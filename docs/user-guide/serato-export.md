@@ -5,7 +5,7 @@ VDJ Manager can export your VirtualDJ library to Serato DJ format.
 ## CLI Commands
 
 ```bash
-vdj-manager export serato --all              # Export all tracks
+vdj-manager export serato              # Export all tracks
 vdj-manager export serato --playlist "My Set" # Export specific playlist
 vdj-manager export serato --cues-only        # Export cue points only
 ```

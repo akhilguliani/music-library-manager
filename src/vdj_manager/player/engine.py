@@ -245,12 +245,6 @@ class PlaybackEngine:
                 self._position_s = position_s
                 self._fire_position_callbacks()
 
-    def seek_relative(self, delta_s: float) -> None:
-        """Seek relative to current position."""
-        with self._lock:
-            pos = self._position_s
-        self.seek(pos + delta_s)
-
     # --- Volume / speed ---
 
     def set_volume(self, vol: int) -> None:

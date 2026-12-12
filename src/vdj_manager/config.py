@@ -497,11 +497,6 @@ class Config:
             return self.mynvme_db
         return self.local_db
 
-    def ensure_backup_dir(self) -> Path:
-        """Create backup directory if it doesn't exist."""
-        self.backup_dir.mkdir(parents=True, exist_ok=True)
-        return self.backup_dir
-
 
 def setup_logging(verbose: bool = False) -> None:
     """Configure centralized logging with console and file handlers.

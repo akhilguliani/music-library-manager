@@ -324,7 +324,6 @@ Analyze tracks for energy levels.
 vdj-manager analyze energy [OPTIONS]
 
 Options:
-  --all         Analyze all tracks
   --untagged    Only tracks without energy tags
   --dry-run     Preview without tagging
   --local       Use local database
@@ -339,7 +338,6 @@ Tag tracks with mood/emotion using multi-label classification. Supports MTG-Jame
 vdj-manager analyze mood [OPTIONS]
 
 Options:
-  --all             Analyze all tracks
   --untagged        Only tracks without mood tags
   --update-unknown  Re-analyze tracks with #unknown mood
   --online/--no-online  Enable online mood lookup (default: on)
@@ -355,10 +353,10 @@ Options:
 **Examples:**
 ```bash
 # Analyze all tracks with MTG-Jamendo (default)
-vdj-manager analyze mood --all
+vdj-manager analyze mood
 
 # Use heuristic backend with lower threshold
-vdj-manager analyze mood --all --model heuristic --threshold 0.05
+vdj-manager analyze mood --model heuristic --threshold 0.05
 
 # Re-analyze unknown tracks with online lookup
 vdj-manager analyze mood --update-unknown --online
@@ -423,7 +421,6 @@ Measure current loudness levels using parallel processing.
 vdj-manager normalize measure [OPTIONS]
 
 Options:
-  --all                 Measure all tracks
   --export PATH         Export results to CSV
   -w, --workers INT     Number of parallel workers
   -n, --limit INT       Limit number of tracks
@@ -491,7 +488,6 @@ Export library to Serato format.
 vdj-manager export serato [OPTIONS]
 
 Options:
-  --all             Export entire library
   --playlist NAME   Export specific playlist
   --cues-only       Only export cue points/beatgrid
   --dry-run         Preview without exporting
@@ -502,11 +498,11 @@ Options:
 **Examples:**
 ```bash
 # Export all tracks
-vdj-manager export serato --all
+vdj-manager export serato
 
 # Export specific playlist
 vdj-manager export serato --playlist "Zoukland May"
 
 # Preview only
-vdj-manager export serato --all --dry-run
+vdj-manager export serato --dry-run
 ```

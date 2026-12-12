@@ -74,7 +74,6 @@ tests/
 ├── test_normalization_panel.py       # Normalization UI panel tests
 ├── test_normalization_panel_enhanced.py # Enhanced normalization tests
 ├── test_normalization_worker.py      # Worker thread tests
-├── test_operation_panel.py           # Operation panel tests
 ├── test_path_remapper.py             # Path conversion tests
 ├── test_pausable_worker.py           # Base worker tests
 ├── test_performance_fixes.py         # Performance optimization tests (39 tests)

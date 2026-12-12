@@ -368,34 +368,3 @@ class SeratoExporter:
             Path to created crate file
         """
         return self.crate_writer.write_crate(name, file_paths)
-
-    def export_playlist(self, name: str, songs: list[Song]) -> tuple[int, Path]:
-        """Export a playlist as a Serato crate.
-
-        Args:
-            name: Playlist/crate name
-            songs: List of VDJ Song objects
-
-        Returns:
-            Tuple of (exported count, crate path)
-        """
-        exported = 0
-        file_paths = []
-
-        for song in songs:
-            if Path(song.file_path).exists():
-                if self.export_song(song):
-                    exported += 1
-                file_paths.append(song.file_path)
-
-        crate_path = self.create_crate(name, file_paths)
-
-        return exported, crate_path
-
-    def list_existing_crates(self) -> list[str]:
-        """List existing Serato crates.
-
-        Returns:
-            List of crate names
-        """
-        return self.crate_writer.list_crates()

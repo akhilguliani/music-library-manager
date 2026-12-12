@@ -662,21 +662,6 @@ class DatabasePanel(QWidget):
         source_index = self._map_to_source(indexes[0])
         return self.track_model.get_track(source_index.row())
 
-    def get_filtered_tracks(self) -> list[Song]:
-        """Get all tracks that match the current filter.
-
-        Returns:
-            List of filtered Song objects.
-        """
-        view_model = self._column_filter_model
-        tracks = []
-        for row in range(view_model.rowCount()):
-            source_index = self._map_to_source(view_model.index(row, 0))
-            track = self.track_model.get_track(source_index.row())
-            if track:
-                tracks.append(track)
-        return tracks
-
     def get_selected_tracks(self) -> list[Song]:
         """Get all currently selected tracks in visual (top-to-bottom) order.
 

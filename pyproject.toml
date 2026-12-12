@@ -49,9 +49,9 @@ dev = [
 mood = [
     "essentia-tensorflow>=2.1b6.dev1110",
 ]
-serato = [
-    "construct>=2.10.0",
-]
+# Serato export needs no extra packages; the extra is kept so that
+# documented install commands keep working.
+serato = []
 online = [
     "pylast>=5.0.0",
     "musicbrainzngs>=0.7.1",
@@ -102,7 +102,6 @@ module = [
     "librosa.*",
     "scipy.*",
     "soundfile.*",
-    "construct.*",
     "pylast.*",
     "musicbrainzngs.*",
     "vlc.*",

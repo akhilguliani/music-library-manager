@@ -345,7 +345,7 @@ VirtualDJ before `--apply`; the Folders directory is backed up first.
 Calculate energy levels (1-10) for tracks using audio features:
 
 ```bash
-vdj-manager analyze energy --all              # All tracks
+vdj-manager analyze energy              # All tracks
 vdj-manager analyze energy --untagged         # Only untagged tracks
 ```
 
@@ -356,7 +356,7 @@ Energy is calculated from tempo, RMS energy, and spectral centroid, then stored 
 Multi-label mood classification using AI models:
 
 ```bash
-vdj-manager analyze mood --all
+vdj-manager analyze mood
 ```
 
 Moods are stored in `Tags/@User2` as space-separated hashtags (e.g., "#happy #uplifting #summer").

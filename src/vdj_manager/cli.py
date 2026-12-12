@@ -1871,14 +1871,13 @@ def analyze_mik(
 
 
 @analyze.command("energy")
-@click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without energy")
 @click.option("--dry-run", is_flag=True, help="Show what would be analyzed")
 @click.option("--local", "db_choice", flag_value="local", help="Use local database")
 @click.option(
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
-def analyze_energy(analyze_all: bool, untagged: bool, dry_run: bool, db_choice: str):
+def analyze_energy(untagged: bool, dry_run: bool, db_choice: str):
     """Analyze tracks for energy levels."""
     # Import here to avoid slow import on CLI startup
     try:
@@ -1947,7 +1946,6 @@ def analyze_energy(analyze_all: bool, untagged: bool, dry_run: bool, db_choice: 
 
 
 @analyze.command("mood")
-@click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without mood tags")
 @click.option(
     "--update-unknown",
@@ -1974,7 +1972,6 @@ def analyze_energy(analyze_all: bool, untagged: bool, dry_run: bool, db_choice: 
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
 def analyze_mood(
-    analyze_all: bool,
     untagged: bool,
     update_unknown: bool,
     online: bool,
@@ -2405,7 +2402,6 @@ def normalize():
 
 
 @normalize.command("measure")
-@click.option("--all", "measure_all", is_flag=True, help="Measure all tracks")
 @click.option("--export", "export_csv", type=click.Path(), help="Export results to CSV")
 @click.option(
     "--workers",
@@ -2420,7 +2416,6 @@ def normalize():
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
 def normalize_measure(
-    measure_all: bool,
     export_csv: str | None,
     workers: int | None,
     limit: int | None,
@@ -2737,7 +2732,6 @@ def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | No
 
 
 @export.command("serato")
-@click.option("--all", "export_all", is_flag=True, help="Export entire library")
 @click.option("--playlist", help="Export specific playlist")
 @click.option("--cues-only", is_flag=True, help="Only export cue points/beatgrid")
 @click.option("--dry-run", is_flag=True, help="Preview what would be exported")
@@ -2746,7 +2740,6 @@ def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | No
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
 def export_serato(
-    export_all: bool,
     playlist: str | None,
     cues_only: bool,
     dry_run: bool,

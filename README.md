@@ -76,7 +76,7 @@ vdj-manager analyze import-mik --local
 vdj-manager normalize measure --workers 8 --export loudness.csv
 
 # Export to Serato
-vdj-manager export serato --all
+vdj-manager export serato
 ```
 
 ## CLI Commands
@@ -103,8 +103,8 @@ vdj-manager files duplicates [--by-hash]
 ### Audio Analysis
 
 ```bash
-vdj-manager analyze energy [--all|--untagged]
-vdj-manager analyze mood [--all]
+vdj-manager analyze energy [--untagged]
+vdj-manager analyze mood
 vdj-manager analyze import-mik
 vdj-manager tag set <file> <type> <value>
 ```
@@ -119,7 +119,7 @@ vdj-manager normalize apply TARGET [--destructive] [-w WORKERS]
 ### Export
 
 ```bash
-vdj-manager export serato [--all|--playlist NAME] [--cues-only]
+vdj-manager export serato [--playlist NAME] [--cues-only]
 ```
 
 ## Desktop Application

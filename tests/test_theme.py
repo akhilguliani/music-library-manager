@@ -1,8 +1,9 @@
 """Tests for the centralized theme module."""
 
+from dataclasses import replace
+
 from vdj_manager.ui.theme import (
     DARK_THEME,
-    LIGHT_THEME,
     ThemeColors,
     ThemeManager,
     _darken,
@@ -20,29 +21,6 @@ class TestThemeColors:
             value = getattr(DARK_THEME, field)
             assert isinstance(value, str), f"{field} should be a string"
             assert len(value) > 0, f"{field} should not be empty"
-
-    def test_light_theme_has_all_fields(self):
-        """LIGHT_THEME should have all color fields populated."""
-        for field in ThemeColors.__dataclass_fields__:
-            value = getattr(LIGHT_THEME, field)
-            assert isinstance(value, str), f"{field} should be a string"
-            assert len(value) > 0, f"{field} should not be empty"
-
-    def test_themes_have_different_values(self):
-        """Both themes should have distinct values for key UI colors."""
-        # Both are ThemeColors instances so they share the same fields by definition.
-        # Verify they actually differ in more than just primary colors.
-        differing = [
-            f
-            for f in ThemeColors.__dataclass_fields__
-            if getattr(DARK_THEME, f) != getattr(LIGHT_THEME, f)
-        ]
-        assert len(differing) > 5, "Themes should differ in many fields"
-
-    def test_dark_and_light_differ(self):
-        """Dark and light themes should have different primary colors."""
-        assert DARK_THEME.bg_primary != LIGHT_THEME.bg_primary
-        assert DARK_THEME.text_primary != LIGHT_THEME.text_primary
 
     def test_frozen(self):
         """ThemeColors should be immutable."""
@@ -71,8 +49,9 @@ class TestThemeManager:
         mgr = ThemeManager()
         original = mgr.theme
         try:
-            mgr.theme = LIGHT_THEME
-            assert mgr.theme is LIGHT_THEME
+            other = replace(DARK_THEME, bg_primary="#ffffff")
+            mgr.theme = other
+            assert mgr.theme is other
         finally:
             mgr.theme = original
 
@@ -154,12 +133,12 @@ class TestGenerateStylesheet:
         qss_dark = generate_stylesheet(DARK_THEME)
         assert qss_default == qss_dark
 
-    def test_light_theme_produces_different_qss(self):
-        """Light theme should produce different QSS than dark theme."""
-        dark_qss = generate_stylesheet(DARK_THEME)
-        light_qss = generate_stylesheet(LIGHT_THEME)
-        assert dark_qss != light_qss
-        assert LIGHT_THEME.bg_primary in light_qss
+    def test_another_theme_produces_different_qss(self):
+        """The stylesheet follows the theme it is given."""
+        other = replace(DARK_THEME, bg_primary="#fafafa")
+        qss = generate_stylesheet(other)
+        assert qss != generate_stylesheet(DARK_THEME)
+        assert "#fafafa" in qss
 
     def test_hover_and_pressed_states(self):
         """QSS should include hover and pressed pseudo-states."""

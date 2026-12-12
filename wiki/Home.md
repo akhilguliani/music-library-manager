@@ -73,10 +73,10 @@ vdj-manager files remap --apply --mynvme
 vdj-manager normalize measure --workers 8 --export loudness.csv
 
 # Analyze mood with AI
-vdj-manager analyze mood --all
+vdj-manager analyze mood
 
 # Export to Serato
-vdj-manager export serato --all
+vdj-manager export serato
 
 # Launch the desktop GUI
 vdj-manager-gui

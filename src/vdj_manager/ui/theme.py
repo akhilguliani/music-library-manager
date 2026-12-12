@@ -123,51 +123,6 @@ class ThemeColors:
 
 DARK_THEME = ThemeColors()
 
-LIGHT_THEME = ThemeColors(
-    bg_primary="#f5f5f5",
-    bg_secondary="#e8e8e8",
-    bg_tertiary="#dcdcdc",
-    bg_input="#ffffff",
-    bg_surface="#ffffff",
-    bg_surface_alt="#f0f0f0",
-    bg_hover="#e0e0e0",
-    bg_pressed="#d0d0d0",
-    bg_selected="#cce0ff",
-    text_primary="#1a1a1a",
-    text_secondary="#555555",
-    text_tertiary="#777777",
-    text_muted="#999999",
-    text_disabled="#bbbbbb",
-    border="#cccccc",
-    border_light="#dddddd",
-    border_focus="#4488cc",
-    accent="#2266bb",
-    accent_hover="#3377cc",
-    accent_pressed="#1155aa",
-    status_success="#2e7d32",
-    status_error="#c62828",
-    status_warning="#ef6c00",
-    status_info="#1565c0",
-    status_loading="#1565c0",
-    scrollbar_bg="#f0f0f0",
-    scrollbar_handle="#cccccc",
-    scrollbar_handle_hover="#bbbbbb",
-    tab_bg="#e8e8e8",
-    tab_selected="#f5f5f5",
-    tab_hover="#e0e0e0",
-    progress_bg="#e0e0e0",
-    progress_chunk="#2266bb",
-    player_bg="#f5f5f5",
-    player_button_bg="#e0e0e0",
-    player_button_hover="#d0d0d0",
-    waveform_bg="#e8e8e8",
-    waveform_played_top="#42a5f5",
-    waveform_played_bottom="#1976d2",
-    waveform_unplayed_top="#90caf9",
-    waveform_unplayed_bottom="#bbdefb",
-    waveform_playhead="#000000",
-)
-
 
 class ThemeManager:
     """Singleton that holds the active theme and provides color helpers."""

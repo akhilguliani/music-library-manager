@@ -192,24 +192,3 @@ class PathRemapper:
             path_part = normalized[2:]  # Remove "X:"
             return mac_base + path_part
         return normalized
-
-    def get_unmapped_prefixes(self, songs: Iterator[Song]) -> list[str]:
-        """Get Windows path prefixes that have no mapping.
-
-        Args:
-            songs: Iterator of Song objects
-
-        Returns:
-            List of unmapped prefixes
-        """
-        prefixes = self.detect_windows_prefixes(songs)
-        unmapped = []
-
-        for prefix in prefixes:
-            if not any(
-                prefix.startswith(win_prefix) or win_prefix.startswith(prefix)
-                for win_prefix in self.mappings
-            ):
-                unmapped.append(prefix)
-
-        return unmapped
