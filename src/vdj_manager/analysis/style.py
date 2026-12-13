@@ -173,7 +173,7 @@ def fit_style(
     train_paths = [p for p, c in found.items() if c is not None]
     classes = np.array([found[p] for p in train_paths], dtype=np.int64)
     counts = np.bincount(classes, minlength=len(STYLES))
-    if counts.min() < 2 * folds:
+    if int(np.min(counts)) < 2 * folds:
         raise ValueError(
             f"Need at least {2 * folds} labeled tracks per style, got "
             f"{dict(zip(STYLES, counts.tolist()))}"

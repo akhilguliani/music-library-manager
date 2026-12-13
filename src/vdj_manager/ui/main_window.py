@@ -1,7 +1,6 @@
 """Main window for VDJ Manager Desktop Application."""
 
 import logging
-from typing import Any
 
 from PySide6.QtCore import QCoreApplication, QDeadlineTimer, Qt, QThread, QTimer, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
@@ -16,6 +15,7 @@ from PySide6.QtWidgets import (
 
 logger = logging.getLogger(__name__)
 
+from vdj_manager.core.database import VDJDatabase
 from vdj_manager.player.bridge import PlaybackBridge
 from vdj_manager.player.engine import TrackInfo
 from vdj_manager.ui.navigation import (
@@ -51,10 +51,10 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("VDJ Manager")
         self.setMinimumSize(1000, 700)
 
-        self._database = None
+        self._database: VDJDatabase | None = None
         self._save_pending = False
         # Background write in progress: (worker, the database it snapshotted)
-        self._saving: tuple[DatabaseSaveWorker, Any] | None = None
+        self._saving: tuple[DatabaseSaveWorker, VDJDatabase] | None = None
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._flush_save)

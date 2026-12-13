@@ -50,8 +50,9 @@ def duplicate_groups(
     """
     n = len(embeddings)
     parent = np.arange(n)
-    rows = [i for i, e in enumerate(embeddings) if e is not None and np.any(e)]
-    dims = {len(embeddings[i]) for i in rows}  # type: ignore[arg-type]
+    present = [(i, e) for i, e in enumerate(embeddings) if e is not None and np.any(e)]
+    rows = [i for i, _ in present]
+    dims = {len(e) for _, e in present}
     if len(rows) < 2 or len(dims) != 1:
         return parent
 
@@ -61,7 +62,7 @@ def duplicate_groups(
             i = int(parent[i])
         return i
 
-    unit = np.stack([embeddings[i] for i in rows]).astype(np.float32)  # type: ignore[misc]
+    unit = np.stack([e for _, e in present]).astype(np.float32)
     unit /= np.linalg.norm(unit, axis=1, keepdims=True)
     for start in range(0, len(rows), _CHUNK):
         block = unit[start : start + _CHUNK] @ unit.T
@@ -96,7 +97,7 @@ def ridge_oof(
         group_of = np.arange(len(y))
     else:
         group_of = np.unique(groups, return_inverse=True)[1]
-    n_groups = int(group_of.max()) + 1 if len(y) else 0
+    n_groups = int(np.max(group_of)) + 1 if len(y) else 0
     order = np.random.default_rng(seed).permutation(n_groups)
     fold_of_group = np.empty(n_groups, dtype=int)
     fold_of_group[order] = np.arange(n_groups) % folds

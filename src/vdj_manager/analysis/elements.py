@@ -380,7 +380,7 @@ def fit_elements(
     train_paths = [p for p, c in found.items() if c is not None]
     classes = np.array([found[p] for p in train_paths], dtype=int)
     counts = np.bincount(classes[classes >= 0], minlength=len(ELEMENT_NAMES))
-    if counts.min() < 2 * folds:
+    if int(np.min(counts)) < 2 * folds:
         have = dict(zip(ELEMENT_NAMES, counts.tolist()))
         raise ValueError(f"Need at least {2 * folds} seed tracks per element, got {have}")
 
