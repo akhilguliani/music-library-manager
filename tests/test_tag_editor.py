@@ -129,3 +129,24 @@ class TestMissingFile:
             editor._on_sync_file_to_vdj()
             editor._on_file_tag_save()
         assert warning.call_count == 3
+
+
+class TestSelectionFeedsTheEditor:
+    def test_editor_shows_the_row_just_clicked(self, qapp):
+        """The handler read selectedRows() inside currentRowChanged, which
+        still held the previous row: the editor was always one track behind."""
+        panel = DatabasePanel()
+        panel._tracks = [
+            Song(file_path=f"/m/{name}.mp3", tags=Tags(title=name)) for name in ("a", "b", "c")
+        ]
+        panel.track_model.set_tracks(panel._tracks)
+        selected = []
+        panel.track_selected.connect(selected.append)
+
+        for row in (0, 2, 1):
+            panel.track_table.selectRow(row)
+            index = panel.track_table.currentIndex()
+            expected = panel.track_model.get_track(panel._map_to_source(index).row())
+            assert panel.tag_editor.track is expected
+            assert selected[-1] is expected
+        assert len({t.file_path for t in selected}) == 3

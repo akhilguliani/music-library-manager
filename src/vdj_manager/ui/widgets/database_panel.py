@@ -627,14 +627,17 @@ class DatabasePanel(QWidget):
         else:
             self.result_count_label.setText(f"{filtered} / {total} tracks")
 
-    @Slot()
-    def _on_track_selected(self) -> None:
-        """Handle track selection."""
-        indexes = self.track_table.selectionModel().selectedRows()
-        if not indexes:
+    @Slot(QModelIndex, QModelIndex)
+    def _on_track_selected(self, current: QModelIndex, _previous: QModelIndex) -> None:
+        """Show the track the cursor moved to.
+
+        ``currentRowChanged`` fires before the selection is updated, so the
+        row comes from ``current``; ``selectedRows()`` is still the old one.
+        """
+        if not current.isValid():
             return
 
-        source_index = self._map_to_source(indexes[0])
+        source_index = self._map_to_source(current)
         track = self.track_model.get_track(source_index.row())
         if track:
             self.tag_editor.show_track(track)
