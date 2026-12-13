@@ -177,6 +177,26 @@ class TestTaskState:
         assert restored.task_type == original.task_type
 
 
+class TestCompletedLookup:
+    """mark_completed looks a path up in a set kept beside the list."""
+
+    def test_a_path_is_listed_once(self):
+        state = TaskState(task_id="t", task_type=TaskType.MEASURE, pending_paths=["/a", "/b"])
+        state.mark_completed("/a")
+        state.mark_completed("/a")
+        assert state.completed_paths == ["/a"] and state.pending_paths == ["/b"]
+
+    def test_follows_a_list_loaded_or_changed_from_outside(self):
+        state = TaskState.from_json(
+            TaskState(task_id="t", task_type=TaskType.MEASURE, completed_paths=["/a"]).to_json()
+        )
+        state.mark_completed("/a")  # known from the checkpoint
+        state.completed_paths.append("/b")  # appended directly
+        state.mark_completed("/b")
+        state.mark_completed("/c")
+        assert state.completed_paths == ["/a", "/b", "/c"]
+
+
 class TestCheckpointManager:
     """Tests for CheckpointManager."""
 
@@ -402,3 +422,34 @@ class TestCheckpointManager:
         assert final.is_complete
         assert final.progress_percent == 100.0
         assert len(final.results) == 3
+
+
+class TestInterruptedWrite:
+    def test_a_failed_write_keeps_the_previous_checkpoint(self, tmp_path, monkeypatch):
+        """Quitting mid-save used to leave a half-written file, which loads as
+        no checkpoint at all."""
+        manager = CheckpointManager(tmp_path)
+        state = manager.create_task(TaskType.MEASURE, ["/a", "/b"])
+        manager.save(state)
+
+        def half_written(path, text, encoding=None):
+            with open(path, "w") as handle:
+                handle.write(text[:10])
+            raise OSError("killed")
+
+        state.mark_completed("/a")
+        monkeypatch.setattr(Path, "write_text", half_written)
+        with pytest.raises(OSError):
+            manager.save(state)
+        monkeypatch.undo()
+
+        assert manager.load(state.task_id).pending_paths == ["/a", "/b"]
+
+    def test_no_partial_file_is_left_or_listed(self, tmp_path):
+        manager = CheckpointManager(tmp_path)
+        state = manager.create_task(TaskType.MEASURE, ["/a"])
+        manager.save(state)
+        (tmp_path / "leftover.json.tmp").write_text("{")  # from a killed run
+
+        assert [p.name for p in tmp_path.glob("*.json")] == [f"{state.task_id}.json"]
+        assert [s.task_id for s in manager.list_checkpoints()] == [state.task_id]
