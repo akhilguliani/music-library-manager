@@ -1,6 +1,7 @@
 """File validation utilities."""
 
 import os
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,12 @@ def volume_root(path: str) -> str | None:
     if len(parts) > 2 and parts[1] == "Volumes" and parts[2]:
         return f"/Volumes/{parts[2]}"
     return None
+
+
+def music_volume(paths: list[str]) -> str | None:
+    """The ``/Volumes/<name>`` most of the paths are on, if any."""
+    roots = Counter(root for root in map(volume_root, paths) if root)
+    return roots.most_common(1)[0][0] if roots else None
 
 
 class FileValidator:

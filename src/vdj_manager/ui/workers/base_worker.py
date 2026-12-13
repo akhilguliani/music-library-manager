@@ -122,6 +122,15 @@ class PausableWorker(QThread):
         finally:
             self._mutex.unlock()
 
+    def _sleep(self, seconds: float) -> None:
+        """Sleep that returns at once on cancel."""
+        self._mutex.lock()
+        try:
+            if not self._is_cancelled:
+                self._pause_condition.wait(self._mutex, int(seconds * 1000))
+        finally:
+            self._mutex.unlock()
+
     def _check_cancelled(self) -> bool:
         """Check if cancelled without blocking.
 

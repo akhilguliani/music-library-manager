@@ -11,11 +11,11 @@ from PySide6.QtWidgets import QApplication
 from tests.test_batch_runner import InlinePool
 from vdj_manager.analysis import batch_runner
 from vdj_manager.core.models import Song, Tags
+from vdj_manager.files.validator import music_volume
 from vdj_manager.ui.workers import analysis_workers
 from vdj_manager.ui.workers.analysis_workers import (
     EnergyWorker,
     MoodWorker,
-    _music_volume,
 )
 
 
@@ -106,8 +106,8 @@ def test_tensorflow_mood_is_capped_like_the_cli(qapp):
 
 def test_music_volume_is_the_most_common_root():
     paths = ["/Volumes/A/x.mp3", "/Volumes/B/y.mp3", "/Volumes/B/z.mp3", "/Users/me/q.mp3"]
-    assert _music_volume(paths) == "/Volumes/B"
-    assert _music_volume(["/Users/me/q.mp3", "D:/Music/x.mp3"]) is None
+    assert music_volume(paths) == "/Volumes/B"
+    assert music_volume(["/Users/me/q.mp3", "D:/Music/x.mp3"]) is None
 
 
 def test_track_hit_by_a_dropout_is_run_again(qapp):

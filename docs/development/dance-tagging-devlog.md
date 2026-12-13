@@ -784,6 +784,24 @@ Defects fixed:
   "File -> VDJ" and "Save to File" say so when the file is missing; an inline
   table edit no longer resets what is typed in the editor.
 
+## Hands-on check and loudness workers (2026-12-12/13)
+
+First run of the GUI by hand after the audit work. Found and fixed:
+
+- Tag editor showed the previously selected track (`currentRowChanged` fires
+  before the selection model updates; the handler read `selectedRows()`).
+- Tab never left the track table (Qt tables move Tab cell to cell).
+- Waveform missing on every replay: the cache stored float32 peaks and read
+  them as float64. Old entries are treated as a miss.
+- Test runs wrote into the real `~/.vdj_manager/logs`; conftest redirects.
+
+Play Paths re-exported to MyNVMe after runs #7-#9 (15 lists rewritten).
+
+Loudness workers (measure, apply) now run through `batch_runner.run_tracks`:
+one pool per run instead of one per batch, crash isolation, drive-dropout
+retry, thermal guard, run messages in the progress widget. Checked on six
+real files with real worker processes.
+
 ## Commits
 
 | Commit | Summary |
@@ -811,3 +829,8 @@ Defects fixed:
 | `24efe37` | Accessibility and theme: contrast, focus outlines, keyboard control |
 | `2d9aa91` | Analysis panel: shared worker launch/finish |
 | `b730121` | Tag editor widget, shared Workflow launch, themed text boxes |
+| `45175e3` | Review pass on the panel refactors (`AnalysisRunMixin`) |
+| `7098d4b` | Tests log to a temp folder |
+| `087d2f3` | Tag editor shows the row just selected |
+| `e7674e8` | Tab key leaves tables |
+| `d254261` | Waveform cache dtype |

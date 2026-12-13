@@ -4,7 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -21,11 +21,10 @@ from vdj_manager.ui.workers.normalization_worker import (
     NormalizationWorker,
 )
 
-# Patch ProcessPoolExecutor → ThreadPoolExecutor so forked subprocesses
-# don't collide with Qt threads (causes bus errors on macOS).
+# Threads instead of processes, so the patched job functions are visible.
 _PATCH_POOL = patch(
-    "vdj_manager.ui.workers.normalization_worker.ProcessPoolExecutor",
-    ThreadPoolExecutor,
+    "vdj_manager.analysis.batch_runner.new_pool",
+    side_effect=ThreadPoolExecutor,
 )
 
 
@@ -171,22 +170,8 @@ class TestNormalizationWorker:
         assert result_dict["success"] is False
         assert result_dict["error"] == "Custom error"
 
-    @patch("vdj_manager.ui.workers.normalization_worker.NormalizationProcessor")
-    def test_worker_processes_items(self, mock_processor_cls, app, task_state, checkpoint_manager):
+    def test_worker_processes_items(self, app, task_state, checkpoint_manager):
         """Test worker processes all items."""
-        # Mock the processor
-        mock_processor = MagicMock()
-        mock_processor_cls.return_value = mock_processor
-
-        # Mock successful results
-        mock_processor.measure_batch_parallel.return_value = [
-            NormalizationResult(
-                file_path=task_state.pending_paths[0],
-                success=True,
-                current_lufs=-13.5,
-                gain_db=-0.5,
-            )
-        ]
 
         with _PATCH_POOL:
             worker = NormalizationWorker(
@@ -208,22 +193,8 @@ class TestNormalizationWorker:
             assert len(finished) == 1
             assert finished[0][0] is True  # success
 
-    @patch("vdj_manager.ui.workers.normalization_worker.NormalizationProcessor")
-    def test_worker_saves_checkpoints(
-        self, mock_processor_cls, app, task_state, checkpoint_manager
-    ):
+    def test_worker_saves_checkpoints(self, app, task_state, checkpoint_manager):
         """Test worker saves checkpoints after batches."""
-        mock_processor = MagicMock()
-        mock_processor_cls.return_value = mock_processor
-        mock_processor.measure_batch_parallel.return_value = [
-            NormalizationResult(
-                file_path="path",
-                success=True,
-                current_lufs=-14.0,
-                gain_db=0.0,
-            )
-        ]
-
         with _PATCH_POOL:
             worker = NormalizationWorker(
                 task_state,
@@ -249,12 +220,10 @@ class TestNormalizationWorker:
             assert loaded is not None
 
     @patch("vdj_manager.ui.workers.normalization_worker._measure_single_file")
-    @patch("vdj_manager.ui.workers.normalization_worker.NormalizationProcessor")
     def test_worker_handles_pause_and_resume(
-        self, mock_processor_cls, mock_measure_fn, app, task_state, checkpoint_manager
+        self, mock_measure_fn, app, task_state, checkpoint_manager
     ):
         """Test worker can be paused and resumed."""
-        mock_processor_cls.return_value = MagicMock()
 
         # Patch _measure_single_file to be slow enough for pause to take effect
         def slow_measure(args):
@@ -273,6 +242,7 @@ class TestNormalizationWorker:
                 task_state,
                 checkpoint_manager=checkpoint_manager,
                 batch_size=1,
+                max_workers=1,
             )
 
             results = []
@@ -294,8 +264,10 @@ class TestNormalizationWorker:
             time.sleep(0.3)
             app.processEvents()
 
-            # Should not have progressed much (maybe current item finished)
-            assert len(results) <= results_at_pause + 1
+            # Nothing new is started while paused; the files already running
+            # (two per worker process at most) are still reported.
+            assert len(results) <= results_at_pause + 2
+            assert len(results) < 5
 
             # Resume
             worker.resume()
@@ -307,12 +279,8 @@ class TestNormalizationWorker:
             assert finished[0][0] is True
 
     @patch("vdj_manager.ui.workers.normalization_worker._measure_single_file")
-    @patch("vdj_manager.ui.workers.normalization_worker.NormalizationProcessor")
-    def test_worker_handles_cancel(
-        self, mock_processor_cls, mock_measure_fn, app, task_state, checkpoint_manager
-    ):
+    def test_worker_handles_cancel(self, mock_measure_fn, app, task_state, checkpoint_manager):
         """Test worker can be cancelled."""
-        mock_processor_cls.return_value = MagicMock()
 
         # Patch _measure_single_file (called by _process_batch_parallel) to be slow
         def slow_measure(args):
@@ -358,11 +326,8 @@ class TestNormalizationWorker:
 class TestWorkerEdgeCases:
     """Edge case tests for normalization worker."""
 
-    @patch("vdj_manager.ui.workers.normalization_worker.NormalizationProcessor")
-    def test_empty_task(self, mock_processor_cls, app, checkpoint_manager):
+    def test_empty_task(self, app, checkpoint_manager):
         """Test worker with no items."""
-        mock_processor_cls.return_value = MagicMock()
-
         task_state = TaskState(
             task_id="empty_task",
             task_type=TaskType.NORMALIZE,
@@ -386,19 +351,8 @@ class TestWorkerEdgeCases:
             assert finished[0][0] is True
             assert task_state.status == TaskStatus.COMPLETED
 
-    @patch("vdj_manager.ui.workers.normalization_worker.NormalizationProcessor")
-    def test_all_failures(self, mock_processor_cls, app, task_state, checkpoint_manager):
+    def test_all_failures(self, app, task_state, checkpoint_manager):
         """Test worker when all items fail."""
-        mock_processor = MagicMock()
-        mock_processor_cls.return_value = mock_processor
-
-        mock_processor.measure_batch_parallel.return_value = [
-            NormalizationResult(
-                file_path="path",
-                success=False,
-                error="File not found",
-            )
-        ]
 
         with _PATCH_POOL:
             worker = NormalizationWorker(
@@ -418,3 +372,141 @@ class TestWorkerEdgeCases:
             assert finished[0][0] is True
             assert "failed" in finished[0][1].lower()
             assert len(task_state.failed_paths) == 5
+
+
+def _fake_measure(success=True, delay=0.0):
+    def measure(args):
+        time.sleep(delay)
+        if success:
+            return NormalizationResult(
+                file_path=args[0], success=True, current_lufs=-13.5, gain_db=-0.5
+            )
+        return NormalizationResult(file_path=args[0], success=False, error="decode failed")
+
+    return measure
+
+
+def _run(worker):
+    finished = []
+    worker.finished_work.connect(lambda ok, message: finished.append((ok, message)))
+    worker.start()
+    assert process_events_until(lambda: len(finished) > 0, timeout_ms=10000)
+    worker.wait()
+    return finished[0]
+
+
+_MEASURE = "vdj_manager.ui.workers.normalization_worker._measure_single_file"
+_NORMALIZE = "vdj_manager.ui.workers.normalization_worker._normalize_single_file"
+
+
+class TestSharedRunner:
+    """The loudness workers run through analysis.batch_runner."""
+
+    def test_every_file_is_measured_once_and_checkpointed_per_batch(
+        self, app, task_state, checkpoint_manager
+    ):
+        with _PATCH_POOL, patch(_MEASURE, side_effect=_fake_measure()) as measure:
+            worker = NormalizationWorker(
+                task_state, checkpoint_manager=checkpoint_manager, batch_size=2
+            )
+            batches, results = [], []
+            worker.batch_complete.connect(lambda done, total: batches.append((done, total)))
+            worker.result_ready.connect(lambda path, result: results.append(path))
+            ok, message = _run(worker)
+            app.processEvents()
+
+        assert (ok, message) == (True, "Successfully measured 5 tracks")
+        assert sorted(c.args[0][0] for c in measure.call_args_list) == sorted(results)
+        assert len(results) == 5 and not task_state.pending_paths
+        assert batches == [(1, 3), (2, 3)]  # 5 files, checkpoint every 2
+
+    def test_crashed_worker_process_costs_one_file(self, app, task_state, checkpoint_manager):
+        from concurrent.futures.process import BrokenProcessPool
+
+        bad = task_state.pending_paths[2]
+
+        def measure(args):
+            if args[0] == bad:
+                raise BrokenProcessPool("worker died")
+            return _fake_measure()(args)
+
+        with _PATCH_POOL, patch(_MEASURE, side_effect=measure):
+            worker = NormalizationWorker(task_state, checkpoint_manager=checkpoint_manager)
+            ok, message = _run(worker)
+
+        assert ok and message == "Completed: 4 measured, 1 failed"
+        assert list(task_state.failed_paths) == [bad]
+        assert "crashed" in task_state.failed_paths[bad]
+
+    def test_waiting_for_the_drive_is_announced(self, app, checkpoint_manager):
+        paths = [f"/Volumes/Gone/{i}.mp3" for i in range(2)]
+        state = TaskState(
+            task_id="drive",
+            task_type=TaskType.NORMALIZE,
+            total_items=2,
+            pending_paths=list(paths),
+        )
+        drive = {"mounted": False}
+
+        with (
+            _PATCH_POOL,
+            patch(_MEASURE, side_effect=_fake_measure()),
+            patch("os.path.ismount", side_effect=lambda root: drive["mounted"]),
+        ):
+            worker = NormalizationWorker(state, checkpoint_manager=checkpoint_manager)
+            worker._sleep = lambda seconds: drive.update(mounted=True)  # it comes back
+            notices = []
+            worker.notice.connect(notices.append)
+            ok, _message = _run(worker)
+            app.processEvents()
+
+        assert ok and len(state.completed_paths) == 2
+        assert any("Gone" in text for text in notices)
+
+
+class TestApplyWorker:
+    def test_non_destructive_reports_cached_files_without_measuring(
+        self, app, task_state, checkpoint_manager, tmp_path
+    ):
+        from vdj_manager.normalize.measurement_cache import MeasurementCache
+        from vdj_manager.ui.workers.normalization_worker import ApplyNormalizationWorker
+
+        cache = MeasurementCache(db_path=tmp_path / "m.db")
+        cached = task_state.pending_paths[:2]
+        hits = {p: {"integrated_lufs": -10.0, "gain_db": -4.0} for p in cached}
+
+        with (
+            _PATCH_POOL,
+            patch(_MEASURE, side_effect=_fake_measure()) as measure,
+            patch.object(MeasurementCache, "get_batch", return_value=hits),
+        ):
+            worker = ApplyNormalizationWorker(
+                task_state, checkpoint_manager=checkpoint_manager, measurement_cache=cache
+            )
+            ok, message = _run(worker)
+
+        assert (ok, message) == (True, "Successfully applied normalization to 5 tracks")
+        assert sorted(c.args[0][0] for c in measure.call_args_list) == sorted(
+            f"/path/to/track{i}.mp3" for i in (2, 3, 4)
+        )
+        by_path = {r["path"]: r for r in task_state.results}
+        assert by_path[cached[0]]["gain_db"] == -4.0
+
+    def test_destructive_rewrites_through_the_normalize_job(
+        self, app, task_state, checkpoint_manager
+    ):
+        from vdj_manager.ui.workers.normalization_worker import ApplyNormalizationWorker
+
+        with (
+            _PATCH_POOL,
+            patch(_NORMALIZE, side_effect=_fake_measure()) as normalize,
+            patch(_MEASURE) as measure,
+        ):
+            worker = ApplyNormalizationWorker(
+                task_state, destructive=True, backup=False, checkpoint_manager=checkpoint_manager
+            )
+            ok, _message = _run(worker)
+
+        assert ok and normalize.call_count == 5
+        measure.assert_not_called()
+        assert normalize.call_args_list[0].args[0][3] is False  # backup flag passed on

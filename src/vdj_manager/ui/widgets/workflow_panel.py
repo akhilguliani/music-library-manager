@@ -293,9 +293,9 @@ class WorkflowPanel(AnalysisRunMixin, QWidget):
         current_file = getattr(self, f"{kind}_current_file")
         table = getattr(self, f"{kind}_results_table")
 
-        if kind != "norm":  # normalization only measures; it has no tags or notices
+        if kind != "norm":  # normalization only measures; it has no tags to apply
             worker.result_ready.connect(self._apply_result_to_db)
-            worker.notice.connect(self.status_label.setText)
+        worker.notice.connect(self.status_label.setText)
         worker.result_ready.connect(getattr(self, f"_on_{kind}_result"))
         worker.finished_work.connect(getattr(self, f"_on_{kind}_finished"))
         worker.error.connect(lambda e: self._on_worker_error(name, e))

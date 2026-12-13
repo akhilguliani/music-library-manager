@@ -12,7 +12,6 @@ import functools
 import logging
 import multiprocessing
 import os
-from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,7 @@ from vdj_manager.core.models import Song
 
 from ...analysis.batch_runner import Item, RunControl, RunGuards, run_tracks, tensorflow_workers
 from ...analysis.stderr import suppress_stderr
-from ...files.validator import volume_root
+from ...files.validator import music_volume, volume_root
 from ...player.paths import media_path
 
 
@@ -40,12 +39,6 @@ def _offline(file_path: str) -> bool:
     """Whether the file is on a ``/Volumes`` drive that is not mounted."""
     root = volume_root(file_path)
     return root is not None and not os.path.ismount(root)
-
-
-def _music_volume(paths: list[str]) -> str | None:
-    """The ``/Volumes/<name>`` most of the tracks are on, if any."""
-    roots = Counter(root for root in map(volume_root, paths) if root)
-    return roots.most_common(1)[0][0] if roots else None
 
 
 # ------------------------------------------------------------------
@@ -566,7 +559,7 @@ class PausableAnalysisWorker(QThread):
             workers=workers,
             on_result=on_result,
             log=self._notice,
-            guards=RunGuards(volume=_music_volume([path for path, _ in items]), thermal=thermal),
+            guards=RunGuards(volume=music_volume([path for path, _ in items]), thermal=thermal),
             control=RunControl(
                 paused=lambda: self._is_paused,
                 wait_if_paused=self._wait_if_paused,
