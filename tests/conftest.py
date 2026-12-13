@@ -42,6 +42,16 @@ def _no_thermal_wait(monkeypatch):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _isolated_logs(tmp_path_factory):
+    """Keep test output out of the user's ~/.vdj_manager/logs: CLI tests call
+    setup_logging(), whose file handler then stays for the whole session."""
+    patcher = pytest.MonkeyPatch()
+    patcher.setattr("vdj_manager.config.LOG_DIR", tmp_path_factory.mktemp("logs"))
+    yield
+    patcher.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _isolated_qsettings(tmp_path_factory):
     """Keep QSettings (e.g. the last database source) out of the user's prefs."""
     from PySide6.QtCore import QCoreApplication, QSettings

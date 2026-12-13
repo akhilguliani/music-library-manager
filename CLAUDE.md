@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1644 tests)
+pytest tests/ -v                    # Run all tests (1645 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -264,6 +264,7 @@ vdj_manager/
 - Qt tests need explicit event loop pumping between signal emissions
 - Analysis workers stream results — tests must simulate streaming via `result_ready` before calling `_on_*_finished`
 - conftest stubs `batch_runner.wait_for_thermals` (no pmset, no waiting on a hot machine); worker tests patch `vdj_manager.analysis.batch_runner.new_pool` with `side_effect=ThreadPoolExecutor`
+- conftest redirects `config.LOG_DIR` to a temp folder for the session (CLI tests call `setup_logging()`)
 - conftest stubs `core.database.virtualdj_running` to False (override the `_virtualdj_closed` fixture to test the real check) and answers Yes to any QMessageBox at session teardown; a test that leaves a main window with a dirty, unsavable database must clear `window._database`, or closing it opens a modal dialog and hangs
 - Workers with lazy imports need patching at the source module (e.g., `vdj_manager.analysis.energy.EnergyAnalyzer`)
 - Normalization worker tests: patch ProcessPoolExecutor with ThreadPoolExecutor so mocks are visible in same process
