@@ -1,6 +1,6 @@
 """Normalization panel with workflow controls and parallel processing."""
 
-import multiprocessing
+import os
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vdj_manager.analysis.batch_runner import cpu_workers
 from vdj_manager.config import DEFAULT_LUFS_TARGET
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
@@ -171,8 +172,8 @@ class NormalizationPanel(QWidget):
         form_layout.addRow("Batch Size:", self.batch_spin)
 
         # Parallel workers
-        cpu_count = multiprocessing.cpu_count()
-        default_workers = max(1, cpu_count - 1)
+        cpu_count = os.cpu_count() or 1
+        default_workers = cpu_workers()
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 20)
         self.workers_spin.setValue(default_workers)
@@ -374,7 +375,7 @@ class NormalizationPanel(QWidget):
         self._task_state = task_state
 
         # Get worker config (with defaults for backwards compatibility)
-        default_workers = max(1, multiprocessing.cpu_count() - 1)
+        default_workers = cpu_workers()
 
         # Create worker with existing state and parallel processing
         cache = self._measurement_cache if self.use_cache_check.isChecked() else None

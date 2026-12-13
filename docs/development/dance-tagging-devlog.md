@@ -820,6 +820,16 @@ Left alone: `PausableWorker.run` and its abstract methods are only reached by te
 - Unused methods (no caller in `src/`): `NormalizationProcessor.calculate_gain`, `.process_batch` and `.measurer`, `TrackTableModel.get_track_at_index`, `MixedInKeyReader.has_mik_data`.
 - Kept, though nothing in `src/` calls them: backup helpers (`restore_backup`, `get_latest_backup`, `get_backup_info`), player-engine queue/state methods (the engine is meant as an API), `CheckpointManager.list_resumable`/`cleanup_completed`/`iter_checkpoints` (resume was never wired into the GUI), `VDJDatabase.merge_from`, `SeratoExporter.list_crates`, `PathRemapper.remove_mapping`, `FileValidator.validate_song`/`find_missing_files`, `models_available`, `get_mood_tag`, `mean_auc`, `StarRatingWidget.set_read_only`.
 
+### Follow-ups on branch `feature/worker-followups` (2026-12-13)
+
+The four items the cleanup pass had left, on a branch on top of PR #5.
+
+- **Checkpoints.** `CheckpointManager.save` wrote the file in place: quitting mid-save left half a file, which loads as no checkpoint. Now temp file + `os.replace`. JSON is compact. `TaskState.mark_completed` looks paths up in a set kept beside the list (0.39 s to 0.02 s over 10,000 tracks; the file format is unchanged). Saving 1,000 times over a 10,000-track run costs about 6 s in total, so no throttling was added.
+- **Results tables.** Measured before building a batched signal: adding 10,000 rows took 110 s of main-thread time, for any run, not only cached files. Cause: columns set to `ResizeToContents` re-measure up to 1,000 rows on every `scrollToBottom`, and that was called per row. `_follow_new_rows` sets `setResizeContentsPrecision(0)` (visible rows) and scrolls once per burst through a zero-interval timer: 0.14 s. No batched signal needed.
+- **Button routing.** `ProgressWidget.follow(worker)` is the one place that points Pause/Resume/Cancel at the running worker; `AnalysisRunMixin._route_controls` is gone.
+- **`cpu_workers()`** in `batch_runner`, replacing nine copies of `max(1, cpu_count() - 1)`.
+- Correction to an earlier note: checkpoints are read back. `ui/app.py` shows the resume dialog at start-up (`list_incomplete`) and `NormalizationPanel.resume_task` continues the run. Only `list_resumable`, `cleanup_completed` and `iter_checkpoints` are unused.
+
 ## Commits
 
 | Commit | Summary |

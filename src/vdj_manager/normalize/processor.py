@@ -1,6 +1,5 @@
 """Audio normalization processor using ffmpeg with parallel processing."""
 
-import multiprocessing
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -8,6 +7,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..analysis.batch_runner import cpu_workers
 from ..config import DEFAULT_LUFS_TARGET
 from .loudness import LoudnessMeasurer
 
@@ -207,7 +207,7 @@ class NormalizationProcessor:
         """
         self.target_lufs = target_lufs
         self.ffmpeg_path = ffmpeg_path
-        self.max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
+        self.max_workers = max_workers or cpu_workers()
 
     def measure_batch_parallel(
         self,

@@ -1,7 +1,7 @@
 """Analysis panel with energy, mood, genre, and MIK import sub-tabs."""
 
 import logging
-import multiprocessing
+import os
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from vdj_manager.analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
+from vdj_manager.analysis.batch_runner import cpu_workers
 from vdj_manager.config import AUDIO_EXTENSIONS, get_lastfm_api_key
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
@@ -141,10 +142,10 @@ class AnalysisPanel(AnalysisRunMixin, QWidget):
         config_layout.setContentsMargins(8, 4, 8, 4)
 
         config_layout.addWidget(QLabel("Workers:"))
-        cpu_count = multiprocessing.cpu_count()
+        cpu_count = os.cpu_count() or 1
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 20)
-        self.workers_spin.setValue(max(1, cpu_count - 1))
+        self.workers_spin.setValue(cpu_workers())
         self.workers_spin.setToolTip(
             f"Parallel workers for analysis ({cpu_count} CPU cores detected)"
         )
@@ -208,9 +209,6 @@ class AnalysisPanel(AnalysisRunMixin, QWidget):
                 self._on_genre_finished,
             ),
         }
-        # Pause/resume/cancel go to whichever worker the tab is running.
-        for kind, tab in self._tabs.items():
-            self._route_controls(kind, tab.progress)
 
         content_layout.addWidget(self.sub_tabs)
         self._stacked.addWidget(content_widget)
@@ -725,8 +723,7 @@ class AnalysisPanel(AnalysisRunMixin, QWidget):
         tab.progress.reset()
         tab.progress.start(total)
         tab.progress.setVisible(True)
-        worker.progress.connect(tab.progress.update_progress)
-        worker.status_changed.connect(tab.progress.on_status_changed)
+        tab.progress.follow(worker)
         worker.finished_work.connect(lambda _: tab.progress.on_finished(True, "Done"))
 
         worker.start()

@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1647 tests)
+pytest tests/ -v                    # Run all tests (1655 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -228,13 +228,15 @@ vdj_manager/
 - `PausableAnalysisWorker` for analysis workers with pause/resume/cancel and ProcessPoolExecutor batching
 - `SimpleWorker` for quick operations (backup, clean)
 - Analysis workers stream results via `result_ready = Signal(dict)` for real-time GUI updates
-- Analysis panel uses `ProgressWidget` for pause/resume/cancel controls on all 3 sub-tabs; `ProgressWidget.connect_worker()` routes its buttons to the latest worker only and shows the worker's `notice` messages
-- Analysis and Workflow panels start every worker through `_launch(kind, ...)` and share `ui/widgets/analysis_run.AnalysisRunMixin` (`_route_controls` connects pause/resume/cancel once and routes them to the current worker, never connect them per run; `_apply_result_to_db`; `_save_if_needed`, so tests patch `analysis_run.save_database`)
+- Every panel's pause/resume/cancel goes through `ProgressWidget.follow(worker)`: the buttons are connected once in the widget and reach the latest worker only (never connect them per run); `connect_worker()` = `follow()` + results log, completion and `notice` messages (Normalization)
+- Analysis and Workflow panels start every worker through `_launch(kind, ...)` and share `ui/widgets/analysis_run.AnalysisRunMixin` (`_apply_result_to_db`; `_save_if_needed`, so tests patch `analysis_run.save_database`)
 - `TagEditor` never touches the database: it emits `tags_edited(path, updates, done_text)`, `DatabasePanel._on_tags_edited` writes and reports, and `_refresh_single_track` hands the stored song back with `set_stored()` (typed fields untouched)
 - Mood analysis: model selector (MTG-Jamendo 56-class CNN or heuristic), threshold, max tags controls
 - Online mood enrichment: Last.fm → MusicBrainz → local model fallback chain
 - `MoodBackend` protocol allows pluggable model backends (MTG-Jamendo, heuristic, future Music2Emo)
-- Checkpoint system saves state at batch boundaries for task recovery
+- Checkpoint system saves state at batch boundaries for task recovery (the start-up resume dialog reads them); `CheckpointManager.save` writes a temp file and replaces, compact JSON
+- Results tables (`results_table._follow_new_rows`): content-sized columns measure visible rows only and the scroll to the newest row is one timer per burst; a per-row `scrollToBottom` with Qt's defaults made 10,000 rows cost 110 s
+- `batch_runner.cpu_workers()` is the default worker count (cores - 1) everywhere; `tensorflow_workers()` for TF jobs
 - All destructive operations auto-backup the database first
 - Qt signals require event loop pumping in tests: `QCoreApplication.processEvents()`
 - Colours live in `ui/theme.py` only (`ThemeColors`; `status_qcolor()` for table cells, `readable_on()` for text on a coloured fill); `tests/test_theme.py::TestContrast` enforces 4.5:1 for text/status colours and 3:1 for the focus outline, so check `contrast_ratio()` before changing a colour

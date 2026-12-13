@@ -10,7 +10,6 @@ come from PausableAnalysisWorker.
 
 import functools
 import logging
-import multiprocessing
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -22,7 +21,13 @@ from PySide6.QtCore import QThread, Signal
 
 from vdj_manager.core.models import Song
 
-from ...analysis.batch_runner import Item, RunGuards, run_tracks, tensorflow_workers
+from ...analysis.batch_runner import (
+    Item,
+    RunGuards,
+    cpu_workers,
+    run_tracks,
+    tensorflow_workers,
+)
 from ...analysis.stderr import suppress_stderr
 from ...files.validator import music_volume, volume_root
 from ...player.paths import media_path
@@ -525,10 +530,6 @@ class PausableAnalysisWorker(PauseControl, QThread):
 # ``tag_updates`` so the panel applies the change on the main thread.
 
 
-def _cpu_workers() -> int:
-    return max(1, multiprocessing.cpu_count() - 1)
-
-
 def _artist_title(track: Song) -> tuple[str, str]:
     tags = track.tags
     return ((tags.author or "") if tags else "", (tags.title or "") if tags else "")
@@ -546,7 +547,7 @@ class EnergyWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or _cpu_workers()
+        self._max_workers = max_workers or cpu_workers()
         self._cache_db_path = cache_db_path
 
     def do_work(self) -> dict:
@@ -584,7 +585,7 @@ class MIKImportWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or _cpu_workers()
+        self._max_workers = max_workers or cpu_workers()
         self._cache_db_path = cache_db_path
 
     def do_work(self) -> dict:
@@ -637,7 +638,7 @@ class MoodWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or _cpu_workers()
+        self._max_workers = max_workers or cpu_workers()
         self._cache_db_path = cache_db_path
         self._enable_online = enable_online
         self._lastfm_api_key = lastfm_api_key
@@ -727,7 +728,7 @@ class GenreWorker(PausableAnalysisWorker):
     ) -> None:
         super().__init__(parent)
         self._tracks = tracks
-        self._max_workers = max_workers or _cpu_workers()
+        self._max_workers = max_workers or cpu_workers()
         self._cache_db_path = cache_db_path
         self._enable_online = enable_online
         self._lastfm_api_key = lastfm_api_key
