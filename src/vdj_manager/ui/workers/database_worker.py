@@ -6,7 +6,12 @@ from typing import Any
 from PySide6.QtCore import Signal
 
 from vdj_manager.core.backup import BackupManager
-from vdj_manager.core.database import VDJDatabase
+from vdj_manager.core.database import (
+    SaveSnapshot,
+    VDJDatabase,
+    VirtualDJRunningError,
+    write_snapshot,
+)
 from vdj_manager.core.models import DatabaseStats, Song
 from vdj_manager.files.validator import FileValidator
 from vdj_manager.ui.workers.base_worker import SimpleWorker
@@ -114,25 +119,23 @@ class DatabaseLoadWorker(SimpleWorker):
 
 
 class DatabaseSaveWorker(SimpleWorker):
-    """Worker for saving a VDJ database in the background."""
+    """Writes a database snapshot in the background.
 
-    def __init__(self, database: VDJDatabase, parent: Any = None) -> None:
-        """Initialize the database save worker.
+    The snapshot is taken on the main thread (the only step that reads the
+    live tree); formatting, verification and the atomic write happen here.
+    ``finished_work`` carries True when written, False when VirtualDJ is
+    running (nothing written; retry later).
+    """
 
-        Args:
-            database: VDJDatabase to save.
-            parent: Optional parent QObject.
-        """
+    def __init__(self, snapshot: SaveSnapshot, parent: Any = None) -> None:
         super().__init__(parent)
-        self.database = database
+        self.snapshot = snapshot
 
     def do_work(self) -> bool:
-        """Save the database.
-
-        Returns:
-            True if successful.
-        """
-        self.database.save()
+        try:
+            write_snapshot(self.snapshot)
+        except VirtualDJRunningError:
+            return False
         return True
 
 

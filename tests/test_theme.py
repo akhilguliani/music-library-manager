@@ -1,8 +1,9 @@
 """Tests for the centralized theme module."""
 
+from dataclasses import replace
+
 from vdj_manager.ui.theme import (
     DARK_THEME,
-    LIGHT_THEME,
     ThemeColors,
     ThemeManager,
     _darken,
@@ -18,31 +19,10 @@ class TestThemeColors:
         """DARK_THEME should have all color fields populated."""
         for field in ThemeColors.__dataclass_fields__:
             value = getattr(DARK_THEME, field)
-            assert isinstance(value, str), f"{field} should be a string"
-            assert len(value) > 0, f"{field} should not be empty"
-
-    def test_light_theme_has_all_fields(self):
-        """LIGHT_THEME should have all color fields populated."""
-        for field in ThemeColors.__dataclass_fields__:
-            value = getattr(LIGHT_THEME, field)
-            assert isinstance(value, str), f"{field} should be a string"
-            assert len(value) > 0, f"{field} should not be empty"
-
-    def test_themes_have_different_values(self):
-        """Both themes should have distinct values for key UI colors."""
-        # Both are ThemeColors instances so they share the same fields by definition.
-        # Verify they actually differ in more than just primary colors.
-        differing = [
-            f
-            for f in ThemeColors.__dataclass_fields__
-            if getattr(DARK_THEME, f) != getattr(LIGHT_THEME, f)
-        ]
-        assert len(differing) > 5, "Themes should differ in many fields"
-
-    def test_dark_and_light_differ(self):
-        """Dark and light themes should have different primary colors."""
-        assert DARK_THEME.bg_primary != LIGHT_THEME.bg_primary
-        assert DARK_THEME.text_primary != LIGHT_THEME.text_primary
+            colors = value if isinstance(value, tuple) else (value,)
+            assert colors, f"{field} should not be empty"
+            for color in colors:
+                assert isinstance(color, str) and color.startswith("#"), field
 
     def test_frozen(self):
         """ThemeColors should be immutable."""
@@ -71,8 +51,9 @@ class TestThemeManager:
         mgr = ThemeManager()
         original = mgr.theme
         try:
-            mgr.theme = LIGHT_THEME
-            assert mgr.theme is LIGHT_THEME
+            other = replace(DARK_THEME, bg_primary="#ffffff")
+            mgr.theme = other
+            assert mgr.theme is other
         finally:
             mgr.theme = original
 
@@ -154,12 +135,12 @@ class TestGenerateStylesheet:
         qss_dark = generate_stylesheet(DARK_THEME)
         assert qss_default == qss_dark
 
-    def test_light_theme_produces_different_qss(self):
-        """Light theme should produce different QSS than dark theme."""
-        dark_qss = generate_stylesheet(DARK_THEME)
-        light_qss = generate_stylesheet(LIGHT_THEME)
-        assert dark_qss != light_qss
-        assert LIGHT_THEME.bg_primary in light_qss
+    def test_another_theme_produces_different_qss(self):
+        """The stylesheet follows the theme it is given."""
+        other = replace(DARK_THEME, bg_primary="#fafafa")
+        qss = generate_stylesheet(other)
+        assert qss != generate_stylesheet(DARK_THEME)
+        assert "#fafafa" in qss
 
     def test_hover_and_pressed_states(self):
         """QSS should include hover and pressed pseudo-states."""
@@ -337,3 +318,70 @@ class TestLightenDarken:
         orig_r = int(original[1:3], 16)
         dark_r = int(darker[1:3], 16)
         assert dark_r < orig_r
+
+
+class TestContrast:
+    """Readable text keeps WCAG AA contrast on the backgrounds it is shown on."""
+
+    PANEL_BACKGROUNDS = ("bg_primary", "bg_secondary", "bg_input", "bg_surface")
+
+    def test_contrast_ratio_known_values(self):
+        from vdj_manager.ui.theme import contrast_ratio
+
+        assert round(contrast_ratio("#000000", "#ffffff"), 1) == 21.0
+        assert contrast_ratio("#777", "#777777") == 1.0
+
+    def test_text_and_status_colours_reach_4_5_to_1(self):
+        from vdj_manager.ui.theme import contrast_ratio
+
+        t = DARK_THEME
+        for name in (
+            "text_primary",
+            "text_secondary",
+            "text_tertiary",
+            "text_muted",
+            "status_success",
+            "status_error",
+            "status_warning",
+            "status_info",
+        ):
+            for bg in self.PANEL_BACKGROUNDS:
+                ratio = contrast_ratio(getattr(t, name), getattr(t, bg))
+                assert ratio >= 4.5, f"{name} on {bg}: {ratio:.2f}"
+
+    def test_focus_outline_reaches_3_to_1_everywhere(self):
+        from vdj_manager.ui.theme import contrast_ratio
+
+        t = DARK_THEME
+        for bg in (*self.PANEL_BACKGROUNDS, "bg_hover", "bg_selected", "waveform_bg"):
+            assert contrast_ratio(t.border_focus, getattr(t, bg)) >= 3.0, bg
+
+    def test_accent_button_text_is_readable(self):
+        from vdj_manager.ui.theme import contrast_ratio
+
+        assert contrast_ratio("#ffffff", DARK_THEME.accent_pressed) >= 4.5
+
+    def test_cue_badge_text_is_readable_on_every_cue_colour(self):
+        from vdj_manager.ui.theme import contrast_ratio, readable_on
+
+        for color in DARK_THEME.cue_colors:
+            assert contrast_ratio(readable_on(color), color) >= 4.5, color
+        assert readable_on("#ffeb3b") == "#000000"  # white on yellow was 1.2:1
+
+    def test_stylesheet_has_focus_rules(self):
+        qss = generate_stylesheet(DARK_THEME)
+        for selector in (
+            "QPushButton:focus",
+            "QCheckBox:focus",
+            "QSlider:focus",
+            "QTableView:focus",
+        ):
+            assert selector in qss
+
+
+def test_multi_line_text_boxes_are_themed():
+    """The progress log (QTextEdit) was left on the system palette: a white
+    box with light text in the dark theme."""
+    qss = generate_stylesheet(DARK_THEME)
+    rule = qss[qss.index("/* ---- Inputs ---- */") :].split("{", 1)[0]
+    assert "QTextEdit" in rule and "QPlainTextEdit" in rule

@@ -180,17 +180,3 @@ class LoudnessMeasurer:
             logger.error("Failed to get detailed measurement for %s: %s", file_path, e)
 
         return None
-
-    def measure_batch(self, file_paths: list[str]) -> dict[str, float | None]:
-        """Measure loudness for multiple files.
-
-        Args:
-            file_paths: List of file paths
-
-        Returns:
-            Dict mapping file paths to LUFS values
-        """
-        results = {}
-        for path in file_paths:
-            results[path] = self.measure(path)
-        return results

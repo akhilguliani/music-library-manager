@@ -127,3 +127,12 @@ class TestSetupLogging:
         log_file = log_dir / "vdj_manager.log"
         assert log_file.exists()
         assert "test message" in log_file.read_text()
+
+
+def test_suite_logs_go_to_a_temp_folder():
+    """conftest redirects LOG_DIR, so no test writes the user's log file."""
+    from pathlib import Path
+
+    from vdj_manager import config
+
+    assert Path.home() not in config.LOG_DIR.parents

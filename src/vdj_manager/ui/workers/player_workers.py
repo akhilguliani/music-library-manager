@@ -21,16 +21,18 @@ class WaveformWorker(QThread):
 
     def run(self) -> None:
         try:
+            from vdj_manager.player.paths import media_path
             from vdj_manager.player.waveform import WaveformCache, generate_waveform_peaks
 
+            local = media_path(self._file_path)  # cache + decode the real file
             cache = WaveformCache()
-            cached = cache.get(self._file_path, self._width)
+            cached = cache.get(local, self._width)
             if cached is not None:
                 self.peaks_ready.emit(self._file_path, cached)
                 return
 
-            peaks = generate_waveform_peaks(self._file_path, self._width)
-            cache.put(self._file_path, peaks, self._width)
+            peaks = generate_waveform_peaks(local, self._width)
+            cache.put(local, peaks, self._width)
             self.peaks_ready.emit(self._file_path, peaks)
         except Exception as e:
             self.error.emit(self._file_path, str(e))

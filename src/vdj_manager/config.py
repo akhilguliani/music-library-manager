@@ -8,6 +8,11 @@ from pathlib import Path
 LOCAL_VDJ_DB = Path.home() / "Library/Application Support/VirtualDJ/database.xml"
 MYNVME_VDJ_DB = Path("/Volumes/MyNVMe/VirtualDJ/database.xml")
 BACKUP_DIR = Path.home() / ".vdj_manager/backups"
+# Which database backups ``BackupManager.prune`` keeps, per database: the
+# newest ``keep_recent``, the newest of each day for ``daily_days`` days, and
+# the newest of each month before that. ``auto``: prune after every backup
+# (``vdj-manager db prune-backups`` previews what would go).
+BACKUP_RETENTION: dict = {"keep_recent": 10, "daily_days": 30, "auto": True}
 CHECKPOINT_DIR = Path.home() / ".vdj_manager/checkpoints"
 LOG_DIR = Path.home() / ".vdj_manager/logs"
 SERATO_LOCAL = Path.home() / "Music/_Serato_"
@@ -18,23 +23,355 @@ LASTFM_API_KEY_ENV = "LASTFM_API_KEY"
 LASTFM_API_KEY_FILE = Path.home() / ".vdj_manager/lastfm_api_key"
 
 
-def get_lastfm_api_key() -> str | None:
-    """Get the Last.fm API key from environment variable or file.
-
-    Checks the LASTFM_API_KEY environment variable first, then falls
-    back to ~/.vdj_manager/lastfm_api_key file.
-
-    Returns:
-        API key string, or None if not configured.
-    """
+def _read_api_key(env_var: str, key_file: Path) -> str | None:
+    """Return an API key from ``env_var`` or ``key_file`` (first wins)."""
     import os
 
-    key = os.environ.get(LASTFM_API_KEY_ENV)
+    key = os.environ.get(env_var)
     if key:
         return key.strip()
-    if LASTFM_API_KEY_FILE.exists():
-        return LASTFM_API_KEY_FILE.read_text().strip() or None
+    if key_file.exists():
+        return key_file.read_text().strip() or None
     return None
+
+
+# Where each service's API key is read from: (environment variable, file).
+API_KEY_SOURCES: dict[str, tuple[str, Path]] = {
+    "lastfm": (LASTFM_API_KEY_ENV, LASTFM_API_KEY_FILE),
+    "acoustid": ("ACOUSTID_API_KEY", Path.home() / ".vdj_manager/acoustid_api_key"),
+    "sonovault": ("SONOVAULT_API_KEY", Path.home() / ".vdj_manager/sonovault_api_key"),
+}
+
+
+def get_api_key(service: str) -> str | None:
+    """Return the API key for ``service`` (see :data:`API_KEY_SOURCES`)."""
+    return _read_api_key(*API_KEY_SOURCES[service])
+
+
+def get_lastfm_api_key() -> str | None:
+    """Last.fm key from LASTFM_API_KEY or ~/.vdj_manager/lastfm_api_key."""
+    return get_api_key("lastfm")
+
+
+def get_acoustid_api_key() -> str | None:
+    """AcoustID application key (ACOUSTID_API_KEY or ~/.vdj_manager/acoustid_api_key)."""
+    return get_api_key("acoustid")
+
+
+def get_sonovault_api_key() -> str | None:
+    """Sonovault key (SONOVAULT_API_KEY or ~/.vdj_manager/sonovault_api_key)."""
+    return get_api_key("sonovault")
+
+
+# ---------------------------------------------------------------------------
+# Dance mood vocabulary (Phase 3, `analyze dance-tags`)
+# ---------------------------------------------------------------------------
+
+# Bump when the vocabulary, mapping or scoring changes; recorded in the tag
+# history with every run so old and new tags can be told apart.
+DANCE_VOCAB_VERSION = "dance-v1"
+# Energy 1-10 learned from MIK (Phase 2); bump when the model inputs change.
+ENERGY_SCALE_VERSION = "energy-v2"  # v2: duplicates share a CV fold
+
+# Tag history (separate from the analysis cache so clearing caches never
+# loses it).
+TAG_HISTORY_DB = Path.home() / ".vdj_manager/tags.db"
+# User labels for fine-tuning (ground truth: never cleared with caches).
+LABELS_DB = Path.home() / ".vdj_manager/labels.db"
+
+# Pace: every scored track gets exactly one of these, from a single "drive"
+# score. Shares are the fraction of the library below/above the cut points.
+DANCE_PACE: dict = {
+    "tags": ("chill", "groove", "drive"),
+    "low_share": 0.25,
+    "high_share": 0.25,
+    "mtg": ["energetic", "upbeat", "party"],
+    "signals": {
+        "+mood_party": 1.0,
+        "+arousal": 1.0,
+        "+onset_density_mean": 0.5,
+        "-mood_relaxed": 1.0,
+    },
+}
+
+# Threshold-based tags: a tag is written when its score reaches the level
+# that the top ``share`` of the library reaches (scaled by strictness).
+# Score = weighted mean of library percentiles of the mapped MTG-Jamendo
+# classes (as one input) and of each signal (+ higher is more, - lower is
+# more). ``requires`` lists model outputs that must exist for the tag.
+DANCE_VOCAB: dict[str, dict] = {
+    "crowd-pleaser": {"share": 0.20, "signals": {"+approachability": 1.0}},
+    "deep-cut": {"share": 0.20, "signals": {"-approachability": 1.0}},
+    "sensual": {
+        "share": 0.15,
+        "mtg": ["sexy", "deep", "cool", "romantic"],
+        "signals": {"+mood_relaxed": 0.5, "-mood_happy": 0.5, "-mood_aggressive": 0.5},
+    },
+    "romantic": {
+        "share": 0.15,
+        "mtg": ["love", "romantic", "ballad", "soft"],
+        "signals": {"-mood_aggressive": 0.5},
+    },
+    "melancholic": {
+        "share": 0.12,
+        "mtg": ["sad", "melancholic", "emotional", "drama"],
+        "signals": {"+mood_sad": 1.0, "-valence": 1.0},
+    },
+    "uplifting": {
+        "share": 0.15,
+        "mtg": ["happy", "positive", "uplifting", "hopeful", "inspiring", "motivational"],
+        "signals": {"+mood_happy": 1.0, "+valence": 1.0},
+    },
+    "playful": {
+        "share": 0.12,
+        "mtg": ["fun", "funny", "summer", "party", "upbeat"],
+        "signals": {"+mood_party": 0.5, "+mood_happy": 0.5},
+    },
+    "dark": {
+        "share": 0.10,
+        "mtg": ["dark", "heavy"],
+        "signals": {"+mood_aggressive": 1.0, "-valence": 0.5, "-centroid_mean": 0.5},
+    },
+    "dreamy": {
+        "share": 0.10,
+        "mtg": ["dream", "space", "meditative", "soundscape", "calm", "nature"],
+        "signals": {
+            "+mood_relaxed": 0.5,
+            "-onset_density_mean": 0.5,
+            "-percussive_ratio_mean": 0.5,
+        },
+    },
+    "epic": {
+        "share": 0.08,
+        "mtg": ["epic", "dramatic", "action", "adventure", "powerful"],
+        "signals": {"+loudness_range": 1.0, "+arousal": 0.5},
+    },
+    "acoustic": {"share": 0.12, "signals": {"+mood_acoustic": 1.0}},
+    "percussive": {
+        "share": 0.12,
+        "signals": {
+            "+percussive_ratio_mean": 1.0,
+            "+low_ratio_mean": 0.5,
+            "+onset_density_mean": 0.5,
+        },
+    },
+    # Vocals (experimental: the gender head misreads high male voices).
+    "instrumental": {
+        "share": 0.06,
+        "signals": {"-voice_instrumental": 1.0},
+        "requires": ["voice_instrumental"],
+    },
+    "female-vocal": {
+        "share": 0.06,
+        "signals": {"+gender": 1.0, "+voice_instrumental": 1.0},
+        "requires": ["voice_instrumental", "gender"],
+    },
+}
+
+# ---------------------------------------------------------------------------
+# Elements (Phase 4, `analyze elements`)
+# ---------------------------------------------------------------------------
+
+ELEMENTS_VERSION = "elements-v3"  # v3: duplicates share a CV fold
+# The user's hand-built Elements folder: its tier lists seed the classifier.
+# Seeds are snapshotted to ELEMENT_SEEDS_FILE on first use, so rebuilding the
+# folder from our own output never feeds back into training (--reseed re-reads).
+ELEMENT_SEED_FOLDER = Path("/Volumes/MyNVMe/VirtualDJ/Folders/Elements.subfolders")
+ELEMENT_SEEDS_FILE = Path.home() / ".vdj_manager/element_seeds.json"
+
+# Per element: three tiers (low -> high energy within the element) and one or
+# more axes in the dance-vocabulary format (mtg classes + signed signals); the
+# axis score is the best of its specs, so Wind counts as airy OR light.
+ELEMENTS: dict[str, dict] = {
+    "earth": {  # rhythm / grounding
+        "tiers": ("soil", "roots", "quake"),
+        "axes": [
+            {
+                "mtg": ["groovy", "deep", "cool", "sexy"],
+                "signals": {
+                    "+percussive_ratio_mean": 1.0,
+                    "+low_ratio_mean": 1.0,
+                    "+danceability": 1.0,
+                    "-centroid_mean": 0.5,
+                    "-mood_acoustic": 0.5,
+                },
+            }
+        ],
+    },
+    "water": {  # vocal emotion / intimacy
+        "tiers": ("still-water", "river", "storm-tide"),
+        "axes": [
+            {
+                "mtg": ["love", "romantic", "emotional", "sad", "melancholic", "ballad", "soft"],
+                "signals": {
+                    "+voice_instrumental": 1.0,
+                    "+mood_sad": 0.5,
+                    "-arousal": 0.5,
+                    "-percussive_ratio_mean": 0.5,
+                },
+            }
+        ],
+    },
+    "fire": {  # heat / peak
+        "tiers": ("embers", "flame", "wildfire"),
+        "axes": [
+            {
+                "mtg": ["energetic", "party", "powerful", "fast", "upbeat", "action"],
+                "signals": {
+                    "+arousal": 1.0,
+                    "+mood_party": 1.0,
+                    "+onset_density_mean": 0.5,
+                    "+loudness_integrated": 0.5,
+                    "-mood_relaxed": 1.0,
+                },
+            }
+        ],
+    },
+    "wind": {  # space AND lightness
+        "tiers": ("breath", "breeze", "gale"),
+        "axes": [
+            {
+                "mtg": ["space", "soundscape", "dream", "meditative", "nature", "travel", "calm"],
+                "signals": {
+                    "-percussive_ratio_mean": 1.0,
+                    "-onset_density_mean": 0.5,
+                    "-voice_instrumental": 1.0,
+                    "+mood_acoustic": 0.5,
+                    "+mood_relaxed": 0.5,
+                },
+            },
+            {
+                "mtg": ["inspiring", "hopeful", "uplifting", "happy", "positive"],
+                "signals": {
+                    "+valence": 1.0,
+                    "+mood_happy": 1.0,
+                    "+centroid_mean": 0.5,
+                    "-low_ratio_mean": 0.5,
+                    "-mood_aggressive": 0.5,
+                },
+            },
+        ],
+    },
+}
+ELEMENT_RULES: dict = {
+    # Seed lists: list-name prefixes inside "<n> <Element>.subfolders/". The
+    # "4 Named ..." / "5 Named ..." lists were picked by title words: left out.
+    "seed_lists": ("1 ", "2 ", "3 "),
+    # Weight of the hand-written axes against the classifier trained on the
+    # seeds (axes alone match the strong lists 54%, the classifier 74%; the
+    # axes keep the stated definitions in play where the seeds are thin).
+    "axes_weight": 0.25,
+    # Share of the library left without an element (weakest best score).
+    "none_share": 0.15,
+    # Share of the library too unlike every seed to trust (no element).
+    "unfamiliar_share": 0.12,
+    # Share of tracks whose runner-up is close enough to be tagged too.
+    "second_share": 0.20,
+}
+
+# ---------------------------------------------------------------------------
+# VirtualDJ folder export (Phase 5, `export folders`)
+# ---------------------------------------------------------------------------
+
+# Style (Phase 6): one exclusive tag per track, from the user's own labels
+# (title cues, Genre field, folder names, hand tags) plus a classifier on
+# features:v2 for tracks without a clear label. Bump STYLE_VERSION when the
+# rules change.
+STYLE_VERSION = "style-v2"  # v2: duplicates share a CV fold
+STYLES = ("zouk", "kizomba", "fusion")  # fusion = zoukable fusion & other
+STYLE_RULES: dict = {
+    # Title / file name cues: strong (decide the tag). Checked in order.
+    "title": [
+        (r"\bkizomba\b|\bkiz\b|tarraxinha|tarraxo|\bsemba\b|ghetto ?zouk|urban ?kiz", "kizomba"),
+        (r"\bzouk\b", "zouk"),
+    ],
+    # Genre field: substring -> style. Strong when matched here.
+    "genre_strong": [
+        ("zouk/kizomba", None),  # ambiguous (mostly Classic Zouk): no label
+        ("kizomba/zouk", None),
+        ("kizomba", "kizomba"),
+        ("semba", "kizomba"),
+        ("tarraxinha", "kizomba"),
+        ("urban kiz", "kizomba"),
+        ("ghetto zouk", "kizomba"),
+        ("zoukable", "fusion"),
+        ("zouk", "zouk"),
+    ],
+    # Genre values that carry no style information.
+    "genre_ignore": ["other", "unknown", "genre", "(0)", "african music", "misc"],
+    "genre_ignore_patterns": [r"www\.", r"\.com\b", r"\.pk\b", r"\.info\b"],
+    # Any other non-empty Genre is a weak "fusion" label (training only).
+    # Folder names: weak labels (training only). Checked in order.
+    "path": [
+        (r"kizomba|urban ?kiz|tarraxa|tarraxo|ghetto|semba|\bkiz\b", "kizomba"),
+        (r"zoukable|zouk\(able\)", "fusion"),
+        (r"\bzouk\b", "zouk"),
+    ],
+    # Hand tags (any case): strong.
+    "hand_tags": {"#kiz": "kizomba"},
+}
+
+# Personal hashtags (Phase 7): models trained on the User 2 tags you write by
+# hand (e.g. #ClearBeat, #Tribal). Tags with at least ``min_positives`` hand
+# examples are learned; a tag is written only when its cross-validated AUC is
+# at least ``min_auc``. A track gets the tag when it scores at least as high
+# as the weakest ``recall`` share of your own examples (capped at
+# ``max_share`` of the library and ``max_per_example`` tracks per example). ``exclude``: tags another tool already uses.
+HASHTAGS_VERSION = "hashtags-v2"  # v2: repeated grouped CV gate, cap on final scores
+HASHTAG_RULES: dict = {
+    "min_positives": 10,
+    "min_auc": 0.8,
+    "cv_repeats": 5,  # fold assignments the AUC is averaged over
+    "recall": 0.5,
+    "max_share": 0.03,
+    # A tag reaches at most this many tracks per track you tagged (an 11-track
+    # tag passing the AUC gate would otherwise spread to 3% = 450 tracks).
+    "max_per_example": 5,
+    "exclude": ["#kiz"],
+}
+
+VDJ_FOLDERS_ROOT = "VDJ Manager Tags"
+# Curated filter folders: (name, tags that must all be in User 2).
+VDJ_FOLDER_COMBOS: list[tuple[str, tuple[str, ...]]] = [
+    ("Sensual Earth", ("earth", "sensual")),
+    ("Percussive Earth", ("earth", "percussive")),
+    ("Romantic Water", ("water", "romantic")),
+    ("Melancholic Water", ("water", "melancholic")),
+    ("Female Vocal Water", ("water", "female-vocal")),
+    ("Crowd Pleaser Fire", ("fire", "crowd-pleaser")),
+    ("Dark Fire", ("fire", "dark")),
+    ("Dreamy Wind", ("wind", "dreamy")),
+    ("Uplifting Wind", ("wind", "uplifting")),
+    ("Instrumental Wind", ("wind", "instrumental")),
+    ("Deep Cut Groove", ("groove", "deep-cut")),
+    ("Sensual Chill", ("chill", "sensual")),
+]
+
+# Ordered play paths (static lists under "Play Paths"): energy levels rise;
+# inside a level, cost of the next track = bpm per felt-BPM apart + key per
+# Camelot step + bpm_drop per BPM slower.
+PLAY_PATH_WEIGHTS = {"bpm": 0.25, "key": 1.0, "bpm_drop": 0.1}
+
+# MTG-Jamendo classes deliberately left out of every mapping above (non-dance
+# themes): advertising, background, commercial, corporate, documentary, film,
+# movie, trailer, christmas, holiday, children, game, sport, travel, retro,
+# fast, slow (felt tempo covers these), groovy and melodic (too weak to
+# separate tracks).
+
+
+# Online metadata layer ("metadata:v1")
+METADATA_CONFIG: dict = {
+    # Text matches must reach this score (artist/title similarity x duration
+    # agreement) before their ISRC/MBID is trusted for enrichment.
+    "text_accept_score": 0.85,
+    # Below accept but above this: stored as a "candidate" for review only.
+    "text_review_score": 0.6,
+    "acoustid_min_score": 0.85,
+    # Re-fetch a source after this many days (errors are always retried).
+    "refresh_days": 90,
+    # Sonovault's free tier is 1,000 requests/month: off unless enabled.
+    "use_sonovault": False,
+}
 
 
 # Audio file extensions
@@ -96,11 +433,52 @@ DEFAULT_PATH_MAPPINGS = {
     "E:/": "/Volumes/MyNVMe/",
 }
 
+# Extra prefixes used only to *read* audio for analysis (never applied to
+# database paths by `files remap`): D: is the MyNVMe drive on Windows.
+ANALYSIS_PATH_FALLBACKS = {"D:/": "/Volumes/MyNVMe/"}
+
 # Energy analysis parameters
 ENERGY_WEIGHTS = {
     "tempo": 0.35,
     "rms": 0.35,
     "spectral": 0.30,
+}
+
+# ---------------------------------------------------------------------------
+# Track selection for analysis (shared by features, energy, mood, elements)
+# ---------------------------------------------------------------------------
+
+# Folder names (case-insensitive, any path component) never analyzed or tagged.
+ANALYSIS_SKIP_FOLDERS = frozenset(
+    {
+        "mafie do-not-play music",
+        "samples",
+        "courses",
+        "sets",
+        "serato_rec",
+        "vdjbackup",
+    }
+)
+ANALYSIS_MIN_DURATION_S = 120.0  # skip tracks under 2 minutes
+ANALYSIS_MAX_DURATION_S = 480.0  # skip tracks over 8 minutes
+
+# ---------------------------------------------------------------------------
+# Shared audio feature layer ("features:v2")
+# ---------------------------------------------------------------------------
+
+FEATURE_CONFIG: dict = {
+    # Felt-tempo folding range [low, high). Must span at least one octave
+    # (high >= 2 * low) so every tempo folds into it.
+    "dance_tempo_range": (58.0, 116.0),
+    # Analysis windows as fractions of track length (intro, middle, late).
+    "segment_positions": (0.15, 0.5, 0.8),
+    "segment_seconds": 30.0,
+    "sample_rate": 22050,
+    # Upper edge of the "low end" band for the low-frequency energy ratio.
+    "low_freq_cutoff_hz": 150.0,
+    # librosa and VirtualDJ tempos agree if within this relative tolerance
+    # after octave correction.
+    "tempo_agreement_tolerance": 0.04,
 }
 
 # Normalization targets
@@ -126,11 +504,6 @@ class Config:
         if self.mynvme_db.exists():
             return self.mynvme_db
         return self.local_db
-
-    def ensure_backup_dir(self) -> Path:
-        """Create backup directory if it doesn't exist."""
-        self.backup_dir.mkdir(parents=True, exist_ok=True)
-        return self.backup_dir
 
 
 def setup_logging(verbose: bool = False) -> None:

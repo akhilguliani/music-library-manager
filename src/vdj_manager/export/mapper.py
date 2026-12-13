@@ -179,22 +179,3 @@ class VDJToSeratoMapper:
                 }
 
         return result
-
-    def generate_serato_markers(self, song: Song) -> bytes:
-        """Generate Serato Markers2 binary data for a song.
-
-        This creates the binary data that goes in the GEOB tag
-        for MP3 files or equivalent for other formats.
-
-        Args:
-            song: VDJ Song object
-
-        Returns:
-            Binary data for Serato Markers2 tag
-        """
-        # This is a simplified version - full implementation would use
-        # the serato-tools library or implement the full binary format
-        self.map_song(song)
-
-        # For now, return empty markers - full implementation in serato.py
-        return b""

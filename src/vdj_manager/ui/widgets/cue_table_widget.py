@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
 )
 
 from vdj_manager.player.cue_export import format_cue_position
-from vdj_manager.ui.theme import ThemeManager
 
 MAX_CUES = 8
 
@@ -46,6 +45,8 @@ class CueTableWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.table = QTableWidget(0, 4)
+        # Tab leaves the table (arrow keys move inside it); Qt tables trap Tab by default
+        self.table.setTabKeyNavigation(False)
         self.table.setHorizontalHeaderLabels(["#", "Name", "Position", ""])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -110,11 +111,9 @@ class CueTableWidget(QWidget):
             # Column 3: delete button
             del_btn = QPushButton("\u00d7")
             del_btn.setFixedSize(24, 24)
-            del_btn.setStyleSheet(
-                f"font-weight: bold; color: {ThemeManager().theme.status_error};"
-                " border: none; background: transparent;"
-            )
+            del_btn.setProperty("class", "danger")
             cue_num = cue.get("num", row + 1)
+            del_btn.setAccessibleName(f"Delete cue {cue_num}")
             del_btn.clicked.connect(lambda checked=False, n=cue_num: self._on_delete_by_num(n))
             self.table.setCellWidget(row, 3, del_btn)
 

@@ -218,3 +218,38 @@ class TestSha256:
         f.write_bytes(b"")
 
         assert _sha256(f) == expected
+
+
+class TestEnsureModels:
+    def test_registry_covers_suite_models(self):
+        from vdj_manager.analysis.model_downloader import MODEL_REGISTRY
+        from vdj_manager.analysis.model_suite import EFFNET_HEADS
+
+        for name in ("effnet", "musicnn", "emomusic", *EFFNET_HEADS):
+            assert name in MODEL_REGISTRY, name
+
+    def test_heads_also_fetch_metadata(self, tmp_path):
+        from vdj_manager.analysis import model_downloader
+
+        def fake(info):
+            return tmp_path / info["filename"]
+
+        with (
+            patch.object(model_downloader, "MODELS_DIR", tmp_path),
+            patch.object(model_downloader, "_ensure_single_model", side_effect=fake) as single,
+        ):
+            paths = model_downloader.ensure_models(["effnet", "mood_happy"])
+
+        assert paths["effnet"] == (tmp_path / "discogs-effnet-bs64-1.pb", None)
+        graph, meta = paths["mood_happy"]
+        assert graph.name == "mood_happy-discogs-effnet-1.pb"
+        assert meta.name == "mood_happy-discogs-effnet-1.json"
+        urls = [c.args[0]["url"] for c in single.call_args_list]
+        assert urls[-1].endswith("/mood_happy/mood_happy-discogs-effnet-1.json")
+
+    def test_unknown_model_raises(self, tmp_path):
+        from vdj_manager.analysis import model_downloader
+
+        with patch.object(model_downloader, "MODELS_DIR", tmp_path):
+            with pytest.raises(KeyError):
+                model_downloader.ensure_models(["nope"])

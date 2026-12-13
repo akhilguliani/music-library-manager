@@ -9,6 +9,7 @@ from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QKeyEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
@@ -17,7 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
 
-from vdj_manager.ui.theme import ThemeManager
+from vdj_manager.ui.theme import ThemeManager, readable_on
 
 
 @dataclass
@@ -27,19 +28,6 @@ class CuePointData:
     pos: float  # time in seconds
     name: str  # display label
     num: int | None = None  # VDJ cue number (1-8)
-
-
-# 8 distinct colors for cue markers
-CUE_COLORS = [
-    QColor("#ff9800"),  # orange
-    QColor("#4caf50"),  # green
-    QColor("#e91e63"),  # pink
-    QColor("#9c27b0"),  # purple
-    QColor("#00bcd4"),  # cyan
-    QColor("#ffeb3b"),  # yellow
-    QColor("#ff5722"),  # deep orange
-    QColor("#8bc34a"),  # light green
-]
 
 
 class WaveformWidget(QWidget):
@@ -76,6 +64,9 @@ class WaveformWidget(QWidget):
         self._color_bg = QColor(t.waveform_bg)
         self._color_center_line = QColor(t.text_disabled)
         self._color_empty_text = QColor(t.text_muted)
+        self._color_focus = QColor(t.border_focus)
+        # (marker colour, badge text colour) per cue slot
+        self._cue_colors = [(QColor(c), QColor(readable_on(c))) for c in t.cue_colors]
         self._peaks: np.ndarray | None = None
         self._position = 0.0  # 0.0 to 1.0
         self._duration = 0.0
@@ -85,7 +76,12 @@ class WaveformWidget(QWidget):
         self.setMinimumHeight(80)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Click to seek. Right-click to add/edit cue points. Drag markers to move.")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("Waveform")
+        self.setToolTip(
+            "Click to seek. Right-click to add/edit cue points. Drag markers to move.\n"
+            "Keyboard: Left/Right seek 5 s (Shift: 30 s), Home to the start."
+        )
 
     def set_peaks(self, peaks: np.ndarray) -> None:
         """Set waveform peak data (0.0-1.0 array)."""
@@ -158,6 +154,25 @@ class WaveformWidget(QWidget):
         """Emit full cue list as dicts."""
         cue_dicts = [{"pos": c.pos, "name": c.name, "num": c.num} for c in self._cue_points]
         self.cues_changed.emit(cue_dicts)
+
+    # --- Keyboard ---
+
+    SEEK_STEP_S = 5.0
+    SEEK_BIG_STEP_S = 30.0
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        if self._duration <= 0 or key not in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home):
+            super().keyPressEvent(event)
+            return
+        if key == Qt.Key.Key_Home:
+            target = 0.0
+        else:
+            big = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+            step = self.SEEK_BIG_STEP_S if big else self.SEEK_STEP_S
+            direction = 1 if key == Qt.Key.Key_Right else -1
+            target = self._position * self._duration + direction * step
+        self.seek_requested.emit(max(0.0, min(self._duration, target)))
 
     # --- Mouse events ---
 
@@ -310,7 +325,7 @@ class WaveformWidget(QWidget):
 
             for i, cue in enumerate(self._cue_points):
                 cx = int(cue.pos / self._duration * w)
-                color = CUE_COLORS[i % len(CUE_COLORS)]
+                color, badge_text = self._cue_colors[i % len(self._cue_colors)]
                 is_hover = i == self._hovered_cue_index
                 is_drag = i == self._dragging_cue_index
 
@@ -329,7 +344,7 @@ class WaveformWidget(QWidget):
                 painter.setBrush(color)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawRoundedRect(badge_x, 1, badge_w, badge_h, 3, 3)
-                painter.setPen(QColor("#fff"))
+                painter.setPen(badge_text)
                 painter.drawText(badge_x, 1, badge_w, badge_h, Qt.AlignmentFlag.AlignCenter, label)
 
                 # Name label below badge
@@ -341,5 +356,10 @@ class WaveformWidget(QWidget):
         painter.setPen(QPen(self._color_playhead, 2))
         px = int(playhead_x)
         painter.drawLine(px, 0, px, h)
+
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(self._color_focus, 1))
+            painter.drawRect(0, 0, w - 1, h - 1)
 
         painter.end()

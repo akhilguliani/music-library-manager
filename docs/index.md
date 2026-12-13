@@ -58,7 +58,7 @@ vdj-manager files remap --apply --mynvme
 vdj-manager normalize measure --workers 8 --export loudness.csv
 
 # Export to Serato
-vdj-manager export serato --all
+vdj-manager export serato
 ```
 
 ## System Requirements

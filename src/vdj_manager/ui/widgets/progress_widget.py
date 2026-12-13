@@ -48,9 +48,16 @@ class ProgressWidget(QWidget):
 
         self._is_paused = False
         self._is_running = False
+        self._worker: Any = None  # set by connect_worker
 
         self._setup_ui()
         self.reset()
+        for signal, action in (
+            (self.pause_requested, "pause"),
+            (self.resume_requested, "resume"),
+            (self.cancel_requested, "cancel"),
+        ):
+            signal.connect(lambda a=action: self._control(a))
 
     @property
     def is_paused(self) -> bool:
@@ -298,18 +305,16 @@ class ProgressWidget(QWidget):
         self.cancel_requested.emit()
 
     def connect_worker(self, worker: Any) -> None:
-        """Connect this widget to a PausableWorker.
-
-        This connects all the worker's signals to the appropriate slots.
-
-        Args:
-            worker: PausableWorker instance.
-        """
+        """Show a PausableWorker's progress, results and run messages, and
+        send Pause/Resume/Cancel to it (and only it: the buttons follow the
+        latest worker, not every worker ever connected)."""
+        self._worker = worker
         worker.progress.connect(self.update_progress)
         worker.result_ready.connect(self.add_result)
         worker.status_changed.connect(self.on_status_changed)
         worker.finished_work.connect(self.on_finished)
+        worker.notice.connect(self.set_status)
 
-        self.pause_requested.connect(worker.pause)
-        self.resume_requested.connect(worker.resume)
-        self.cancel_requested.connect(worker.cancel)
+    def _control(self, action: str) -> None:
+        if self._worker is not None:
+            getattr(self._worker, action)()

@@ -203,16 +203,6 @@ class TestTrackTableModel:
         assert model.get_track(-1) is None
         assert model.get_track(10) is None
 
-    def test_get_track_at_index(self, app, sample_tracks):
-        """Test getting track from model index."""
-        model = TrackTableModel()
-        model.set_tracks(sample_tracks)
-
-        index = model.index(1, 0)
-        track = model.get_track_at_index(index)
-        assert track is not None
-        assert track.file_path == "/path/to/track2.mp3"
-
     def test_find_track_row(self, app, sample_tracks):
         """Test finding track row by file path."""
         model = TrackTableModel()

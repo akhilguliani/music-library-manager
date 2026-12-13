@@ -139,6 +139,36 @@ def db_status(db_choice: str, check_files: bool):
         console.print(table)
 
 
+@db.command("prune-backups")
+@click.option("--apply", "apply_", is_flag=True, help="Delete the listed backups")
+def db_prune_backups(apply_: bool):
+    """Delete old database backups (preview by default).
+
+    Per database, keeps the newest backups, the newest of each day for the
+    last weeks and the newest of each month before that
+    (config.BACKUP_RETENTION). Folder backups are not touched.
+    """
+    backup_mgr = BackupManager()
+    remove = backup_mgr.plan_prune()
+    kept = len(backup_mgr.list_backups()) - len(remove)
+    if not remove:
+        console.print(f"Nothing to prune ({kept} backups kept)")
+        return
+    size = sum(p.stat().st_size for p in remove)
+    for path in remove:
+        console.print(f"  [dim]{path.name}[/dim]")
+    if not apply_:
+        console.print(
+            f"Would delete {len(remove)} backups ({format_size(size)}), keep {kept}"
+            " - run with --apply to delete"
+        )
+        return
+    backup_mgr.prune()
+    console.print(
+        f"[green]✓[/green] Deleted {len(remove)} backups ({format_size(size)}), kept {kept}"
+    )
+
+
 @db.command("backup")
 @click.option("--local", "db_choice", flag_value="local", help="Backup local database")
 @click.option("--mynvme", "db_choice", flag_value="mynvme", help="Backup MyNVMe database")
@@ -210,6 +240,12 @@ def db_validate(db_choice: str, verbose: bool):
         str(report["audio_missing"]),
         "[red]✗[/red]" if report["audio_missing"] > 0 else "[green]✓[/green]",
     )
+    if report["audio_offline"]:
+        table.add_row(
+            f"Audio files (drive not connected: {', '.join(report['offline_volumes'])})",
+            str(report["audio_offline"]),
+            "[yellow]![/yellow]",
+        )
     table.add_row(
         "Non-audio entries",
         str(report["non_audio"]),
@@ -293,7 +329,9 @@ def db_clean(non_audio: bool, missing: bool, dry_run: bool, db_choice: str):
         console.print(f"Found {len(non_audio_songs)} non-audio entries")
 
     if missing:
-        missing_songs = validator.find_missing_files(db.iter_songs())
+        missing_songs, offline = validator.split_missing(db.iter_songs())
+        if offline:
+            console.print(f"[yellow]{validator.offline_note(len(offline))}[/yellow]")
         # Avoid duplicates
         existing_paths = {s.file_path for s in to_remove}
         for song in missing_songs:
@@ -455,7 +493,9 @@ def files_remove(missing: bool, dry_run: bool, db_choice: str):
     db = get_database(path)
     validator = FileValidator()
 
-    to_remove = validator.find_missing_files(db.iter_songs())
+    to_remove, offline = validator.split_missing(db.iter_songs())
+    if offline:
+        console.print(f"[yellow]{validator.offline_note(len(offline))}[/yellow]")
 
     if not to_remove:
         console.print("[green]No entries to remove[/green]")
@@ -569,6 +609,11 @@ def files_remap(
             backup_mgr = BackupManager()
             backup_mgr.create_backup(path, label="pre_remap")
 
+        from .analysis.labels import LabelStore
+        from .analysis.tag_history import TagHistory
+
+        tag_history = TagHistory()  # tool-owned tags follow renamed paths
+        labels = LabelStore()  # and so do the user's labels
         remapped = 0
         failed = 0
 
@@ -582,6 +627,8 @@ def files_remap(
             else:
                 if db.remap_path(old_path, new_path):
                     remapped += 1
+                    tag_history.remap_path(old_path, new_path)
+                    labels.remap_path(old_path, new_path)
                 else:
                     failed += 1
 
@@ -646,15 +693,1218 @@ def analyze():
     pass
 
 
+def _open_db(db_choice: str) -> VDJDatabase | None:
+    """Load the chosen database, or print an error and return None."""
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    if not path.exists():
+        console.print(f"[red]Database not found: {path}[/red]")
+        return None
+    return get_database(path)
+
+
+def _choose_and_report(db: VDJDatabase, sample: int | None, seed: int, limit: int | None):
+    """Shared track selection for analyze commands; prints the skip summary."""
+    from .analysis.track_filter import choose_tracks, narrow_tracks
+
+    candidates, skipped = choose_tracks(db.songs.values())
+    console.print(f"Eligible: [bold]{len(candidates)}[/bold] tracks")
+    for reason, count in skipped.most_common():
+        console.print(f"  [dim]skipped {count:>5}  {reason}[/dim]")
+    return narrow_tracks(candidates, sample, seed, limit), skipped
+
+
+def _progress() -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+    )
+
+
+@analyze.command("features")
+@click.option("--sample", type=int, help="Analyze N tracks spread across top-level folders")
+@click.option("--seed", type=int, default=0, show_default=True, help="Random seed for --sample")
+@click.option("--limit", type=int, help="Analyze at most N tracks (in database order)")
+@click.option("--models/--no-models", default=True, help="Also run the Essentia model suite")
+@click.option("--force", is_flag=True, help="Recompute even if cached")
+@click.option(
+    "--workers",
+    type=int,
+    default=None,
+    help="Parallel worker processes (default: 4; TensorFlow already uses all cores)",
+)
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track results (features, models, timing) to this JSON file",
+)
+@click.option(
+    "--cooldown-every",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Pause after every N tracks so the machine and drive can cool (0 = off)",
+)
+@click.option(
+    "--cooldown-seconds",
+    type=float,
+    default=180.0,
+    show_default=True,
+    help="Length of each cool-down pause",
+)
+@click.option(
+    "--thermal-guard/--no-thermal-guard",
+    default=True,
+    help="Pause while macOS reports thermal pressure (pmset -g therm)",
+)
+@click.option("--dry-run", is_flag=True, help="Show what would be analyzed")
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_features(
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    models: bool,
+    force: bool,
+    workers: int | None,
+    report_path: Path | None,
+    cooldown_every: int,
+    cooldown_seconds: float,
+    thermal_guard: bool,
+    dry_run: bool,
+    db_choice: str,
+):
+    """Compute and cache the shared audio feature vector (features:v2).
+
+    Results go to the analysis cache only; database.xml is never modified.
+    Re-running resumes where it left off (cached tracks are skipped).
+
+    For long runs, --cooldown-every/--cooldown-seconds add scheduled pauses,
+    the thermal guard waits out macOS thermal pressure, and the run waits
+    (instead of failing tracks) if the music volume is unmounted.
+    """
+    import functools
+    import json
+    import time
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.batch_runner import RunGuards, run_tracks, tensorflow_workers
+    from .analysis.feature_store import analyze_features_single, find_uncached
+    from .analysis.run_guards import CooldownScheduler
+    from .analysis.track_filter import top_level_folder
+    from .files.validator import volume_root
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    candidates, skipped = _choose_and_report(db, sample, seed, limit)
+    if not candidates:
+        console.print("[green]No tracks to analyze[/green]")
+        return
+
+    with_models = models
+    if models:
+        from .analysis.model_suite import ModelSuite
+
+        suite = ModelSuite()
+        if suite.is_available:
+            # Download once here so worker processes don't race on the files.
+            from .analysis.model_downloader import ensure_models
+
+            console.print("[cyan]Checking model files...[/cyan]")
+            ensure_models(suite.required_models())
+        else:
+            with_models = False
+            console.print(
+                "[yellow]essentia-tensorflow not installed: computing signal features only[/yellow]"
+            )
+
+    by_local = {local: song for song, local in candidates}
+    todo = list(by_local)
+    if not force:
+        todo = find_uncached(AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH), todo, with_models)
+    cached = len(by_local) - len(todo)
+    console.print(
+        f"Analyzing [bold]{len(todo)}[/bold] tracks ({cached} already cached, "
+        f"models={'on' if with_models else 'off'})"
+    )
+    if dry_run:
+        console.print("[yellow]Dry run - no analysis performed[/yellow]")
+        return
+
+    max_workers = workers or tensorflow_workers()
+    job = functools.partial(
+        analyze_features_single,
+        cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
+        with_models=with_models,
+        force=force,
+    )
+    results: list[dict] = []
+    started = time.perf_counter()
+
+    with _progress() as progress:
+        task = progress.add_task("Extracting features...", total=len(todo))
+
+        def log(msg: str) -> None:
+            progress.console.print(f"[yellow]{time.strftime('%H:%M:%S')} {msg}[/yellow]")
+
+        def on_result(res: dict) -> None:
+            song = by_local[res["file_path"]]
+            row = res if report_path else {k: v for k, v in res.items() if k != "entry"}
+            row["db_path"] = song.file_path
+            row["folder"] = top_level_folder(song.file_path)
+            results.append(row)
+            progress.advance(task)
+
+        run_tracks(
+            job,
+            [(local, (local, by_local[local].actual_bpm)) for local in todo],
+            workers=max_workers,
+            on_result=on_result,
+            log=log,
+            guards=RunGuards(
+                volume=volume_root(todo[0]) if todo else None,
+                cooldown=CooldownScheduler(cooldown_every, cooldown_seconds, log),
+                thermal=thermal_guard,
+            ),
+        )
+
+    elapsed = time.perf_counter() - started
+    counts = Counter(r["status"] for r in results)
+    computed = [r for r in results if r["status"] == "ok"]
+    console.print(
+        f"[green]✓[/green] {counts['ok']} computed, {cached + counts['cached']} cached, "
+        f"{counts['error']} failed in {elapsed:.0f}s with {max_workers} workers"
+    )
+    if computed:
+        per_track = sum(sum(r["timing"].values()) for r in computed) / len(computed)
+        console.print(
+            f"  mean {per_track:.2f}s CPU per computed track, "
+            f"{elapsed / len(results):.2f}s wall per track overall"
+        )
+    for r in results:
+        if r["status"] == "error":
+            console.print(f"  [red]failed:[/red] {r['db_path']}: {r.get('error')}")
+
+    if report_path:
+        report_path.write_text(
+            json.dumps(
+                {
+                    "elapsed_s": elapsed,
+                    "workers": max_workers,
+                    "skipped": dict(skipped),
+                    "results": results,
+                },
+                indent=1,
+            )
+        )
+        console.print(f"Report written to {report_path}")
+
+
+@analyze.command("metadata")
+@click.option("--sample", type=int, help="Look up N tracks spread across top-level folders")
+@click.option("--seed", type=int, default=0, show_default=True, help="Random seed for --sample")
+@click.option("--limit", type=int, help="Look up at most N tracks")
+@click.option(
+    "--sources",
+    default="musicbrainz,deezer,reccobeats,acoustid,lastfm,sonovault",
+    show_default=True,
+    help="Comma-separated sources to use (keyed sources are skipped without a key)",
+)
+@click.option("--force", is_flag=True, help="Ignore cached identities and source records")
+@click.option("--workers", type=int, default=4, show_default=True, help="Concurrent lookups")
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track identity and enrichment to this JSON file",
+)
+@click.option("--dry-run", is_flag=True, help="Show eligible tracks and configured sources only")
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_metadata(
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    sources: str,
+    force: bool,
+    workers: int,
+    report_path: Path | None,
+    dry_run: bool,
+    db_choice: str,
+):
+    """Resolve track identity and fetch open metadata (metadata:v1 cache).
+
+    Identity: file ISRC/MBID tags, then AcoustID fingerprint, then fuzzy
+    text search with a duration check. Enrichment: ReccoBeats audio
+    features, MusicBrainz genres/tags, Last.fm tags, Sonovault (opt-in).
+    Results go to the analysis cache only; database.xml and audio files are
+    never modified. Re-running only fetches missing, failed or stale data.
+    """
+    import json
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .config import API_KEY_SOURCES
+    from .core.models import Song
+    from .metadata.resolver import (
+        METADATA_ANALYSIS_TYPE,
+        MetadataClients,
+        fill_reccobeats,
+        resolve_and_cache,
+    )
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+
+    wanted = {s.strip() for s in sources.split(",") if s.strip()}
+    clients = MetadataClients.from_config(wanted)
+    active = sorted(name for name, client in vars(clients).items() if client is not None)
+    console.print(f"Sources: [bold]{', '.join(active) or 'none'}[/bold]")
+    for name, (env_var, key_file) in API_KEY_SOURCES.items():
+        if name in wanted and name not in active:
+            console.print(f"  [dim]{name} skipped: no API key ({env_var} or {key_file})[/dim]")
+
+    candidates, _ = _choose_and_report(db, sample, seed, limit)
+    console.print(f"Looking up [bold]{len(candidates)}[/bold] tracks")
+    if not candidates:
+        return
+    if dry_run:
+        console.print("[yellow]Dry run - no lookups performed[/yellow]")
+        return
+
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    # ReccoBeats is fetched afterwards in batches of 40 ISRCs.
+    skip = frozenset({"reccobeats"}) if clients.reccobeats else frozenset()
+    results: list[dict] = []
+
+    def work(song: Song, local: str) -> dict:
+        try:
+            entry = resolve_and_cache(song, local, cache, clients, force=force, skip=skip)
+        except Exception as e:  # one bad track must not stop the run
+            entry = {"identity": {"method": "error", "error": str(e)}, "sources": {}}
+        return {"db_path": song.file_path, "file_path": local, **entry}
+
+    with _progress() as progress:
+        task = progress.add_task("Looking up metadata...", total=len(candidates))
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = [pool.submit(work, song, local) for song, local in candidates]
+            for future in as_completed(futures):
+                results.append(future.result())
+                progress.advance(task)
+
+    if clients.reccobeats:
+        console.print("[cyan]Fetching ReccoBeats audio features (40 per request)...[/cyan]")
+        updated = fill_reccobeats(cache, [local for _, local in candidates], clients.reccobeats)
+        console.print(f"  ReccoBeats checked for {updated} tracks")
+
+    methods = Counter(r["identity"].get("method", "none") for r in results)
+    table = Table(title="Identity")
+    table.add_column("Method")
+    table.add_column("Tracks", justify="right")
+    for method, count in methods.most_common():
+        table.add_row(method, str(count))
+    console.print(table)
+
+    # Re-read entries (one query) so totals include the batched ReccoBeats data.
+    stored = cache.get_batch([r["file_path"] for r in results], METADATA_ANALYSIS_TYPE)
+    for r in results:
+        if r["file_path"] in stored:
+            r.update(json.loads(stored[r["file_path"]]))
+    statuses = Counter(
+        f"{name}:{rec.get('status')}" for r in results for name, rec in r["sources"].items()
+    )
+    for key, count in sorted(statuses.items()):
+        console.print(f"  {key:24s} {count}")
+    if report_path:
+        report_path.write_text(json.dumps({"results": results}, indent=1))
+        console.print(f"Report written to {report_path}")
+
+
+def _model_tag_options(what: str, examples: int):
+    """Options shared by the label-trained tag commands (elements, style)."""
+    options = [
+        click.option(
+            "--apply", "apply_changes", is_flag=True, help=f"Write {what} to database.xml"
+        ),
+        click.option("--untagged", is_flag=True, help=f"Only tracks without {what} yet"),
+        click.option("--recalibrate", is_flag=True, help="Refit the model"),
+        click.option("--sample", type=int, help="Only consider N tracks spread across folders"),
+        click.option("--seed", type=int, default=0, show_default=True),
+        click.option("--limit", type=int, help="Only consider the first N tracks"),
+        click.option(
+            "--examples",
+            type=int,
+            default=examples,
+            show_default=True,
+            help="Random examples per tag",
+        ),
+        click.option(
+            "--report",
+            "report_path",
+            type=click.Path(dir_okay=False, path_type=Path),
+            help="Write per-track before/after tags and scores to this JSON file",
+        ),
+        click.option("--local", "db_choice", flag_value="local", help="Use local database"),
+        click.option(
+            "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+        ),
+    ]
+
+    def decorate(f):
+        for option in reversed(options):
+            f = option(f)
+        return f
+
+    return decorate
+
+
+def _model_tag_scope(db_choice, sample, seed, limit, untagged, has_tag, load_answers, what):
+    """``(db, candidates, scope, answers)`` for a label-trained tag command,
+    or None when the database can't be opened. ``has_tag(scope)`` -> the
+    database paths that already carry the command's tag (for --untagged);
+    ``load_answers(LabelStore)`` -> the Labeling answers it trains on."""
+    from .analysis.labels import LabelStore
+    from .analysis.track_filter import narrow_tracks
+
+    db = _open_db(db_choice)
+    if db is None:
+        return None
+    candidates, _ = _choose_and_report(db, None, 0, None)
+    scope = narrow_tracks(candidates, sample, seed, limit)
+    if untagged:
+        tagged = has_tag(scope)
+        scope = [(song, local) for song, local in scope if song.file_path not in tagged]
+    answers = load_answers(LabelStore())
+    count = sum(len(v) if isinstance(v, dict) else 1 for v in answers.values())
+    if count:
+        console.print(f"Using {count} {what} labels from the Labeling tab")
+    return db, candidates, scope, answers
+
+
+def _tagged_paths(has_tag):
+    """``has_tag(song)`` predicate -> ``_model_tag_scope``'s scope form."""
+    return lambda scope: {song.file_path for song, _ in scope if has_tag(song)}
+
+
+def _sample_tables(rng, groups: dict[str, list], examples: int, columns: dict) -> None:
+    """``examples`` random plans per group, one table each; ``columns``
+    = name -> (plan -> text)."""
+    for title, plans in groups.items() if examples > 0 else ():
+        picks = rng.sample(plans, min(examples, len(plans)))
+        table = Table(title=f"{title}: {len(picks)} random tracks")
+        for name in columns:
+            table.add_column(name, max_width=58 if name == "Track" else 28)
+        for p in picks:
+            table.add_row(*(fn(p) for fn in columns.values()))
+        console.print(table)
+
+
+def _folder(plan) -> str:
+    return plan.song.file_path.replace("\\", "/").rsplit("/", 2)[-2]
+
+
+def _finish_vocab_run(db, db_choice: str, run, history, report_path, apply_changes, what: str):
+    """Shared tail of tag-vocabulary commands: JSON report, then preview
+    notice or apply (backup, history, User2 write, save)."""
+    import json
+
+    from .analysis.vocab_tagging import apply_run
+
+    if report_path:
+        report_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "db_path": p.song.file_path,
+                        "before": p.plan.before,
+                        "after": p.plan.after,
+                        "tags": p.tags.tags,
+                        "scores": p.tags.scores,
+                        **({"notes": p.tags.notes} if p.tags.notes else {}),
+                    }
+                    for p in run.plans
+                ],
+                indent=1,
+            )
+        )
+        console.print(f"Report written to {report_path}")
+
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write tags[/yellow]")
+        return
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    try:
+        run_id = apply_run(db, path, run, history)
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    console.print(f"[green]✓[/green] Wrote {what} to {len(run.changed)} tracks (run #{run_id})")
+
+
+@analyze.command("dance-tags")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write tags to database.xml")
+@click.option(
+    "--recalibrate",
+    is_flag=True,
+    help="Rebuild the library calibration from all cached feature vectors",
+)
+@click.option(
+    "--strictness",
+    type=float,
+    default=1.0,
+    show_default=True,
+    help="Above 1 = fewer tags, below 1 = more tags (scales every tag's share)",
+)
+@click.option("--sample", type=int, help="Only consider N tracks spread across folders")
+@click.option("--seed", type=int, default=0, show_default=True)
+@click.option("--limit", type=int, help="Only consider the first N tracks")
+@click.option("--show", type=int, default=30, show_default=True, help="Preview rows to print")
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track before/after tags and scores to this JSON file",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_dance_tags(
+    apply_changes: bool,
+    recalibrate: bool,
+    strictness: float,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    show: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Tag tracks with the dance mood vocabulary (threshold-based).
+
+    Scores come from the features:v2 cache (run `analyze features` first).
+    Previews by default; --apply backs up and writes Tags/@User2. Hand tags
+    are never removed: the tool only replaces tags its history says it
+    wrote, plus the legacy MTG-Jamendo / heuristic mood tags. Every applied
+    change is recorded in ~/.vdj_manager/tags.db.
+    """
+    import random
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.dance_vocab import DANCE
+    from .analysis.model_suite import ModelSuite
+    from .analysis.mood_backend import MOOD_TOOL_HASHTAGS
+    from .analysis.tag_history import TagHistory
+    from .analysis.track_filter import narrow_tracks
+    from .analysis.vocab_tagging import prepare_run
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    # Calibration (when needed) uses every eligible track; --sample/--limit
+    # only narrow which tracks are previewed or written.
+    candidates, _ = _choose_and_report(db, None, 0, None)
+    scope = narrow_tracks(candidates, sample, seed, limit)
+    history = TagHistory()
+    run = prepare_run(
+        candidates,
+        scope,
+        DANCE,
+        history,
+        AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+        ModelSuite().required_models(),
+        strictness=strictness,
+        recalibrate=recalibrate,
+        legacy=MOOD_TOOL_HASHTAGS,
+    )
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Calibrated on {run.calibration.n_tracks} tracks "
+            f"(calibration #{run.calibration_id})[/cyan]"
+        )
+    if run.calibration.n_tracks < 0.8 * len(candidates):
+        console.print(
+            f"[yellow]Calibration covers {run.calibration.n_tracks} of {len(candidates)} tracks; "
+            "after the full features run, use --recalibrate.[/yellow]"
+        )
+    if not run.plans:
+        console.print(
+            "[yellow]No feature vectors in scope: run `vdj-manager analyze features` first.[/yellow]"
+        )
+        return
+
+    plans = run.plans
+    changed = run.changed
+    tag_counts = Counter(t for p in plans for t in p.tags.tags)
+    per_track = Counter(len(p.tags.tags) for p in plans)
+    console.print(f"\n[bold]Dance tags[/bold] ({DANCE.version}, strictness {strictness})")
+    for tag, count in tag_counts.most_common():
+        console.print(f"  #{tag:15s} {count:6d}  {count / len(plans):6.1%}")
+    console.print(f"  tags per track: {dict(sorted(per_track.items()))}")
+    console.print(f"  {len(changed)} of {len(plans)} tracks would change")
+
+    table = Table(title=f"Preview ({min(show, len(changed))} random changed tracks)")
+    table.add_column("Track", max_width=40)
+    table.add_column("Before", max_width=36)
+    table.add_column("After")
+    for p in random.Random(seed).sample(changed, min(show, len(changed))):
+        table.add_row(p.song.display_name, p.plan.before or "-", p.plan.after)
+    console.print(table)
+
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "dance tags")
+
+
+@analyze.command("elements")
+@_model_tag_options("element tags", examples=15)
+@click.option(
+    "--reseed",
+    is_flag=True,
+    help="Re-read the seed lists from the Elements folder (implies --recalibrate)",
+)
+def analyze_elements(
+    apply_changes: bool,
+    untagged: bool,
+    recalibrate: bool,
+    reseed: bool,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    examples: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Tag tracks with an element (Earth/Water/Fire/Wind) and a tier.
+
+    A classifier trained on the hand-built Elements tier lists (snapshotted
+    to ~/.vdj_manager/element_seeds.json) plus the stated element axes.
+    Writes #<element> #<tier> and, when close, a secondary #<element> to
+    Tags/@User2; the weakest tracks get no element. Previews by default.
+    """
+    import random
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.elements import (
+        ELEMENT_NAMES,
+        ElementModel,
+        has_element_tag,
+        load_seeds,
+        prepare_elements,
+        training_labels,
+    )
+    from .analysis.model_suite import ModelSuite
+    from .analysis.tag_history import TagHistory
+    from .config import ELEMENTS
+
+    found = _model_tag_scope(
+        db_choice,
+        sample,
+        seed,
+        limit,
+        untagged,
+        _tagged_paths(has_element_tag),
+        lambda store: store.answers_by_source("elements"),
+        "elements",
+    )
+    if found is None:
+        return
+    db, candidates, scope, answers = found
+    try:
+        seeds = load_seeds(reseed=reseed)
+    except (OSError, ValueError) as e:
+        console.print(f"[red]Cannot read element seeds: {e}[/red]")
+        raise SystemExit(1) from e
+    history = TagHistory()
+    try:
+        run = prepare_elements(
+            candidates,
+            scope,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            ModelSuite().required_models(),
+            training_labels(seeds, answers, candidates),
+            recalibrate=recalibrate or reseed,
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    model = run.calibration
+    assert isinstance(model, ElementModel)
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Fitted on {model.n_train} seed tracks, calibrated on {model.n_tracks} "
+            f"(model #{run.calibration_id})[/cyan]"
+        )
+    recall = "  ".join(f"{e} {v:.0%}" for e, v in model.cv["recall"].items())
+    console.print(
+        f"Seed-list agreement ({model.cv.get('folds', 5)}-fold CV): {model.cv['accuracy']:.0%}  ({recall}); "
+        f"axes weight {model.axes_weight}"
+    )
+    if not run.plans:
+        console.print("[yellow]No feature vectors in scope (run `analyze features`).[/yellow]")
+        return
+
+    plans = run.plans
+    table = Table(title=f"Elements ({run.vocab.version})")
+    table.add_column("Element")
+    table.add_column("Tracks", justify="right")
+    n_tiers = len(ELEMENTS[ELEMENT_NAMES[0]]["tiers"])
+    for i in range(n_tiers):
+        table.add_column(f"Tier {i + 1}", justify="right")
+    table.add_column("+ secondary", justify="right")
+    by_element: dict[str, list] = {element: [] for element in ELEMENT_NAMES}
+    for p in plans:
+        if p.tags.tags:
+            by_element[p.tags.tags[0]].append(p)
+    for element, mine in by_element.items():
+        tiers = Counter(p.tags.tags[1] for p in mine)
+        table.add_row(
+            element,
+            str(len(mine)),
+            *(f"{t} {tiers[t]}" for t in ELEMENTS[element]["tiers"]),
+            str(sum(len(p.tags.tags) == 3 for p in mine)),
+        )
+    table.add_row("no element", str(sum(not p.tags.tags for p in plans)), *[""] * (n_tiers + 1))
+    console.print(table)
+    console.print(f"  {len(run.changed)} of {len(plans)} tracks would change")
+
+    rng = random.Random(seed)
+    for element, mine in by_element.items() if examples > 0 else ():
+        picks = rng.sample(mine, min(examples, len(mine)))
+        sample_table = Table(title=f"{element.title()}: {len(picks)} random tracks")
+        sample_table.add_column("Track", max_width=58)
+        sample_table.add_column("Tier")
+        sample_table.add_column("E", justify="right")
+        sample_table.add_column("Also")
+        for p in sorted(picks, key=lambda p: p.tags.scores.get("tier_value", 0.0)):
+            sample_table.add_row(
+                p.song.display_name,
+                p.tags.tags[1],
+                str(p.song.energy or "-"),
+                p.tags.tags[2] if len(p.tags.tags) == 3 else "",
+            )
+        console.print(sample_table)
+
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "element tags")
+
+
+@analyze.command("style")
+@_model_tag_options("style tags", examples=10)
+def analyze_style(
+    apply_changes: bool,
+    untagged: bool,
+    recalibrate: bool,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    examples: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Tag tracks with a style: #zouk, #kizomba or #fusion.
+
+    Clear labels you already wrote decide (title cues like "Zouk Remix",
+    Genre Zouk/Kizomba/Zoukable, #Kiz, Labeling answers); a classifier
+    trained on those plus Genre and folder names tags every other track.
+    Previews by default.
+    """
+    import random
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.model_suite import ModelSuite
+    from .analysis.style import StyleModel, has_style_tag, prepare_style
+    from .analysis.tag_history import TagHistory
+    from .config import STYLES
+
+    found = _model_tag_scope(
+        db_choice,
+        sample,
+        seed,
+        limit,
+        untagged,
+        _tagged_paths(has_style_tag),
+        lambda store: store.answers_by_source("style"),
+        "style",
+    )
+    if found is None:
+        return
+    db, candidates, scope, answers = found
+    history = TagHistory()
+    try:
+        run = prepare_style(
+            candidates,
+            scope,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            ModelSuite().required_models(),
+            answers,
+            recalibrate=recalibrate,
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    model = run.calibration
+    assert isinstance(model, StyleModel)
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Fitted on {model.n_train} labeled tracks of {model.n_tracks} "
+            f"(model #{run.calibration_id})[/cyan]"
+        )
+    cv = model.cv
+    recall = "  ".join(f"{s} {v:.0%}" for s, v in cv["recall"].items())
+    console.print(
+        f"Label agreement ({cv['folds']}-fold CV): {cv['accuracy']:.0%} "
+        f"(clear labels {cv['strong_accuracy']:.0%}); recall {recall}"
+    )
+    if not run.plans:
+        console.print("[yellow]No feature vectors in scope (run `analyze features`).[/yellow]")
+        return
+
+    plans = run.plans
+    table = Table(title=f"Style ({run.vocab.version})")
+    for column in ("Style", "Tracks", "From your labels", "From the model", "Model disagrees"):
+        table.add_column(column, justify="left" if column == "Style" else "right")
+    for style in STYLES:
+        mine = [p for p in plans if p.tags.tags[0] == style]
+        from_model = sum(p.tags.notes["source"] == "model" for p in mine)
+        disagree = sum(p.tags.notes["model"] != style for p in mine)
+        table.add_row(
+            style, str(len(mine)), str(len(mine) - from_model), str(from_model), str(disagree)
+        )
+    console.print(table)
+    sources = Counter(p.tags.notes["source"] for p in plans)
+    console.print("  label sources: " + ", ".join(f"{k} {v}" for k, v in sources.most_common()))
+    console.print(f"  {len(run.changed)} of {len(plans)} tracks would change")
+
+    model_tagged = {
+        f"{style.title()} (model)": [
+            p for p in plans if p.tags.tags[0] == style and p.tags.notes["source"] == "model"
+        ]
+        for style in STYLES
+    }
+    _sample_tables(
+        random.Random(seed),
+        model_tagged,
+        examples,
+        {
+            "Track": lambda p: p.song.display_name,
+            "Genre": lambda p: (p.song.tags.genre or "") if p.song.tags else "",
+            "Folder": _folder,
+        },
+    )
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "style tags")
+
+
+@analyze.command("hashtags")
+@_model_tag_options("personal tags", examples=8)
+@click.option(
+    "--tag",
+    "only",
+    multiple=True,
+    help="Only learn this hand tag (repeatable, e.g. --tag Tribal); default: every tag "
+    "with enough examples",
+)
+def analyze_hashtags(
+    apply_changes: bool,
+    untagged: bool,
+    recalibrate: bool,
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    examples: int,
+    report_path: Path | None,
+    db_choice: str,
+    only: tuple[str, ...],
+):
+    """Learn your own User 2 hashtags (#ClearBeat, #Tribal, ...) and suggest them.
+
+    Trained on the tracks you tagged by hand plus yes/no answers from the
+    Labeling tab's hashtag queues. A tag is written only when the model
+    separates your tracks well (cross-validated AUC), to at most the top
+    few percent of the library. Your hand tags are never removed. Previews
+    by default.
+    """
+    import random
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.hashtags import FAMILY, HashtagModel, hashtag_answers, prepare_hashtags
+    from .analysis.model_suite import ModelSuite
+    from .analysis.tag_history import TagHistory
+    from .config import HASHTAG_RULES
+
+    history = TagHistory()
+
+    def owned_here(scope):
+        owned = history.owned_tags(FAMILY, [song.file_path for song, _ in scope])
+        return {path for path, tags in owned.items() if tags}
+
+    found = _model_tag_scope(
+        db_choice, sample, seed, limit, untagged, owned_here, hashtag_answers, "hashtag"
+    )
+    if found is None:
+        return
+    db, candidates, scope, answers = found
+    try:
+        run, labels = prepare_hashtags(
+            candidates,
+            scope,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            ModelSuite().required_models(),
+            answers,
+            only=list(only) or None,
+            recalibrate=recalibrate,
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    model = run.calibration
+    assert isinstance(model, HashtagModel)
+    if run.newly_calibrated:
+        console.print(
+            f"[cyan]Fitted on {model.n_tracks} tracks (model #{run.calibration_id})[/cyan]"
+        )
+    plans = run.plans
+    added: dict[str, list] = {tag: [] for tag in model.tags}
+    for p in plans:
+        for tag in p.plan.added:
+            added.setdefault(tag, []).append(p)
+    table = Table(title=f"Personal tags ({run.vocab.version})")
+    for column in ("Tag", "Your tracks", "AUC", "Recall", "Written", "Model adds"):
+        table.add_column(column, justify="left" if column in ("Tag", "Written") else "right")
+    for tag in model.tags:
+        st = model.cv["tags"][tag]
+        written = tag in model.written
+        table.add_row(
+            tag,
+            str(st["positives"]),
+            f"{st['auc']:.2f}",
+            f"{st['recall']:.0%}",
+            "yes" if written else f"[dim]no (AUC < {HASHTAG_RULES['min_auc']})[/dim]",
+            str(len(added[tag])) if written else "-",
+        )
+    console.print(table)
+    few = sorted(t for t, n in labels.counts.items() if 0 < n < HASHTAG_RULES["min_positives"])
+    if few:
+        console.print(
+            f"  [dim]fewer than {HASHTAG_RULES['min_positives']} examples: {' '.join(few)}[/dim]"
+        )
+    console.print(
+        '  [dim]Grow a tag with the Labeling tab\'s "#tag: suggestions" queue; '
+        "answers retrain the model.[/dim]"
+    )
+    console.print(f"  {len(run.changed)} of {len(plans)} tracks would change")
+    _sample_tables(
+        random.Random(seed),
+        {f"{tag} (model)": added[tag] for tag in model.written},
+        examples,
+        {"Track": lambda p: p.song.display_name, "Folder": _folder},
+    )
+    _finish_vocab_run(db, db_choice, run, history, report_path, apply_changes, "personal tags")
+
+
+@analyze.command("energy-scale")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write energy to Tags/@Grouping")
+@click.option(
+    "--scale",
+    type=click.Choice(["spread", "mik"]),
+    default="spread",
+    show_default=True,
+    help="spread = 10% of the library per level; mik = Mixed In Key's own scale",
+)
+@click.option(
+    "--overwrite",
+    is_flag=True,
+    help="Also replace existing Grouping energy values (default: fill empty only)",
+)
+@click.option("--recalibrate", is_flag=True, help="Refit the model on all cached tracks")
+@click.option("--show", type=int, default=20, show_default=True, help="Largest changes to list")
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-track current/new energy and scores to this JSON file",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_energy_scale(
+    apply_changes: bool,
+    scale: str,
+    overwrite: bool,
+    recalibrate: bool,
+    show: int,
+    report_path: Path | None,
+    db_choice: str,
+):
+    """Energy 1-10 learned from Mixed In Key (compare, then optionally write).
+
+    Fits a model from the features:v2 cache to MIK energy (run `analyze
+    features` and `analyze mik` first), so tracks without MIK get a value.
+    Previews by default: model accuracy, current vs new histograms and the
+    largest changes. --apply backs up and writes Grouping: empty values are
+    filled; existing energy is replaced only with --overwrite; non-energy
+    Grouping text is never touched. Changes are recorded in tags.db.
+    """
+    import json
+    from collections import Counter
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.energy_scale import apply_energy, plan_energy, prepare_energy
+    from .analysis.model_suite import ModelSuite
+    from .analysis.tag_history import TagHistory
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    candidates, _ = _choose_and_report(db, None, 0, None)
+    history = TagHistory()
+    models = ModelSuite().required_models()
+    try:
+        run = prepare_energy(
+            candidates,
+            history,
+            AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH),
+            models,
+            recalibrate=recalibrate,
+        )
+    except ValueError as e:
+        console.print(f"[yellow]{e}: run `analyze features` and `analyze mik` first.[/yellow]")
+        return
+    cv = run.model.cv
+    verb = "Fitted" if run.newly_fitted else "Using stored"
+    console.print(
+        f"[cyan]{verb} model #{run.model_id} on {run.model.n_train} MIK tracks:[/cyan] "
+        f"rank corr {cv.get('spearman')}, within ±1 {cv.get('within1', 0):.0%}, "
+        f"exact {cv.get('exact', 0):.0%} (cross-validated)"
+    )
+    scores = run.scores
+    from_model = sum(s.source == "model" for s in scores.values())
+    console.print(f"  {len(scores)} tracks scored ({from_model} without MIK, from audio only)")
+
+    current = Counter(song.energy for song, local in candidates if local in scores)
+    spread = Counter(s.spread for s in scores.values())
+    mik = Counter(s.mik_scale for s in scores.values())
+    hist = Table(title="Energy levels: current Grouping vs new")
+    for col in ("Level", "Current", "Spread", "MIK scale"):
+        hist.add_column(col, justify="right")
+    for level in range(1, 11):
+        hist.add_row(str(level), str(current[level]), str(spread[level]), str(mik[level]))
+    hist.add_row("none", str(current[None]), "0", "0")
+    console.print(hist)
+
+    changes, stats = plan_energy(candidates, scores, scale, overwrite)
+    console.print(
+        f"\n[bold]{scale}[/bold] scale, {'overwrite' if overwrite else 'fill empty only'}:"
+    )
+    for outcome, count in stats.most_common():
+        console.print(f"  {outcome:45s} {count:6d}")
+
+    # Largest disagreements with the current value (whether or not written).
+    compared, _ = plan_energy(candidates, scores, scale, overwrite=True)
+    biggest = sorted(
+        (c for c in compared if c.current is not None),
+        key=lambda c: abs(c.new - c.current),  # type: ignore[operator]
+        reverse=True,
+    )[:show]
+    if biggest:
+        table = Table(title=f"{len(biggest)} largest differences from current Grouping")
+        table.add_column("Track", max_width=48)
+        for col in ("Current", "New", "MIK", "Audio"):
+            table.add_column(col, justify="right")
+        for c in biggest:
+            mik_value = str(c.score.mik_scale) if c.score.source == "mik" else "-"
+            table.add_row(
+                c.song.display_name,
+                str(c.current),
+                str(c.new),
+                mik_value,
+                f"{c.score.predicted:.1f}",
+            )
+        console.print(table)
+
+    if report_path:
+        report_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "db_path": song.file_path,
+                        "current": song.energy,
+                        **vars(scores[local]),
+                    }
+                    for song, local in candidates
+                    if local in scores
+                ],
+                indent=1,
+            )
+        )
+        console.print(f"Report written to {report_path}")
+
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write Grouping[/yellow]")
+        return
+    if not changes:
+        console.print("Nothing to write.")
+        return
+    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    try:
+        run_id = apply_energy(db, path, run, changes, scale, history, models)
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    console.print(f"[green]✓[/green] Wrote {scale} energy to {len(changes)} tracks (run #{run_id})")
+
+
+@analyze.command("tag-history")
+@click.option("--track", "track_path", help="Show every tag change for this database path")
+@click.option("--limit", type=int, default=20, show_default=True, help="Runs to list")
+def analyze_tag_history(track_path: str | None, limit: int):
+    """Show tagging runs, or the tag history of one track."""
+    import json
+
+    from .analysis.tag_history import TagHistory
+
+    history = TagHistory()
+    if track_path:
+        table = Table(title=f"Tag history: {track_path}")
+        for col in ("Run", "When", "Vocab", "Action", "Tag", "Score", "Reason"):
+            table.add_column(col)
+        for e in history.track_history(track_path):
+            score = "" if e["score"] is None else f"{e['score']:.2f}"
+            table.add_row(
+                str(e["run_id"]),
+                e["started_at"],
+                e["vocab_version"],
+                e["action"],
+                e["tag"],
+                score,
+                e["reason"] or "",
+            )
+        console.print(table)
+        return
+    table = Table(title="Tagging runs")
+    for col in ("Run", "Started", "Vocab", "Features", "Models", "Calib", "Strict", "Database"):
+        table.add_column(col)
+    for r in history.runs(limit):
+        table.add_row(
+            str(r["id"]),
+            r["started_at"],
+            r["vocab_version"],
+            r["features_version"],
+            str(len(json.loads(r["models"]))),
+            str(r["calibration_id"]),
+            f"{r['strictness']:.2f}",
+            r["db_path"] or "",
+        )
+    console.print(table)
+
+
+@analyze.command("mik")
+@click.option("--sample", type=int, help="Read N tracks spread across top-level folders")
+@click.option("--seed", type=int, default=0, show_default=True)
+@click.option("--limit", type=int, help="Read at most N tracks")
+@click.option("--force", is_flag=True, help="Re-read even if cached")
+@click.option(
+    "--workers",
+    type=int,
+    default=4,
+    show_default=True,
+    help="Parallel tag readers (drive-friendly)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def analyze_mik(
+    sample: int | None,
+    seed: int,
+    limit: int | None,
+    force: bool,
+    workers: int,
+    db_choice: str,
+):
+    """Cache Mixed In Key energy, key and energy segments.
+
+    Reads MIK's file tags (cached per file) and merges MIK's own collection
+    database (read-only, fresh every run). Feeds energy calibration;
+    database.xml and audio files are never modified (use `analyze
+    import-mik` to copy MIK values into the database).
+    """
+    import json
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.mik_data import (
+        MIK_TAGS_ANALYSIS_TYPE,
+        load_collections,
+        load_mik_records,
+        path_key,
+        read_mik_tags,
+    )
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    candidates, _ = _choose_and_report(db, sample, seed, limit)
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    paths = [local for _, local in candidates]
+    todo = (
+        paths
+        if force
+        else [p for p in paths if p not in cache.get_batch(paths, MIK_TAGS_ANALYSIS_TYPE)]
+    )
+    console.print(
+        f"Reading MIK tags for [bold]{len(todo)}[/bold] tracks ({len(paths) - len(todo)} cached)"
+    )
+
+    pending: list[tuple[str, str, str]] = []
+    with _progress() as progress, ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        task = progress.add_task("Reading MIK tags...", total=len(todo))
+        for path, tags in zip(todo, pool.map(read_mik_tags, todo)):
+            pending.append((path, MIK_TAGS_ANALYSIS_TYPE, json.dumps(tags, separators=(",", ":"))))
+            if len(pending) >= 500:  # flush so an interrupted run keeps progress
+                cache.put_batch(pending)
+                pending.clear()
+            progress.advance(task)
+    cache.put_batch(pending)
+
+    collection = load_collections()
+    matched = sum(1 for p in paths if path_key(p) in collection)
+    console.print(f"  MIK collection: {len(collection)} entries, {matched} match eligible tracks")
+    records = load_mik_records(cache, paths, collection)
+    found = [r for r in records.values() if r]
+    with_energy = [r for r in found if r["energy"] is not None]
+    console.print(
+        f"[green]✓[/green] MIK data for {len(found)} of {len(paths)} tracks "
+        f"({len(with_energy)} with energy, {sum(1 for r in found if r['segments'])} with energy segments)"
+    )
+    console.print(f"  energy: {dict(sorted(Counter(r['energy'] for r in with_energy).items()))}")
+    console.print(f"  mode: {dict(Counter((r['key'] or {}).get('mode') for r in found))}")
+
+
 @analyze.command("energy")
-@click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without energy")
 @click.option("--dry-run", is_flag=True, help="Show what would be analyzed")
 @click.option("--local", "db_choice", flag_value="local", help="Use local database")
 @click.option(
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
-def analyze_energy(analyze_all: bool, untagged: bool, dry_run: bool, db_choice: str):
+def analyze_energy(untagged: bool, dry_run: bool, db_choice: str):
     """Analyze tracks for energy levels."""
     # Import here to avoid slow import on CLI startup
     try:
@@ -723,7 +1973,6 @@ def analyze_energy(analyze_all: bool, untagged: bool, dry_run: bool, db_choice: 
 
 
 @analyze.command("mood")
-@click.option("--all", "analyze_all", is_flag=True, help="Analyze all tracks")
 @click.option("--untagged", is_flag=True, help="Only tracks without mood tags")
 @click.option(
     "--update-unknown",
@@ -750,7 +1999,6 @@ def analyze_energy(analyze_all: bool, untagged: bool, dry_run: bool, db_choice: 
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
 def analyze_mood(
-    analyze_all: bool,
     untagged: bool,
     update_unknown: bool,
     online: bool,
@@ -768,7 +2016,7 @@ def analyze_mood(
     heuristic backend. Assigns multiple mood tags per track based on
     confidence threshold.
     """
-    from .analysis.mood_backend import MOOD_CLASSES_SET, MoodModel, get_backend
+    from .analysis.mood_backend import MOOD_TOOL_HASHTAGS, MoodModel, get_backend
     from .config import get_lastfm_api_key
 
     path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
@@ -803,7 +2051,11 @@ def analyze_mood(
         return
 
     # Known mood hashtags for cleanup during re-analysis
-    known_mood_hashtags = {f"#{m}" for m in MOOD_CLASSES_SET} | {"#unknown"}
+    known_mood_hashtags = MOOD_TOOL_HASHTAGS
+    console.print(
+        "[dim]Note: `vdj-manager analyze dance-tags` supersedes this command "
+        "(dance vocabulary, calibrated thresholds, tag history).[/dim]"
+    )
 
     # Find tracks to analyze
     to_analyze = []
@@ -1177,7 +2429,6 @@ def normalize():
 
 
 @normalize.command("measure")
-@click.option("--all", "measure_all", is_flag=True, help="Measure all tracks")
 @click.option("--export", "export_csv", type=click.Path(), help="Export results to CSV")
 @click.option(
     "--workers",
@@ -1192,7 +2443,6 @@ def normalize():
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
 def normalize_measure(
-    measure_all: bool,
     export_csv: str | None,
     workers: int | None,
     limit: int | None,
@@ -1416,8 +2666,99 @@ def export():
     pass
 
 
+@export.command("folders")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write the folders (default: preview)")
+@click.option("--root", default=None, help="Root folder name (default: VDJ_FOLDERS_ROOT)")
+@click.option(
+    "--folders",
+    "folders_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="VirtualDJ Folders directory (default: next to the chosen database)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database's Folders")
+@click.option("--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe Folders")
+def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | None, db_choice: str):
+    """Write VirtualDJ filter folders that browse the library by our tags.
+
+    Elements (with tiers), Feelings, Pace, curated Combos and Styles as
+    live filters on User 2, plus ordered Play Paths (static lists that flow
+    by felt BPM, Camelot key and rising energy), under one root folder the
+    tool owns. Previews by
+    default; --apply refuses while VirtualDJ runs and backs up Folders first.
+    Folders you created are never overwritten.
+    """
+    from .analysis.elements import user2_words
+    from .analysis.track_filter import choose_tracks
+    from .config import BACKUP_DIR, STYLES, VDJ_FOLDERS_ROOT
+    from .core.database import virtualdj_running
+    from .export.vdj_folders import (
+        FolderOwnershipError,
+        apply_export,
+        backup_folders,
+        build_tree,
+        count_matches,
+        plan_export,
+        play_paths_tree,
+    )
+
+    db_path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    folders_dir = folders_dir or db_path.parent / "Folders"
+    root = root or VDJ_FOLDERS_ROOT
+    if not folders_dir.is_dir():
+        console.print(f"[red]Folders directory not found: {folders_dir}[/red]")
+        raise SystemExit(1)
+    if apply_changes and virtualdj_running():
+        console.print("[red]VirtualDJ is running: close it first (it rewrites its folders).[/red]")
+        raise SystemExit(1)
+    db = _open_db(db_choice)
+    songs = list(db.songs.values()) if db else []
+    styled = [s for s in songs if any(f"#{st}" in user2_words(s) for st in STYLES)]
+    paths = play_paths_tree(choose_tracks(styled)[0])
+    tree = build_tree() + paths
+    try:
+        plan = plan_export(folders_dir, root, tree)
+    except FolderOwnershipError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    counts = count_matches(tree, [s.tags.user2 or "" for s in songs if s.tags])
+    if db and not styled:
+        console.print(
+            "[yellow]No Play Paths yet: they need style tags (`analyze style --apply`).[/yellow]"
+        )
+    elif styled and not paths:
+        console.print("[yellow]No Play Paths: no style-tagged track resolved locally.[/yellow]")
+
+    def show(nodes, prefix: str = "", depth: int = 0) -> None:
+        for node in nodes:
+            path = f"{prefix}{node.name}"
+            if node.children:
+                console.print(f"  {'  ' * depth}[bold]{node.name}[/bold]")
+                show(node.children, f"{path}/", depth + 1)
+            else:
+                console.print(f"  {'  ' * depth}{node.name:22s} {counts[path]:6d}")
+
+    console.print(f"[bold]{root}[/bold] in {folders_dir} (tracks per folder now)")
+    show(tree)
+    console.print(
+        f"  write {len(plan.write)}, unchanged {len(plan.unchanged)}, "
+        f"remove {len(plan.remove)}, left alone (not ours) {len(plan.blocked)}"
+    )
+    for rel in plan.blocked:
+        console.print(f"  [yellow]not ours, kept: {rel}[/yellow]")
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write folders[/yellow]")
+        return
+    if not plan.changed:
+        console.print("[green]✓[/green] Folders already up to date")
+        return
+    backup = backup_folders(folders_dir, BACKUP_DIR, db_choice)
+    console.print(f"Backed up Folders to {backup}")
+    apply_export(plan)
+    console.print(f"[green]✓[/green] Wrote {len(plan.write)} files, removed {len(plan.remove)}")
+
+
 @export.command("serato")
-@click.option("--all", "export_all", is_flag=True, help="Export entire library")
 @click.option("--playlist", help="Export specific playlist")
 @click.option("--cues-only", is_flag=True, help="Only export cue points/beatgrid")
 @click.option("--dry-run", is_flag=True, help="Preview what would be exported")
@@ -1426,7 +2767,6 @@ def export():
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
 def export_serato(
-    export_all: bool,
     playlist: str | None,
     cues_only: bool,
     dry_run: bool,

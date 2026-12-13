@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from vdj_manager.core.database import VDJDatabase
+from vdj_manager.core.database import VDJDatabase, _verify_output
 
 
 @pytest.fixture
@@ -78,3 +78,108 @@ class TestAtomicSave:
         db_with_song.save()
         tmp_file = db_with_song.db_path.with_suffix(".xml.tmp")
         assert not tmp_file.exists()
+
+
+class TestSaveVerification:
+    """The new file must parse back to the same songs before it replaces the old."""
+
+    def test_unparseable_output_leaves_original_untouched(self, db_with_song):
+        original = db_with_song.db_path.read_bytes()
+        db_with_song.update_song_tags("/test/song.mp3", User2="#new")
+        with patch("vdj_manager.core.database.etree.fromstring", side_effect=_syntax_error()):
+            with pytest.raises(RuntimeError, match="not valid XML"):
+                db_with_song.save()
+        assert db_with_song.db_path.read_bytes() == original
+        assert not db_with_song.db_path.with_suffix(".xml.tmp").exists()
+
+    def test_song_count_mismatch_refused(self, db_with_song):
+        with pytest.raises(RuntimeError, match="0 songs in output, expected 1"):
+            _verify_output(b'<?xml version="1.0" encoding="UTF-8"?><VirtualDJ_Database />', 1)
+
+
+def _syntax_error():
+    from lxml import etree
+
+    try:
+        etree.fromstring(b"<broken")
+    except etree.XMLSyntaxError as e:
+        return e
+    raise AssertionError("expected a syntax error")
+
+
+class TestVirtualDJRunning:
+    @pytest.fixture(autouse=True)
+    def _virtualdj_closed(self):
+        """Override the conftest stub: these tests exercise the real check."""
+
+    def test_detects_process(self):
+        from vdj_manager.core.database import virtualdj_running
+
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            assert virtualdj_running()
+            run.return_value.returncode = 1
+            assert not virtualdj_running()
+
+    def test_no_pgrep_means_not_running(self):
+        from vdj_manager.core.database import virtualdj_running
+
+        with patch("subprocess.run", side_effect=FileNotFoundError):
+            assert not virtualdj_running()
+
+
+class TestSaveRefusedWhileVirtualDJRuns:
+    """VirtualDJ rewrites database.xml on quit: no save may land under it."""
+
+    def test_save_refuses_and_leaves_file_untouched(self, db_with_song):
+        from vdj_manager.core.database import VirtualDJRunningError
+
+        before = db_with_song.db_path.read_bytes()
+        db_with_song.update_song_tags("/test/song.mp3", Title="Changed")
+
+        with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+            with pytest.raises(VirtualDJRunningError):
+                db_with_song.save()
+        assert db_with_song.db_path.read_bytes() == before
+
+    def test_export_to_other_path_is_allowed(self, db_with_song, tmp_path):
+        with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+            db_with_song.save(tmp_path / "copy.xml")
+        assert (tmp_path / "copy.xml").exists()
+
+
+class TestDirtyFlag:
+    def test_mutation_marks_dirty_and_save_clears(self, db_with_song):
+        assert not db_with_song.dirty
+        assert not db_with_song.update_song_tags("/missing.mp3", Title="x")
+        assert not db_with_song.dirty
+        db_with_song.update_song_tags("/test/song.mp3", Title="Changed")
+        assert db_with_song.dirty
+        db_with_song.save()
+        assert not db_with_song.dirty
+
+    def test_failed_save_and_export_keep_dirty(self, db_with_song, tmp_path):
+        db_with_song.remove_song("/test/song.mp3")
+        db_with_song.save(tmp_path / "copy.xml")
+        assert db_with_song.dirty
+        with patch("vdj_manager.core.database.virtualdj_running", return_value=True):
+            with pytest.raises(RuntimeError):
+                db_with_song.save()
+        assert db_with_song.dirty
+
+    def test_edit_during_background_write_stays_dirty(self, db_with_song):
+        """The GUI writes a snapshot in a worker: later edits must not be lost."""
+        from vdj_manager.core.database import write_snapshot
+
+        db_with_song.update_song_tags("/test/song.mp3", Title="First")
+        snapshot = db_with_song.snapshot()
+        db_with_song.update_song_tags("/test/song.mp3", Title="Second")  # while writing
+        write_snapshot(snapshot)
+        db_with_song.mark_saved(snapshot)
+
+        assert db_with_song.dirty
+        on_disk = VDJDatabase(db_with_song.db_path)
+        on_disk.load()
+        assert on_disk.get_song("/test/song.mp3").tags.title == "First"
+        db_with_song.save()
+        assert not db_with_song.dirty

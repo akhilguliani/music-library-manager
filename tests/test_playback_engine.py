@@ -354,3 +354,119 @@ class TestPlaybackEngineVLC:
             mock_player.stop.assert_called_once()
             mock_player.release.assert_called_once()
             mock_instance.release.assert_called_once()
+
+    def test_play_resolves_windows_path_and_start_time(self):
+        """D:/ database paths open the local copy; the track keeps its db path."""
+        mock_vlc = MagicMock()
+        mock_instance = MagicMock()
+        mock_vlc.Instance.return_value = mock_instance
+        mock_vlc.EventType.MediaPlayerEndReached = "end_reached"
+        media = mock_instance.media_new.return_value
+        mock_player = mock_instance.media_player_new.return_value
+        mock_player.get_time.return_value = 0
+        mock_player.get_length.return_value = 200_000
+
+        with (
+            patch.dict("sys.modules", {"vlc": mock_vlc}),
+            patch(
+                "vdj_manager.analysis.track_filter.TrackResolver.local_path",
+                side_effect=lambda p: "/Volumes/MyNVMe/a.mp3" if p == "D:/a.mp3" else None,
+            ),
+        ):
+            engine = PlaybackEngine()
+            engine.initialize()
+            engine.play(TrackInfo(file_path="D:/a.mp3", duration_s=200.0, start_s=60.0))
+            mock_instance.media_new.assert_called_with("/Volumes/MyNVMe/a.mp3")
+            media.add_option.assert_called_once_with(":start-time=60.0")
+            assert engine.current_track.file_path == "D:/a.mp3"
+            media.add_option.reset_mock()
+            engine.play(TrackInfo(file_path="/missing.mp3"))
+            mock_instance.media_new.assert_called_with("/missing.mp3")  # unresolved: as is
+            media.add_option.assert_not_called()
+            engine.shutdown()
+
+    def _vlc_engine(self):
+        mock_vlc = MagicMock()
+        mock_instance = MagicMock()
+        mock_vlc.Instance.return_value = mock_instance
+        mock_vlc.EventType.MediaPlayerEndReached = "end_reached"
+        player = mock_instance.media_player_new.return_value
+        player.get_time.return_value = 0
+        player.get_length.return_value = 0  # VLC reports nothing once Ended
+        with patch.dict("sys.modules", {"vlc": mock_vlc}):
+            engine = PlaybackEngine()
+            engine.initialize()
+        return engine, mock_instance, player
+
+    def test_track_end_without_next_stops_so_play_restarts(self):
+        """Regression: after the last track ended, play/seek did nothing."""
+        engine, instance, player = self._vlc_engine()
+        engine.play(TrackInfo(file_path="/a.mp3", duration_s=200.0))
+        engine._advance_after_end()  # what VLC's end event triggers
+        assert engine.state == PlaybackState.STOPPED
+        instance.media_new.reset_mock()
+        engine.toggle_play_pause()
+        instance.media_new.assert_called_once_with("/a.mp3")  # reloaded
+        assert engine.state == PlaybackState.PLAYING
+        engine.shutdown()
+
+    def test_seek_after_track_end_reloads_at_position(self):
+        engine, instance, player = self._vlc_engine()
+        engine.play(TrackInfo(file_path="/a.mp3", duration_s=200.0))
+        engine._advance_after_end()
+        media = instance.media_new.return_value
+        media.add_option.reset_mock()
+        engine.seek(120.0)
+        media.add_option.assert_called_once_with(":start-time=120.0")
+        assert engine.state == PlaybackState.PLAYING
+        assert engine.current_track.file_path == "/a.mp3"
+        engine.shutdown()
+
+    def test_track_end_with_queue_advances(self):
+        engine, instance, player = self._vlc_engine()
+        engine.set_queue([TrackInfo(file_path="/a.mp3"), TrackInfo(file_path="/b.mp3")], 0)
+        engine.play(TrackInfo(file_path="/a.mp3"))
+        engine._advance_after_end()
+        assert engine.current_track.file_path == "/b.mp3"
+        assert engine.state == PlaybackState.PLAYING
+        engine.shutdown()
+
+
+class TestPlaybackErrors:
+    """A track VLC cannot open must not leave the player "playing" in silence."""
+
+    def test_error_event_is_attached(self):
+        mock_vlc = MagicMock()
+        player = mock_vlc.Instance.return_value.media_player_new.return_value
+        with patch.dict("sys.modules", {"vlc": mock_vlc}):
+            engine = PlaybackEngine()
+            engine.initialize()
+        attached = [c.args for c in player.event_manager.return_value.event_attach.call_args_list]
+        assert (mock_vlc.EventType.MediaPlayerEncounteredError, engine._on_vlc_error) in attached
+
+    def test_error_stops_and_reports_missing_file(self):
+        engine = PlaybackEngine()
+        engine._current_track = TrackInfo(file_path="/nonexistent/song.mp3")
+        engine._state = PlaybackState.PLAYING
+        states, errors = [], []
+        engine.on_state_change(states.append)
+        engine.on_error(lambda track, message: errors.append((track.file_path, message)))
+
+        engine._on_vlc_error(None)
+
+        assert engine.state == PlaybackState.STOPPED
+        assert states == [PlaybackState.STOPPED]
+        assert errors[0][0] == "/nonexistent/song.mp3"
+        assert "file not found" in errors[0][1]
+
+    def test_error_reports_undecodable_file(self, tmp_path):
+        bad = tmp_path / "bad.mp3"
+        bad.write_bytes(b"not audio")
+        engine = PlaybackEngine()
+        engine._current_track = TrackInfo(file_path=str(bad))
+        errors = []
+        engine.on_error(lambda track, message: errors.append(message))
+
+        engine._on_vlc_error(None)
+
+        assert "could not be decoded" in errors[0]

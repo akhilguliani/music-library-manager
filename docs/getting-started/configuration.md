@@ -33,6 +33,11 @@ DEFAULT_PATH_MAPPINGS = {
 }
 ```
 
+Analysis commands additionally resolve any other `D:/...` path to
+`/Volumes/MyNVMe/...` (`ANALYSIS_PATH_FALLBACKS`) when the file exists. This
+fallback is only used to read audio; `files remap` does not apply it to
+database paths.
+
 Add custom mappings using the CLI:
 
 ```bash
@@ -133,9 +138,71 @@ AI mood analysis models are auto-downloaded to `~/.vdj_manager/models/` on first
 
 | Model | Size | Description |
 |-------|------|-------------|
-| MTG-Jamendo | ~80 MB | 56-class mood/theme CNN (recommended) |
+| Discogs-EffNet | ~18 MB | Embedding model shared by all EffNet heads |
+| MTG-Jamendo | ~3 MB | 56-class mood/theme head (recommended) |
+| Discogs-400 | ~2 MB | Genre/style head (400 styles) |
+| Binary/regression heads | ~0.5 MB each | Danceability, happy, sad, relaxed, aggressive, party, acoustic, electronic, approachability, engagement |
+| MSD-MusiCNN + emoMusic | ~3 MB | Embedding + valence/arousal head |
+
+Each head's metadata JSON is stored next to its `.pb` file; class order and
+input/output names are read from it.
 
 Models are downloaded from Essentia's model repository and cached locally.
+
+## Analysis Track Selection
+
+Shared skip rules for analysis commands (`config.py`):
+
+```python
+ANALYSIS_SKIP_FOLDERS = {"mafie do-not-play music", "samples", "courses",
+                         "sets", "serato_rec", "vdjbackup"}   # any path component, case-insensitive
+ANALYSIS_MIN_DURATION_S = 120.0   # skip tracks under 2 minutes
+ANALYSIS_MAX_DURATION_S = 480.0   # skip tracks over 8 minutes
+```
+
+## Feature Layer Settings
+
+```python
+FEATURE_CONFIG = {
+    "dance_tempo_range": (58.0, 116.0),       # felt-tempo folding range; keep high >= 2 * low
+    "segment_positions": (0.15, 0.5, 0.8),    # intro / middle / late window centres
+    "segment_seconds": 30.0,
+    "sample_rate": 22050,
+    "low_freq_cutoff_hz": 150.0,              # "low end" band for low_ratio
+    "tempo_agreement_tolerance": 0.04,        # librosa vs VirtualDJ BPM agreement
+}
+```
+
+## Online Metadata Settings
+
+```python
+METADATA_CONFIG = {
+    "text_accept_score": 0.85,   # artist/title similarity x duration agreement to accept a match
+    "text_review_score": 0.6,    # lower matches kept as review-only candidates
+    "acoustid_min_score": 0.85,
+    "refresh_days": 90,          # re-fetch sources after this long (errors always retried)
+    "use_sonovault": False,      # free tier is 1,000 requests/month
+}
+```
+
+API keys are read from an environment variable or a file:
+
+| Service | Environment variable | File |
+|---------|----------------------|------|
+| AcoustID | `ACOUSTID_API_KEY` | `~/.vdj_manager/acoustid_api_key` |
+| Last.fm | `LASTFM_API_KEY` | `~/.vdj_manager/lastfm_api_key` |
+| Sonovault | `SONOVAULT_API_KEY` | `~/.vdj_manager/sonovault_api_key` |
+
+AcoustID fingerprinting also needs Chromaprint: `brew install chromaprint`.
+
+## Dance Vocabulary
+
+`DANCE_VOCAB_VERSION`, `DANCE_PACE` and `DANCE_VOCAB` in `config.py` define
+the dance tags. Each tag has a target `share` of the library, the
+MTG-Jamendo classes it draws on (`mtg`), weighted signals (`+name` = higher
+is more, `-name` = lower is more) and optional `requires`. Bump
+`DANCE_VOCAB_VERSION` whenever the mapping changes: the version is stored
+with every run and tag in `~/.vdj_manager/tags.db` (`TAG_HISTORY_DB`).
 
 ## Energy Analysis Weights
 

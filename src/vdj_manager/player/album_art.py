@@ -14,7 +14,9 @@ def extract_album_art(file_path: str) -> bytes | None:
     try:
         from mutagen import File as MutagenFile
 
-        audio = MutagenFile(file_path)
+        from vdj_manager.player.paths import media_path
+
+        audio = MutagenFile(media_path(file_path))
         if audio is None:
             return None
 

@@ -324,3 +324,14 @@ class TestMultipleFiles:
 
         assert cache.get(str(f1), "energy") is None
         assert cache.get(str(f2), "energy") == "9"
+
+
+def test_put_batch_stores_existing_files_in_one_transaction(tmp_path):
+    from vdj_manager.analysis.analysis_cache import AnalysisCache
+
+    real = tmp_path / "a.mp3"
+    real.write_bytes(b"x")
+    cache = AnalysisCache(tmp_path / "c.db")
+    stored = cache.put_batch([(str(real), "t", "v1"), (str(tmp_path / "missing.mp3"), "t", "v2")])
+    assert stored == 1
+    assert cache.get(str(real), "t") == "v1"

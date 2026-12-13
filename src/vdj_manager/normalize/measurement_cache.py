@@ -16,6 +16,7 @@ from ..config import CHECKPOINT_DIR
 
 # Default location alongside other persisted state
 DEFAULT_CACHE_PATH = Path(CHECKPOINT_DIR).parent / "measurements.db"
+_LOOKUP_CHUNK = 500  # paths per query in get_batch
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS measurements (
@@ -167,7 +168,7 @@ class MeasurementCache:
     def get_batch(self, file_paths: list[str], target_lufs: float) -> dict[str, dict]:
         """Look up cached measurements for multiple files.
 
-        Uses a single ``WHERE IN`` query instead of N individual lookups,
+        Uses ``WHERE IN`` queries instead of N individual lookups,
         then validates mtime/size against the filesystem.
 
         Args:
@@ -181,17 +182,19 @@ class MeasurementCache:
             return {}
 
         hits: dict[str, dict] = {}
-        placeholders = ",".join("?" * len(file_paths))
-        params: list = list(file_paths) + [target_lufs]
-
+        rows: list = []
         with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT file_path, mtime, file_size, "
-                f"integrated_lufs, true_peak, lra, threshold, gain_db "
-                f"FROM measurements "
-                f"WHERE file_path IN ({placeholders}) AND target_lufs = ?",
-                params,
-            ).fetchall()
+            # Chunked: SQLite caps the number of variables in one statement
+            for start in range(0, len(file_paths), _LOOKUP_CHUNK):
+                chunk = file_paths[start : start + _LOOKUP_CHUNK]
+                placeholders = ",".join("?" * len(chunk))
+                rows += conn.execute(
+                    f"SELECT file_path, mtime, file_size, "
+                    f"integrated_lufs, true_peak, lra, threshold, gain_db "
+                    f"FROM measurements "
+                    f"WHERE file_path IN ({placeholders}) AND target_lufs = ?",
+                    [*chunk, target_lufs],
+                ).fetchall()
 
         for row in rows:
             fp = row["file_path"]

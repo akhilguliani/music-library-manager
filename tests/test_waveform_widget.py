@@ -293,3 +293,57 @@ class TestCueEditing:
         widget._hovered_cue_index = 2
         widget.leaveEvent(None)
         assert widget._hovered_cue_index == -1
+
+
+class TestWaveformKeyboard:
+    """Seeking works without a mouse."""
+
+    def _press(self, widget, key, shift=False):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        mods = Qt.KeyboardModifier.ShiftModifier if shift else Qt.KeyboardModifier.NoModifier
+        widget.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, mods))
+
+    def test_arrows_seek_by_steps_and_home_goes_to_start(self, qapp):
+        from PySide6.QtCore import Qt
+
+        widget = WaveformWidget()
+        widget.set_duration(200.0)
+        widget.set_position(0.5)  # 100 s
+        seeks = []
+        widget.seek_requested.connect(seeks.append)
+        self._press(widget, Qt.Key.Key_Right)
+        self._press(widget, Qt.Key.Key_Left)
+        self._press(widget, Qt.Key.Key_Right, shift=True)
+        self._press(widget, Qt.Key.Key_Home)
+        assert seeks == [105.0, 95.0, 130.0, 0.0]
+
+    def test_seek_is_clamped_to_the_track(self, qapp):
+        from PySide6.QtCore import Qt
+
+        widget = WaveformWidget()
+        widget.set_duration(10.0)
+        widget.set_position(0.9)
+        seeks = []
+        widget.seek_requested.connect(seeks.append)
+        self._press(widget, Qt.Key.Key_Right)
+        widget.set_position(0.1)
+        self._press(widget, Qt.Key.Key_Left, shift=True)
+        assert seeks == [10.0, 0.0]
+
+    def test_no_seek_without_a_track(self, qapp):
+        from PySide6.QtCore import Qt
+
+        widget = WaveformWidget()
+        seeks = []
+        widget.seek_requested.connect(seeks.append)
+        self._press(widget, Qt.Key.Key_Right)
+        assert seeks == []
+
+    def test_focusable_and_named(self, qapp):
+        from PySide6.QtCore import Qt
+
+        widget = WaveformWidget()
+        assert widget.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        assert widget.accessibleName() == "Waveform"

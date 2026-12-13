@@ -16,8 +16,8 @@ from vdj_manager.ui.workers.analysis_workers import (
 
 # Use ThreadPoolExecutor in tests so mocks are visible in same process
 _PATCH_POOL = patch(
-    "vdj_manager.ui.workers.analysis_workers.ProcessPoolExecutor",
-    ThreadPoolExecutor,
+    "vdj_manager.analysis.batch_runner.new_pool",
+    side_effect=ThreadPoolExecutor,
 )
 
 
@@ -285,9 +285,9 @@ class TestGenreWorker:
 
         with (
             patch(
-                "vdj_manager.ui.workers.analysis_workers.ProcessPoolExecutor",
-                MagicMock(wraps=ThreadPoolExecutor),
-            ) as mock_pool_cls,
+                "vdj_manager.analysis.batch_runner.new_pool",
+                side_effect=ThreadPoolExecutor,
+            ) as new_pool,
             patch(
                 "vdj_manager.ui.workers.analysis_workers._fetch_genre_single",
                 return_value={
@@ -301,7 +301,7 @@ class TestGenreWorker:
         ):
             worker = GenreWorker(tracks, enable_online=True, max_workers=4)
             worker.do_work()
-            mock_pool_cls.assert_called_with(max_workers=1)
+            new_pool.assert_called_with(1)
 
     def test_worker_passes_online_params(self, qapp):
         """Worker should pass enable_online and lastfm_api_key to subprocess fn."""

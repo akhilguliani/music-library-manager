@@ -24,6 +24,7 @@ class PlaybackBridge(QObject):
     speed_changed = Signal(float)
     queue_changed = Signal(list)
     track_finished = Signal(object)
+    playback_error = Signal(object, str)  # (TrackInfo, message)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -33,6 +34,7 @@ class PlaybackBridge(QObject):
         self._engine.on_position_change(self._emit_position)
         self._engine.on_queue_change(self._emit_queue)
         self._engine.on_track_finished(self._emit_track_finished)
+        self._engine.on_error(self._emit_error)
 
     @property
     def engine(self) -> PlaybackEngine:
@@ -135,3 +137,6 @@ class PlaybackBridge(QObject):
 
     def _emit_track_finished(self, track):
         self.track_finished.emit(track)
+
+    def _emit_error(self, track, message):
+        self.playback_error.emit(track, message)

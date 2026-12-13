@@ -23,6 +23,48 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_labels(tmp_path, monkeypatch):
+    """Never let a test touch the user's real labels database."""
+    monkeypatch.setattr("vdj_manager.analysis.labels.LABELS_DB", tmp_path / "labels.db")
+
+
+@pytest.fixture(autouse=True)
+def _virtualdj_closed(monkeypatch):
+    """Saves refuse while VirtualDJ is open; tests must not depend on that."""
+    monkeypatch.setattr("vdj_manager.core.database.virtualdj_running", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_thermal_wait(monkeypatch):
+    """Runs through ``run_tracks`` must not shell out to pmset or pause
+    because the test machine is hot."""
+    monkeypatch.setattr("vdj_manager.analysis.batch_runner.wait_for_thermals", lambda *a, **k: 0.0)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _isolated_logs(tmp_path_factory):
+    """Keep test output out of the user's ~/.vdj_manager/logs: CLI tests call
+    setup_logging(), whose file handler then stays for the whole session."""
+    patcher = pytest.MonkeyPatch()
+    patcher.setattr("vdj_manager.config.LOG_DIR", tmp_path_factory.mktemp("logs"))
+    yield
+    patcher.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _isolated_qsettings(tmp_path_factory):
+    """Keep QSettings (e.g. the last database source) out of the user's prefs."""
+    from PySide6.QtCore import QCoreApplication, QSettings
+
+    QCoreApplication.setOrganizationName("VDJ Manager Tests")
+    QCoreApplication.setApplicationName("VDJ Manager Tests")
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(
+        QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path_factory.mktemp("qs"))
+    )
+
+
+@pytest.fixture(autouse=True)
 def _qt_cleanup():
     """Clean up Qt state after each test to prevent cross-test segfaults.
 
@@ -63,6 +105,12 @@ def pytest_sessionfinish(session, exitstatus):
     if app is None:
         return
     if isinstance(app, QApplication):
+        # Closing a main window may ask about running workers or unsaved
+        # changes left behind by a test: a real modal dialog would hang here.
+        from PySide6.QtWidgets import QMessageBox
+
+        for name in ("question", "warning", "information", "critical"):
+            setattr(QMessageBox, name, lambda *a, **k: QMessageBox.StandardButton.Yes)
         for widget in QApplication.topLevelWidgets():
             widget.close()
             widget.deleteLater()

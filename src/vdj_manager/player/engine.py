@@ -4,7 +4,9 @@ This module has ZERO Qt dependencies. It can be wrapped by FastAPI
 for a web frontend or used directly from tests.
 """
 
+import dataclasses
 import logging
+import os
 import random
 import threading
 import time
@@ -12,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
+
+from vdj_manager.player.paths import media_path
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +49,7 @@ class TrackInfo:
     mood: str | None = None
     rating: int | None = None
     cue_points: list[dict] = field(default_factory=list)
+    start_s: float = 0.0  # open playback at this position (e.g. a preview)
 
     @classmethod
     def from_song(cls, song: "Song") -> "TrackInfo":
@@ -126,6 +131,7 @@ class PlaybackEngine:
         self._on_position_change: list[Callable] = []
         self._on_queue_change: list[Callable] = []
         self._on_track_finished: list[Callable] = []
+        self._on_error: list[Callable] = []
 
         # Position polling thread
         self._poll_thread: threading.Thread | None = None
@@ -144,6 +150,7 @@ class PlaybackEngine:
             # Register VLC end-reached event
             em = self._media_player.event_manager()  # type: ignore[attr-defined]
             em.event_attach(vlc.EventType.MediaPlayerEndReached, self._on_vlc_end_reached)
+            em.event_attach(vlc.EventType.MediaPlayerEncounteredError, self._on_vlc_error)
 
             self._initialized = True
             return True
@@ -225,18 +232,18 @@ class PlaybackEngine:
         with self._lock:
             if not self._initialized or self._media_player is None:
                 return
+            if self._state == PlaybackState.STOPPED and self._current_track is not None:
+                # Stopped (e.g. the track ended): reload and start at the position
+                self.play(dataclasses.replace(self._current_track, start_s=max(0.0, position_s)))
+                self._position_s = position_s
+                self._fire_position_callbacks()
+                return
             duration_ms = self._media_player.get_length()
             if duration_ms > 0:
                 pos_ms = int(position_s * 1000)
                 self._media_player.set_time(max(0, min(pos_ms, duration_ms)))
                 self._position_s = position_s
                 self._fire_position_callbacks()
-
-    def seek_relative(self, delta_s: float) -> None:
-        """Seek relative to current position."""
-        with self._lock:
-            pos = self._position_s
-        self.seek(pos + delta_s)
 
     # --- Volume / speed ---
 
@@ -340,11 +347,11 @@ class PlaybackEngine:
             self._queue_index = -1
             self._fire_queue_callbacks()
 
-    def next_track(self) -> None:
-        """Advance to the next track in the queue."""
+    def next_track(self) -> bool:
+        """Advance to the next track in the queue; False when there is none."""
         with self._lock:
             if not self._queue:
-                return
+                return False
             if self._shuffle:
                 remaining = [i for i in range(len(self._queue)) if i != self._queue_index]
                 if remaining:
@@ -352,15 +359,16 @@ class PlaybackEngine:
                 elif self._repeat_mode == "all":
                     self._queue_index = random.randint(0, len(self._queue) - 1)
                 else:
-                    return
+                    return False
             elif self._queue_index + 1 < len(self._queue):
                 self._queue_index += 1
             elif self._repeat_mode == "all":
                 self._queue_index = 0
             else:
-                return
+                return False
             self.play(self._queue[self._queue_index])
             self._fire_queue_callbacks()
+            return True
 
     def previous_track(self) -> None:
         """Go to the previous track in the queue."""
@@ -484,6 +492,10 @@ class PlaybackEngine:
         """Register callback for track completion. Receives (TrackInfo)."""
         self._on_track_finished.append(callback)
 
+    def on_error(self, callback: Callable) -> None:
+        """Register callback for playback failures. Receives (TrackInfo, str)."""
+        self._on_error.append(callback)
+
     # --- Internal ---
 
     def _load_track(self, track: TrackInfo) -> None:
@@ -496,7 +508,9 @@ class PlaybackEngine:
             self._add_to_history(self._current_track)
 
         self._current_track = track
-        media = self._vlc_instance.media_new(track.file_path)
+        media = self._vlc_instance.media_new(media_path(track.file_path))
+        if track.start_s > 0:
+            media.add_option(f":start-time={track.start_s:.1f}")
         self._media_player.set_media(media)
         media.release()  # Release our reference; player holds its own
         self._position_s = 0.0
@@ -519,6 +533,29 @@ class PlaybackEngine:
         if self._state != new_state:
             self._state = new_state
             self._fire_state_callbacks()
+
+    def _on_vlc_error(self, event) -> None:
+        """VLC event: the track could not be played (called from VLC event thread).
+
+        Without this the UI stayed in "playing" with nothing audible.
+        """
+        with self._lock:
+            track = self._current_track
+            callbacks = list(self._on_error)
+            # State only: calling into VLC from its event thread deadlocks.
+            self._set_state(PlaybackState.STOPPED)
+        if track is None:
+            return
+        if os.path.exists(media_path(track.file_path)):
+            message = f"Cannot play {track.file_path}: the file could not be decoded"
+        else:
+            message = f"Cannot play {track.file_path}: file not found (is the drive connected?)"
+        logger.warning(message)
+        for cb in callbacks:
+            try:
+                cb(track, message)
+            except Exception:
+                logger.warning("error callback error", exc_info=True)
 
     def _on_vlc_end_reached(self, event) -> None:
         """VLC event: track ended (called from VLC event thread)."""
@@ -552,7 +589,10 @@ class PlaybackEngine:
     def _advance_after_end(self) -> None:
         """Advance to next track after end reached (called from thread)."""
         time.sleep(0.1)  # Small delay to avoid VLC race
-        self.next_track()
+        if not self.next_track():
+            # Nothing follows: VLC sits in its Ended state, where play/pause and
+            # seeks do nothing. Mark the track stopped so play() reloads it.
+            self.stop()
 
     def _start_position_polling(self) -> None:
         """Start polling VLC for position every 100ms."""

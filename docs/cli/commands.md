@@ -50,6 +50,22 @@ Options:
 vdj-manager db backup --both -l "before_cleanup"
 ```
 
+### `db prune-backups`
+
+Delete old database backups. Previews by default.
+
+```bash
+vdj-manager db prune-backups [OPTIONS]
+
+Options:
+  --apply       Delete the listed backups
+```
+
+Per database it keeps the newest 10 backups, the newest of each day for the
+last 30 days, and the newest of each month before that
+(`config.BACKUP_RETENTION`). Folder backups are not touched. The same
+pruning runs after every backup (`BACKUP_RETENTION["auto"]`).
+
 ### `db validate`
 
 Check file existence and validate entries.
@@ -175,6 +191,147 @@ Options:
 
 ## Analysis Commands (`analyze`)
 
+### `analyze features`
+
+Compute and cache the shared audio feature vector (`features:v2`) used by energy, mood and element scoring. Writes only to the analysis cache, never to `database.xml`; re-running resumes where it left off (cached tracks are filtered out before any worker starts). If the music drive disconnects, the run waits for it and retries the affected tracks instead of failing them.
+
+Recommended for a full-library run on an external drive:
+
+```bash
+vdj-manager analyze features --cooldown-every 300 --cooldown-seconds 180
+```
+
+```bash
+vdj-manager analyze features [OPTIONS]
+
+Options:
+  --sample N            Analyze N tracks spread across top-level folders
+  --seed N              Random seed for --sample (default 0)
+  --limit N             Analyze at most N tracks
+  --models/--no-models  Also run the Essentia model suite (default: on)
+  --force               Recompute even if cached
+  --workers N           Worker processes (default 4)
+  --report PATH         Write per-track features, model outputs and timing as JSON
+  --cooldown-every N    Pause after every N tracks so the machine/drive can cool (0 = off)
+  --cooldown-seconds S  Length of each cool-down pause (default 180)
+  --thermal-guard/--no-thermal-guard
+                        Pause while macOS reports thermal pressure (default on)
+  --dry-run             Show eligible tracks and skip reasons only
+  --local               Use local database
+  --mynvme              Use MyNVMe database (default)
+```
+
+### `analyze metadata`
+
+Resolve each track's identity (file ISRC/MBID, AcoustID fingerprint, fuzzy text search with duration check) and fetch open metadata (ReccoBeats, MusicBrainz, Last.fm, Sonovault) into the analysis cache. Never modifies `database.xml` or audio files; re-running only fetches missing, failed or stale data.
+
+```bash
+vdj-manager analyze metadata [OPTIONS]
+
+Options:
+  --sample N        Look up N tracks spread across top-level folders
+  --seed N          Random seed for --sample (default 0)
+  --limit N         Look up at most N tracks
+  --sources LIST    Comma-separated: musicbrainz,deezer,reccobeats,acoustid,lastfm,sonovault
+  --force           Ignore cached identities and source records
+  --workers N       Concurrent lookups (default 4)
+  --report PATH     Write per-track identity and enrichment as JSON
+  --dry-run         Show eligible tracks and configured sources only
+  --local / --mynvme
+```
+
+### `analyze dance-tags`
+
+Write the dance mood vocabulary (pace + threshold-based feel, crowd, texture and vocal tags) to `Tags/@User2` from the `features:v2` cache. Previews by default; `--apply` backs up and writes. Every applied change is recorded in `~/.vdj_manager/tags.db`; hand tags are never removed.
+
+```bash
+vdj-manager analyze dance-tags [OPTIONS]
+
+Options:
+  --apply             Write tags to database.xml (default: preview)
+  --recalibrate       Rebuild the calibration from all cached feature vectors
+  --strictness X      >1 fewer tags, <1 more tags (default 1.0)
+  --sample N / --seed N / --limit N
+                      Narrow which tracks are previewed/written
+  --show N            Preview rows to print (default 30)
+  --report PATH       Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
+### `analyze energy-scale`
+
+Energy 1-10 learned from Mixed In Key (Phase 2). Previews model accuracy, current-vs-new histograms and the largest differences; `--apply` backs up and writes `Tags/@Grouping`.
+
+```bash
+vdj-manager analyze energy-scale [OPTIONS]
+
+Options:
+  --apply          Write Grouping (default: preview)
+  --scale S        spread (10% of the library per level, default) | mik
+  --overwrite      Also replace existing energy values (default: fill empty)
+  --recalibrate    Refit the model on all cached tracks
+  --show N         Largest differences to list (default 20)
+  --report PATH    Per-track current/new energy and scores as JSON
+  --local / --mynvme
+```
+
+### `analyze elements`
+
+Element (Earth/Water/Fire/Wind) + tier + optional secondary element (Phase 4), written to `Tags/@User2`. Previews seed-list agreement, an element x tier table and random examples per element.
+
+```bash
+vdj-manager analyze elements [OPTIONS]
+
+Options:
+  --apply          Write element tags (default: preview)
+  --untagged       Only tracks without an element tag yet
+  --recalibrate    Refit from the seed snapshot and all cached tracks
+  --reseed         Re-read the Elements folder seed lists (implies --recalibrate)
+  --sample N / --seed N / --limit N
+  --examples N     Random examples per element (default 15)
+  --report PATH    Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
+### `analyze style`
+
+One style tag per track, `#zouk`, `#kizomba` or `#fusion` (Phase 6), written to `Tags/@User2`. Clear labels you already wrote decide; a classifier trained on them plus Genre and folder names tags the rest. Previews label agreement, a style table (from your labels / from the model / model disagrees) and random model-tagged examples.
+
+```bash
+vdj-manager analyze style [OPTIONS]
+
+Options:
+  --apply          Write style tags (default: preview)
+  --untagged       Only tracks without a style tag yet
+  --recalibrate    Refit the style model
+  --sample N / --seed N / --limit N
+  --examples N     Random model-tagged examples per style (default 10)
+  --report PATH    Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
+### `analyze hashtags`
+
+Learns your own User 2 hashtags (Phase 7): every hand tag with at least 10 examples (`#ClearBeat`, `#Tribal`, `#Mellow`, ...) gets a model trained on the tracks you tagged plus yes/no answers from the Labeling tab's hashtag queues. A tag is written only when its cross-validated AUC is at least 0.8, to the top 3% of the library at most, in your spelling. Your hand tags are never removed, and tags this tool wrote never count as examples. Settings: `config.HASHTAG_RULES`.
+
+```bash
+vdj-manager analyze hashtags [OPTIONS]
+
+Options:
+  --tag TAG        Only learn this hand tag (repeatable)
+  --apply          Write personal tags (default: preview)
+  --untagged       Only tracks without personal tags from this tool yet
+  --recalibrate    Refit the models
+  --sample N / --seed N / --limit N
+  --examples N     Random model-tagged examples per tag (default 8)
+  --report PATH    Per-track before/after tags and scores as JSON
+  --local / --mynvme
+```
+
+### `analyze tag-history`
+
+List tagging runs (vocabulary, features version, models, calibration, strictness, database), or every tag change for one track with `--track PATH`.
+
 ### `analyze energy`
 
 Analyze tracks for energy levels.
@@ -183,7 +340,6 @@ Analyze tracks for energy levels.
 vdj-manager analyze energy [OPTIONS]
 
 Options:
-  --all         Analyze all tracks
   --untagged    Only tracks without energy tags
   --dry-run     Preview without tagging
   --local       Use local database
@@ -198,7 +354,6 @@ Tag tracks with mood/emotion using multi-label classification. Supports MTG-Jame
 vdj-manager analyze mood [OPTIONS]
 
 Options:
-  --all             Analyze all tracks
   --untagged        Only tracks without mood tags
   --update-unknown  Re-analyze tracks with #unknown mood
   --online/--no-online  Enable online mood lookup (default: on)
@@ -214,13 +369,21 @@ Options:
 **Examples:**
 ```bash
 # Analyze all tracks with MTG-Jamendo (default)
-vdj-manager analyze mood --all
+vdj-manager analyze mood
 
 # Use heuristic backend with lower threshold
-vdj-manager analyze mood --all --model heuristic --threshold 0.05
+vdj-manager analyze mood --model heuristic --threshold 0.05
 
 # Re-analyze unknown tracks with online lookup
 vdj-manager analyze mood --update-unknown --online
+```
+
+### `analyze mik`
+
+Cache Mixed In Key data for energy calibration: reads MIK's file tags (cached per file) and merges MIK's own collection database (`~/Library/Application Support/Mixedinkey/Collection*.mikdb`, read-only, fresh every run) including MIK's energy-over-time segments. Keys are normalised to Camelot and standard notation. Never modifies `database.xml` or audio files (use `analyze import-mik` to copy MIK values into the database).
+
+```bash
+vdj-manager analyze mik [--sample N] [--limit N] [--force] [--workers 4] [--local|--mynvme]
 ```
 
 ### `analyze import-mik`
@@ -274,7 +437,6 @@ Measure current loudness levels using parallel processing.
 vdj-manager normalize measure [OPTIONS]
 
 Options:
-  --all                 Measure all tracks
   --export PATH         Export results to CSV
   -w, --workers INT     Number of parallel workers
   -n, --limit INT       Limit number of tracks
@@ -320,6 +482,20 @@ vdj-manager normalize apply -14 --destructive
 
 ## Export Commands (`export`)
 
+### `export folders`
+
+VirtualDJ filter folders that browse the library by our tags (Phase 5): Elements (each element + tiers), Feelings, Pace, curated Combos (`config.VDJ_FOLDER_COMBOS`) and Styles (zouk/kizomba/fusion × element/feeling), as live `user 2 contains "#tag"` filters under one root (`VDJ Manager Tags`), plus Play Paths: static lists per style ordered warm-up → peak by energy, then felt BPM and Camelot key (needs style tags). Previews the tree with current track counts; `--apply` refuses while VirtualDJ runs, backs up the Folders directory, and only replaces files listed in its manifest.
+
+```bash
+vdj-manager export folders [OPTIONS]
+
+Options:
+  --apply          Write the folders (default: preview)
+  --root NAME      Root folder name (default: VDJ Manager Tags)
+  --folders PATH   VirtualDJ Folders directory (default: next to the database)
+  --local / --mynvme
+```
+
 ### `export serato`
 
 Export library to Serato format.
@@ -328,7 +504,6 @@ Export library to Serato format.
 vdj-manager export serato [OPTIONS]
 
 Options:
-  --all             Export entire library
   --playlist NAME   Export specific playlist
   --cues-only       Only export cue points/beatgrid
   --dry-run         Preview without exporting
@@ -339,11 +514,11 @@ Options:
 **Examples:**
 ```bash
 # Export all tracks
-vdj-manager export serato --all
+vdj-manager export serato
 
 # Export specific playlist
 vdj-manager export serato --playlist "Zoukland May"
 
 # Preview only
-vdj-manager export serato --all --dry-run
+vdj-manager export serato --dry-run
 ```

@@ -41,17 +41,19 @@ dependencies = [
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
-    "black>=24.0.0",
-    "ruff>=0.1.0",
-    "mypy>=1.0.0",
+    # Pinned to a release line so CI and local checks agree; a new line can
+    # change formatting or add checks, so raise these on purpose.
+    "black>=26.12,<27",
+    "ruff>=0.17.7,<0.18",
+    "mypy>=2.4.1,<2.5",
     "lxml-stubs>=0.5.0",
 ]
 mood = [
     "essentia-tensorflow>=2.1b6.dev1110",
 ]
-serato = [
-    "construct>=2.10.0",
-]
+# Serato export needs no extra packages; the extra is kept so that
+# documented install commands keep working.
+serato = []
 online = [
     "pylast>=5.0.0",
     "musicbrainzngs>=0.7.1",
@@ -100,8 +102,8 @@ warn_unreachable = false
 module = [
     "essentia.*",
     "librosa.*",
+    "scipy.*",
     "soundfile.*",
-    "construct.*",
     "pylast.*",
     "musicbrainzngs.*",
     "vlc.*",

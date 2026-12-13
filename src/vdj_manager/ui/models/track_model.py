@@ -301,19 +301,6 @@ class TrackTableModel(QAbstractTableModel):
             return self._tracks[row]
         return None
 
-    def get_track_at_index(self, index: QModelIndex) -> Song | None:
-        """Get a track from a model index.
-
-        Args:
-            index: Model index.
-
-        Returns:
-            Song object or None if invalid.
-        """
-        if not index.isValid():
-            return None
-        return self.get_track(index.row())
-
     def find_track_row(self, file_path: str) -> int:
         """Find the row index of a track by file path.
 

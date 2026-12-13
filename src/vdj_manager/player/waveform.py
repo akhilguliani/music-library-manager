@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS waveform_peaks (
 """
 
 
+# How peaks are stored in the cache, whatever dtype the decoder produced
+PEAK_DTYPE = np.dtype(np.float64)
+
+
 class WaveformCache:
     """SQLite cache for waveform peak arrays.
 
@@ -83,7 +87,11 @@ class WaveformCache:
         if abs(row["mtime"] - stat.st_mtime) > 0.01 or row["file_size"] != stat.st_size:
             return None
 
-        return np.frombuffer(row["peaks_blob"], dtype=np.float64)
+        # Entries written before PEAK_DTYPE was fixed hold float32 peaks (half
+        # the bytes); read as float64 they were garbage. Treat them as a miss.
+        if len(row["peaks_blob"]) != width * PEAK_DTYPE.itemsize:
+            return None
+        return np.frombuffer(row["peaks_blob"], dtype=PEAK_DTYPE)
 
     def put(self, file_path: str, peaks: np.ndarray, width: int = 800) -> None:
         """Store waveform peaks in cache."""
@@ -97,7 +105,13 @@ class WaveformCache:
                 "INSERT OR REPLACE INTO waveform_peaks "
                 "(file_path, width, mtime, file_size, peaks_blob) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (file_path, width, stat.st_mtime, stat.st_size, peaks.tobytes()),
+                (
+                    file_path,
+                    width,
+                    stat.st_mtime,
+                    stat.st_size,
+                    np.asarray(peaks, dtype=PEAK_DTYPE).tobytes(),
+                ),
             )
 
 
@@ -166,7 +180,7 @@ def generate_waveform_peaks(
             y, _ = librosa.load(file_path, sr=sr, mono=True)
 
     if len(y) == 0:
-        return np.zeros(target_width)
+        return np.zeros(target_width, dtype=PEAK_DTYPE)
 
     bin_size = max(1, len(y) // target_width)
     n_bins = min(target_width, len(y) // bin_size)
@@ -186,4 +200,4 @@ def generate_waveform_peaks(
     if peak_max > 0:
         peaks_array = peaks_array / peak_max
 
-    return peaks_array
+    return peaks_array.astype(PEAK_DTYPE, copy=False)

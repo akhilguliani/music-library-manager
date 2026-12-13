@@ -2,7 +2,7 @@
 
 import logging
 
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import QCoreApplication, QDeadlineTimer, Qt, QThread, QTimer, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 logger = logging.getLogger(__name__)
 
+from vdj_manager.core.database import VDJDatabase
 from vdj_manager.player.bridge import PlaybackBridge
 from vdj_manager.player.engine import TrackInfo
 from vdj_manager.ui.navigation import (
@@ -22,22 +23,27 @@ from vdj_manager.ui.navigation import (
     SidebarNavigationProvider,
     SidebarWidget,
 )
+from vdj_manager.ui.saving import save_database
 from vdj_manager.ui.widgets.analysis_panel import AnalysisPanel
 from vdj_manager.ui.widgets.command_palette import CommandItem, CommandPalette
 from vdj_manager.ui.widgets.database_panel import DatabasePanel
 from vdj_manager.ui.widgets.export_panel import ExportPanel
 from vdj_manager.ui.widgets.files_panel import FilesPanel
+from vdj_manager.ui.widgets.labeling_panel import LabelingPanel
 from vdj_manager.ui.widgets.mini_player import MiniPlayer
 from vdj_manager.ui.widgets.normalization_panel import NormalizationPanel
 from vdj_manager.ui.widgets.player_panel import PlayerPanel
 from vdj_manager.ui.widgets.shortcuts_dialog import ShortcutsDialog
 from vdj_manager.ui.widgets.workflow_panel import WorkflowPanel
+from vdj_manager.ui.workers.database_worker import DatabaseSaveWorker
 
 
 class MainWindow(QMainWindow):
     """Main application window with sidebar navigation and mini player."""
 
     _SAVE_DEBOUNCE_MS = 5000
+    _SAVE_RETRY_MS = 30000  # while VirtualDJ is open
+    _WORKER_STOP_MS = 30000  # how long quitting waits for workers to stop
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -45,8 +51,10 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("VDJ Manager")
         self.setMinimumSize(1000, 700)
 
-        self._database = None
+        self._database: VDJDatabase | None = None
         self._save_pending = False
+        # Background write in progress: (worker, the database it snapshotted)
+        self._saving: tuple[DatabaseSaveWorker, VDJDatabase] | None = None
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._flush_save)
@@ -98,6 +106,7 @@ class MainWindow(QMainWindow):
         self._create_export_tab()
         self._create_player_tab()
         self._create_workflow_tab()
+        self._create_labeling_tab()
 
     def _create_database_tab(self) -> None:
         """Create the database overview tab."""
@@ -132,11 +141,18 @@ class MainWindow(QMainWindow):
         self.player_panel.cues_changed.connect(self._on_cues_changed)
         self.player_panel.tracks_dropped.connect(self._on_tracks_dropped)
         self._playback_bridge.track_finished.connect(self._on_track_playback_finished)
+        self._playback_bridge.playback_error.connect(
+            lambda _track, message: self.statusBar().showMessage(message, 15000)
+        )
 
     def _create_workflow_tab(self) -> None:
         """Create the workflow dashboard tab."""
         self.workflow_panel = WorkflowPanel()
         self.workflow_panel.database_changed.connect(self._on_workflow_database_changed)
+
+    def _create_labeling_tab(self) -> None:
+        """Create the labeling tab (answers fine-tune the models)."""
+        self.labeling_panel = LabelingPanel(self._playback_bridge)
 
     def _setup_navigation(self) -> None:
         """Set up the SidebarNavigationProvider with section groupings."""
@@ -149,6 +165,7 @@ class MainWindow(QMainWindow):
             ("Export", "\u2197", "Ctrl+5", self.export_panel),
             ("Player", "\u25b6", "Ctrl+6", self.player_panel),
             ("Workflow", "\u26a1", "Ctrl+7", self.workflow_panel),
+            ("Labeling", "\u270e", "Ctrl+8", self.labeling_panel),
         ]
         for name, icon, shortcut, panel in panels:
             self._navigation.register_panel(NavigationItem(name, icon, shortcut, panel))
@@ -156,7 +173,7 @@ class MainWindow(QMainWindow):
         self._sidebar.set_sections(
             [
                 ("Library", ["Database"]),
-                ("Tools", ["Normalization", "Files", "Analysis", "Export"]),
+                ("Tools", ["Normalization", "Files", "Analysis", "Export", "Labeling"]),
                 ("Player", ["Player", "Workflow"]),
             ]
         )
@@ -202,6 +219,9 @@ class MainWindow(QMainWindow):
             ),
             CommandItem(
                 "Workflow", "Ctrl+7", "Navigation", lambda: self._navigation.navigate_to("Workflow")
+            ),
+            CommandItem(
+                "Labeling", "Ctrl+8", "Navigation", lambda: self._navigation.navigate_to("Labeling")
             ),
             # Database operations
             CommandItem(
@@ -294,7 +314,11 @@ class MainWindow(QMainWindow):
 
     def _on_play_pause_shortcut(self) -> None:
         """Handle Space shortcut — only toggle play/pause when not typing."""
-        if not self._is_text_input_focused():
+        if self._is_text_input_focused():
+            return
+        if self._panel_stack.currentWidget() is self.labeling_panel:
+            self.labeling_panel.toggle_play()  # (re)loads the card's track if needed
+        else:
             self._playback_bridge.toggle_play_pause()
 
     def _on_shortcuts_shortcut(self) -> None:
@@ -337,6 +361,7 @@ class MainWindow(QMainWindow):
             ("&Export", "Ctrl+5", "Export"),
             ("&Player", "Ctrl+6", "Player"),
             ("&Workflow", "Ctrl+7", "Workflow"),
+            ("&Labeling", "Ctrl+8", "Labeling"),
         ]
         for label, shortcut, panel_name in view_panels:
             action = QAction(label, self)
@@ -396,6 +421,9 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _on_database_loaded(self, database) -> None:
         """Handle database loaded event."""
+        # DatabasePanel saved the previous database before loading this one.
+        self._save_timer.stop()
+        self._save_pending = False
         self._database = database
         # Reuse the track list already built by DatabasePanel (avoids double iter_songs)
         tracks = self.database_panel.tracks or list(database.iter_songs())
@@ -404,7 +432,12 @@ class MainWindow(QMainWindow):
 
         # Update all panels with database
         self.normalization_panel.set_database(database, tracks)
-        for panel in (self.files_panel, self.analysis_panel, self.export_panel):
+        for panel in (
+            self.files_panel,
+            self.analysis_panel,
+            self.export_panel,
+            self.labeling_panel,
+        ):
             if hasattr(panel, "set_database"):
                 panel.set_database(database)
         self.workflow_panel.set_database(database, tracks)
@@ -493,14 +526,88 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _flush_save(self) -> None:
-        """Perform the actual save."""
-        if self._save_pending and self._database:
-            try:
-                self._database.save()
-                self._save_pending = False
-            except Exception:
-                logger.error("Failed to save database", exc_info=True)
-                self.statusBar().showMessage("Failed to save database!", 10000)
+        """Start the save: snapshot here, write in a worker thread.
+
+        Edits stay pending until the write succeeded; a write already in
+        progress picks up newer edits when it finishes.
+        """
+        if not (self._save_pending and self._database) or self._saving is not None:
+            return
+        try:
+            snapshot = self._database.snapshot()
+        except Exception:
+            self._on_save_error("could not serialise the database")
+            return
+        worker = DatabaseSaveWorker(snapshot, parent=self)
+        worker.finished_work.connect(self._on_save_written)
+        worker.error.connect(self._on_save_error)
+        worker.finished.connect(worker.deleteLater)
+        self._saving = (worker, self._database)
+        worker.start()
+
+    @Slot(object)
+    def _on_save_written(self, written: bool) -> None:
+        if self._saving is None:
+            return
+        worker, database = self._saving
+        self._saving = None
+        if not written:
+            self.statusBar().showMessage(
+                "VirtualDJ is running — changes will be saved once it is closed"
+            )
+            self._save_timer.start(self._SAVE_RETRY_MS)
+            return
+        database.mark_saved(worker.snapshot)
+        if database is self._database:
+            self._save_pending = database.dirty
+            if self._save_pending:  # edited while the write was running
+                self._save_timer.start(self._SAVE_DEBOUNCE_MS)
+
+    @Slot(str)
+    def _on_save_error(self, error: str) -> None:
+        self._saving = None
+        logger.error("Failed to save database: %s", error)
+        self.statusBar().showMessage(f"Failed to save database: {error}", 10000)
+
+    def _finish_background_save(self) -> None:
+        """Wait for a write in progress and record its result."""
+        if self._saving is not None:
+            self._saving[0].wait()
+            QCoreApplication.processEvents()
+
+    def _running_workers(self) -> list[QThread]:
+        """Background workers still running in any panel."""
+        panels = (
+            self.database_panel,
+            self.normalization_panel,
+            self.files_panel,
+            self.analysis_panel,
+            self.export_panel,
+            self.workflow_panel,
+            self.labeling_panel,
+            self.player_panel,
+        )
+        return [
+            worker
+            for panel in panels
+            for worker in vars(panel).values()
+            if isinstance(worker, QThread) and worker.isRunning()
+        ]
+
+    def _stop_workers(self, workers: list[QThread]) -> None:
+        """Cancel workers and wait for them, then apply what they produced."""
+        for worker in workers:
+            cancel = getattr(worker, "cancel", None)
+            if cancel is not None:
+                cancel()
+        deadline = QDeadlineTimer(self._WORKER_STOP_MS)
+        for worker in workers:
+            if not worker.wait(deadline):
+                logger.warning("%s did not stop; terminating", type(worker).__name__)
+                worker.terminate()
+                worker.wait(2000)
+        # Deliver results the workers queued for the main thread.
+        QCoreApplication.processEvents()
 
     @Slot()
     def _on_about(self) -> None:
@@ -519,8 +626,41 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Flush pending saves and clean up player resources on close."""
+        """Stop workers, save what they produced and clean up the player.
+
+        Quitting never drops work silently: a running operation needs a
+        confirmation, and unsaved changes must be saved or given up explicitly.
+        """
+        workers = self._running_workers()
+        # The waveform worker only fills a cache: no need to ask about it.
+        asking = [w for w in workers if w is not self.player_panel._waveform_worker]
+        if asking:
+            reply = QMessageBox.question(
+                self,
+                "Operation Running",
+                "An operation is still running. Stop it and quit?\n\n"
+                "Results so far will be saved.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        self._stop_workers(workers)
+
         self._save_timer.stop()
-        self._flush_save()
+        self._finish_background_save()
+        if self._database and self._database.dirty and not save_database(self, self._database):
+            reply = QMessageBox.question(
+                self,
+                "Unsaved Changes",
+                "The database was not saved. Quit and lose these changes?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+
         self._playback_bridge.shutdown()
         super().closeEvent(event)
