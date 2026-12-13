@@ -180,7 +180,7 @@ def generate_waveform_peaks(
             y, _ = librosa.load(file_path, sr=sr, mono=True)
 
     if len(y) == 0:
-        return np.zeros(target_width)
+        return np.zeros(target_width, dtype=PEAK_DTYPE)
 
     bin_size = max(1, len(y) // target_width)
     n_bins = min(target_width, len(y) // bin_size)
@@ -200,4 +200,4 @@ def generate_waveform_peaks(
     if peak_max > 0:
         peaks_array = peaks_array / peak_max
 
-    return peaks_array
+    return peaks_array.astype(PEAK_DTYPE, copy=False)

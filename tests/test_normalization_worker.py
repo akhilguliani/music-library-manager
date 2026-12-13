@@ -14,10 +14,12 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 
+from vdj_manager.normalize.measurement_cache import MeasurementCache
 from vdj_manager.normalize.processor import NormalizationResult
 from vdj_manager.ui.models.task_state import TaskState, TaskStatus, TaskType
 from vdj_manager.ui.state.checkpoint_manager import CheckpointManager
 from vdj_manager.ui.workers.normalization_worker import (
+    ApplyNormalizationWorker,
     NormalizationWorker,
 )
 
@@ -409,8 +411,8 @@ class TestSharedRunner:
             worker = NormalizationWorker(
                 task_state, checkpoint_manager=checkpoint_manager, batch_size=2
             )
-            batches, results = [], []
-            worker.batch_complete.connect(lambda done, total: batches.append((done, total)))
+            checkpoints, results = [], []
+            worker.checkpoint_saved.connect(checkpoints.append)
             worker.result_ready.connect(lambda path, result: results.append(path))
             ok, message = _run(worker)
             app.processEvents()
@@ -418,7 +420,7 @@ class TestSharedRunner:
         assert (ok, message) == (True, "Successfully measured 5 tracks")
         assert sorted(c.args[0][0] for c in measure.call_args_list) == sorted(results)
         assert len(results) == 5 and not task_state.pending_paths
-        assert batches == [(1, 3), (2, 3)]  # 5 files, checkpoint every 2
+        assert len(checkpoints) == 3  # 5 files: after 2, after 4, at the end
 
     def test_crashed_worker_process_costs_one_file(self, app, task_state, checkpoint_manager):
         from concurrent.futures.process import BrokenProcessPool
@@ -464,13 +466,17 @@ class TestSharedRunner:
         assert any("Gone" in text for text in notices)
 
 
-class TestApplyWorker:
-    def test_non_destructive_reports_cached_files_without_measuring(
-        self, app, task_state, checkpoint_manager, tmp_path
+class TestCachedFiles:
+    @pytest.mark.parametrize(
+        "worker_class, message",
+        [
+            (NormalizationWorker, "Successfully measured 5 tracks"),
+            (ApplyNormalizationWorker, "Successfully applied normalization to 5 tracks"),
+        ],
+    )
+    def test_cached_files_are_reported_without_a_pool_job(
+        self, app, task_state, checkpoint_manager, tmp_path, worker_class, message
     ):
-        from vdj_manager.normalize.measurement_cache import MeasurementCache
-        from vdj_manager.ui.workers.normalization_worker import ApplyNormalizationWorker
-
         cache = MeasurementCache(db_path=tmp_path / "m.db")
         cached = task_state.pending_paths[:2]
         hits = {p: {"integrated_lufs": -10.0, "gain_db": -4.0} for p in cached}
@@ -480,23 +486,22 @@ class TestApplyWorker:
             patch(_MEASURE, side_effect=_fake_measure()) as measure,
             patch.object(MeasurementCache, "get_batch", return_value=hits),
         ):
-            worker = ApplyNormalizationWorker(
+            worker = worker_class(
                 task_state, checkpoint_manager=checkpoint_manager, measurement_cache=cache
             )
-            ok, message = _run(worker)
+            assert _run(worker) == (True, message)
 
-        assert (ok, message) == (True, "Successfully applied normalization to 5 tracks")
         assert sorted(c.args[0][0] for c in measure.call_args_list) == sorted(
             f"/path/to/track{i}.mp3" for i in (2, 3, 4)
         )
         by_path = {r["path"]: r for r in task_state.results}
         assert by_path[cached[0]]["gain_db"] == -4.0
 
+
+class TestApplyWorker:
     def test_destructive_rewrites_through_the_normalize_job(
         self, app, task_state, checkpoint_manager
     ):
-        from vdj_manager.ui.workers.normalization_worker import ApplyNormalizationWorker
-
         with (
             _PATCH_POOL,
             patch(_NORMALIZE, side_effect=_fake_measure()) as normalize,

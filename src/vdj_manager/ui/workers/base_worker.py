@@ -1,16 +1,116 @@
 """Base worker class with pause/resume/cancel support."""
 
+import logging
 from abc import abstractmethod
-from typing import Any, TypeVar
+from typing import Any
 
-from PySide6.QtCore import QMutex, QThread, QWaitCondition, Signal
+from PySide6.QtCore import QMutex, QThread, QWaitCondition, Signal, SignalInstance
 
+from vdj_manager.analysis.batch_runner import RunControl
 from vdj_manager.ui.models.task_state import TaskState, TaskStatus
 
-T = TypeVar("T")  # Result type
+logger = logging.getLogger(__name__)
 
 
-class PausableWorker(QThread):
+class PauseControl:
+    """Pause, resume and cancel for a worker thread (mix in before QThread).
+
+    The worker class declares ``status_changed = Signal(str)`` and
+    ``notice = Signal(str)`` itself (Qt signals must sit on the QObject
+    class) and calls ``_init_pause_control()`` in ``__init__``.
+    """
+
+    status_changed: SignalInstance
+    notice: SignalInstance
+
+    def _init_pause_control(self) -> None:
+        self._mutex = QMutex()
+        self._pause_condition = QWaitCondition()
+        self._is_paused = False
+        self._is_cancelled = False
+
+    @property
+    def is_paused(self) -> bool:
+        return self._is_paused
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._is_cancelled
+
+    def _set_status(self, status: str) -> None:
+        self.status_changed.emit(status)
+
+    def pause(self) -> None:
+        """No new work is started; work already running still finishes."""
+        self._mutex.lock()
+        try:
+            self._is_paused = True
+            self._set_status(TaskStatus.PAUSED.value)
+        finally:
+            self._mutex.unlock()
+
+    def resume(self) -> None:
+        self._mutex.lock()
+        try:
+            self._is_paused = False
+            self._set_status(TaskStatus.RUNNING.value)
+            self._pause_condition.wakeAll()
+        finally:
+            self._mutex.unlock()
+
+    def cancel(self) -> None:
+        self._mutex.lock()
+        try:
+            self._is_cancelled = True
+            self._is_paused = False  # unblock a paused worker
+            self._set_status(TaskStatus.CANCELLED.value)
+            self._pause_condition.wakeAll()
+        finally:
+            self._mutex.unlock()
+
+    def _wait_if_paused(self) -> bool:
+        """Block while paused; False if cancelled."""
+        self._mutex.lock()
+        try:
+            while self._is_paused and not self._is_cancelled:
+                self._pause_condition.wait(self._mutex)
+            return not self._is_cancelled
+        finally:
+            self._mutex.unlock()
+
+    def _check_cancelled(self) -> bool:
+        """Non-blocking cancel check."""
+        self._mutex.lock()
+        try:
+            return self._is_cancelled
+        finally:
+            self._mutex.unlock()
+
+    def _sleep(self, seconds: float) -> None:
+        """Sleep that returns at once on cancel."""
+        self._mutex.lock()
+        try:
+            if not self._is_cancelled:
+                self._pause_condition.wait(self._mutex, int(seconds * 1000))
+        finally:
+            self._mutex.unlock()
+
+    def _notice(self, message: str) -> None:
+        """A run message (waiting for a drive, thermal pause) for the log and the UI."""
+        logger.info(message)
+        self.notice.emit(message)
+
+    def _run_control(self) -> RunControl:
+        """This worker's pause and cancel, as ``run_tracks`` wants them."""
+        return RunControl(
+            paused=lambda: self._is_paused,
+            wait_if_paused=self._wait_if_paused,
+            cancelled=self._check_cancelled,
+            sleep=self._sleep,
+        )
+
+
+class PausableWorker(PauseControl, QThread):
     """Base class for pausable background workers.
 
     This worker processes items in batches, allowing the operation
@@ -28,6 +128,7 @@ class PausableWorker(QThread):
         finished_work: Emitted when all work completes (success, message)
         error: Emitted on error (error_message)
         status_changed: Emitted when status changes (new_status)
+        notice: Emitted with a run message (waiting for a drive, thermal pause)
     """
 
     # Signals for UI communication
@@ -37,6 +138,7 @@ class PausableWorker(QThread):
     finished_work = Signal(bool, str)  # success, message
     error = Signal(str)  # error message
     status_changed = Signal(str)  # new status
+    notice = Signal(str)  # run message
 
     # Default batch size for checkpoint granularity
     DEFAULT_BATCH_SIZE = 50
@@ -55,93 +157,13 @@ class PausableWorker(QThread):
             parent: Optional parent QObject.
         """
         super().__init__(parent)
-
         self.task_state = task_state
         self.batch_size = batch_size or self.DEFAULT_BATCH_SIZE
+        self._init_pause_control()
 
-        # Threading primitives for pause/resume
-        self._mutex = QMutex()
-        self._pause_condition = QWaitCondition()
-        self._is_paused = False
-        self._is_cancelled = False
-
-    @property
-    def is_paused(self) -> bool:
-        """Check if worker is currently paused."""
-        return self._is_paused
-
-    @property
-    def is_cancelled(self) -> bool:
-        """Check if worker has been cancelled."""
-        return self._is_cancelled
-
-    def pause(self) -> None:
-        """Request the worker to pause after the current batch."""
-        self._mutex.lock()
-        try:
-            self._is_paused = True
-            self.task_state.status = TaskStatus.PAUSED
-            self.status_changed.emit(TaskStatus.PAUSED.value)
-        finally:
-            self._mutex.unlock()
-
-    def resume(self) -> None:
-        """Resume a paused worker."""
-        self._mutex.lock()
-        try:
-            self._is_paused = False
-            self.task_state.status = TaskStatus.RUNNING
-            self.status_changed.emit(TaskStatus.RUNNING.value)
-            self._pause_condition.wakeAll()
-        finally:
-            self._mutex.unlock()
-
-    def cancel(self) -> None:
-        """Request the worker to cancel after the current item."""
-        self._mutex.lock()
-        try:
-            self._is_cancelled = True
-            self._is_paused = False  # Unblock if paused
-            self.task_state.status = TaskStatus.CANCELLED
-            self.status_changed.emit(TaskStatus.CANCELLED.value)
-            self._pause_condition.wakeAll()  # Unblock wait
-        finally:
-            self._mutex.unlock()
-
-    def _wait_if_paused(self) -> bool:
-        """Wait if paused, return False if cancelled.
-
-        Returns:
-            True if should continue, False if cancelled.
-        """
-        self._mutex.lock()
-        try:
-            while self._is_paused and not self._is_cancelled:
-                self._pause_condition.wait(self._mutex)
-            return not self._is_cancelled
-        finally:
-            self._mutex.unlock()
-
-    def _sleep(self, seconds: float) -> None:
-        """Sleep that returns at once on cancel."""
-        self._mutex.lock()
-        try:
-            if not self._is_cancelled:
-                self._pause_condition.wait(self._mutex, int(seconds * 1000))
-        finally:
-            self._mutex.unlock()
-
-    def _check_cancelled(self) -> bool:
-        """Check if cancelled without blocking.
-
-        Returns:
-            True if cancelled.
-        """
-        self._mutex.lock()
-        try:
-            return self._is_cancelled
-        finally:
-            self._mutex.unlock()
+    def _set_status(self, status: str) -> None:
+        self.task_state.status = TaskStatus(status)
+        super()._set_status(status)
 
     @abstractmethod
     def process_item(self, path: str) -> Any:

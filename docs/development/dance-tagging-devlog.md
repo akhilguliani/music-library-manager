@@ -802,6 +802,18 @@ one pool per run instead of one per batch, crash isolation, drive-dropout
 retry, thermal guard, run messages in the progress widget. Checked on six
 real files with real worker processes.
 
+### Cleanup pass (2026-12-13)
+
+Four reviewers (reuse, simplification, efficiency, altitude) over the seven commits above.
+
+- `base_worker.PauseControl`: one copy of pause/resume/cancel, `_sleep`, `_notice` and the `RunControl` construction; `PausableWorker` and `PausableAnalysisWorker` both mix it in. `notice` is declared on every pausable worker, so `ProgressWidget.connect_worker` connects it without `hasattr`.
+- Loudness workers: the cache pre-pass moved to the shared base, so a repeat Measure run reports cached files from one query instead of one pool job each. The `checkpoint` flag on `_record` became `_record_and_checkpoint`; `batch_complete` bookkeeping (no listener) removed.
+- `MeasurementCache.get_batch` chunks its own `IN` list (was done by the caller).
+- `generate_waveform_peaks` returns `PEAK_DTYPE` itself, so a fresh and a cached waveform have the same dtype.
+- The Tab-key test walks every item view in the real main window instead of a hand-written list of four tables.
+
+Left alone: `PausableWorker.run` and its abstract methods are only reached by tests (older than this work); checkpoint JSON is rewritten whole with `indent=2` and `TaskState` uses list membership (about 2 MB per save and O(n²) at 10,000 tracks, both older); Analysis/Workflow still route buttons through `AnalysisRunMixin` rather than `ProgressWidget.connect_worker`.
+
 ## Commits
 
 | Commit | Summary |

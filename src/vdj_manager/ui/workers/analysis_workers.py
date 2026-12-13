@@ -18,14 +18,15 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-from PySide6.QtCore import QMutex, QThread, QWaitCondition, Signal
+from PySide6.QtCore import QThread, Signal
 
 from vdj_manager.core.models import Song
 
-from ...analysis.batch_runner import Item, RunControl, RunGuards, run_tracks, tensorflow_workers
+from ...analysis.batch_runner import Item, RunGuards, run_tracks, tensorflow_workers
 from ...analysis.stderr import suppress_stderr
 from ...files.validator import music_volume, volume_root
 from ...player.paths import media_path
+from .base_worker import PauseControl
 
 
 def _no_result(result: dict) -> bool:
@@ -403,7 +404,7 @@ def _import_mik_single(file_path: str, cache_db_path: str | None = None) -> dict
 # ------------------------------------------------------------------
 
 
-class PausableAnalysisWorker(QThread):
+class PausableAnalysisWorker(PauseControl, QThread):
     """Base class for analysis workers with pause/resume/cancel.
 
     Extends QThread directly with pause/resume threading primitives.
@@ -427,79 +428,7 @@ class PausableAnalysisWorker(QThread):
 
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
-        self._mutex = QMutex()
-        self._pause_condition = QWaitCondition()
-        self._is_paused = False
-        self._is_cancelled = False
-
-    @property
-    def is_paused(self) -> bool:
-        return self._is_paused
-
-    @property
-    def is_cancelled(self) -> bool:
-        return self._is_cancelled
-
-    def pause(self) -> None:
-        """Request pause after current item."""
-        self._mutex.lock()
-        try:
-            self._is_paused = True
-            self.status_changed.emit("paused")
-        finally:
-            self._mutex.unlock()
-
-    def resume(self) -> None:
-        """Resume from pause."""
-        self._mutex.lock()
-        try:
-            self._is_paused = False
-            self.status_changed.emit("running")
-            self._pause_condition.wakeAll()
-        finally:
-            self._mutex.unlock()
-
-    def cancel(self) -> None:
-        """Request cancellation."""
-        self._mutex.lock()
-        try:
-            self._is_cancelled = True
-            self._is_paused = False
-            self.status_changed.emit("cancelled")
-            self._pause_condition.wakeAll()
-        finally:
-            self._mutex.unlock()
-
-    def _wait_if_paused(self) -> bool:
-        """Block while paused, return False if cancelled."""
-        self._mutex.lock()
-        try:
-            while self._is_paused and not self._is_cancelled:
-                self._pause_condition.wait(self._mutex)
-            return not self._is_cancelled
-        finally:
-            self._mutex.unlock()
-
-    def _check_cancelled(self) -> bool:
-        """Non-blocking cancel check."""
-        self._mutex.lock()
-        try:
-            return self._is_cancelled
-        finally:
-            self._mutex.unlock()
-
-    def _sleep(self, seconds: float) -> None:
-        """Sleep that returns at once on cancel."""
-        self._mutex.lock()
-        try:
-            if not self._is_cancelled:
-                self._pause_condition.wait(self._mutex, int(seconds * 1000))
-        finally:
-            self._mutex.unlock()
-
-    def _notice(self, message: str) -> None:
-        logger.info(message)
-        self.notice.emit(message)
+        self._init_pause_control()
 
     def _run_tracks(
         self,
@@ -560,12 +489,7 @@ class PausableAnalysisWorker(QThread):
             on_result=on_result,
             log=self._notice,
             guards=RunGuards(volume=music_volume([path for path, _ in items]), thermal=thermal),
-            control=RunControl(
-                paused=lambda: self._is_paused,
-                wait_if_paused=self._wait_if_paused,
-                cancelled=self._check_cancelled,
-                sleep=self._sleep,
-            ),
+            control=self._run_control(),
             is_error=_no_result,
             crashed=crashed,
         )

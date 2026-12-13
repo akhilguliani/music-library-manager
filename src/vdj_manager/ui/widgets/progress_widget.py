@@ -313,8 +313,7 @@ class ProgressWidget(QWidget):
         worker.result_ready.connect(self.add_result)
         worker.status_changed.connect(self.on_status_changed)
         worker.finished_work.connect(self.on_finished)
-        if hasattr(worker, "notice"):
-            worker.notice.connect(self.set_status)
+        worker.notice.connect(self.set_status)
 
     def _control(self, action: str) -> None:
         if self._worker is not None:

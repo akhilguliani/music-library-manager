@@ -6,7 +6,7 @@ Tests verify that panels, workers, and the main window integrate correctly.
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QMessageBox
 
 from vdj_manager.core.models import Playlist, Song, Tags
 from vdj_manager.ui.main_window import MainWindow
@@ -88,6 +88,15 @@ class TestMainWindowIntegration:
         mock_db.iter_songs.return_value = iter(tracks)
         window._on_workflow_database_changed()
         assert "Workflow complete" in window.statusBar().currentMessage()
+
+    def test_tab_key_leaves_every_table(self, qapp):
+        """Qt tables move Tab from cell to cell by default: with 16,000 rows the
+        keyboard focus never got past the track table."""
+        window = MainWindow()
+        views = window.findChildren(QAbstractItemView)
+        assert len(views) > 5
+        trapping = [v.objectName() or type(v).__name__ for v in views if v.tabKeyNavigation()]
+        assert trapping == []
 
     def test_status_bar_shows_track_selection(self, qapp):
         window = MainWindow()

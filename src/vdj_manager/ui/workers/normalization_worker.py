@@ -13,7 +13,7 @@ from typing import Any
 
 from PySide6.QtCore import Signal
 
-from vdj_manager.analysis.batch_runner import Item, RunControl, RunGuards, run_tracks
+from vdj_manager.analysis.batch_runner import Item, RunGuards, run_tracks
 from vdj_manager.config import DEFAULT_LUFS_TARGET
 from vdj_manager.files.validator import music_volume
 from vdj_manager.normalize.measurement_cache import MeasurementCache
@@ -29,7 +29,6 @@ from vdj_manager.ui.workers.base_worker import PausableWorker
 logger = logging.getLogger(__name__)
 
 FFMPEG = "ffmpeg"
-CACHE_LOOKUP_CHUNK = 500  # paths per measurement-cache query
 
 
 def result_dict(
@@ -71,11 +70,9 @@ class _LoudnessWorker(PausableWorker):
 
     Signals (besides PausableWorker's):
         checkpoint_saved: (task_id) after each checkpoint.
-        notice: (message) run message, e.g. waiting for a drive or for thermals.
     """
 
     checkpoint_saved = Signal(str)
-    notice = Signal(str)
 
     DONE_WORD = "measured"
     DONE_ALL = "Successfully measured {count} tracks"
@@ -108,8 +105,6 @@ class _LoudnessWorker(PausableWorker):
             str(measurement_cache.db_path) if measurement_cache else None
         )
         self._since_checkpoint = 0
-        self._batches_done = 0
-        self._num_batches = 0
 
     def get_result_dict(
         self, path: str, result: NormalizationResult | None, error: str | None = None
@@ -129,9 +124,9 @@ class _LoudnessWorker(PausableWorker):
     def _args(self, path: str) -> tuple:
         return (path, self.target_lufs, FFMPEG, self._cache_db_path)
 
-    def _from_cache(self, paths: list[str]) -> list[str]:
-        """Record what needs no pool job; returns the paths that still do."""
-        return paths
+    def _reads_cache(self) -> bool:
+        """Whether a cached measurement is the whole answer for a file."""
+        return True
 
     # -- the run ----------------------------------------------------------
 
@@ -141,20 +136,14 @@ class _LoudnessWorker(PausableWorker):
         try:
             paths = self._from_cache(list(self.task_state.pending_paths))
             items: list[Item] = [(path, (self._args(path),)) for path in paths]
-            self._num_batches = -(-len(items) // self.batch_size)
             run_tracks(
                 self._job(),
                 items,
                 workers=self.max_workers,
-                on_result=self._record,
+                on_result=self._record_and_checkpoint,
                 log=self._notice,
                 guards=RunGuards(volume=music_volume(paths), thermal=True),
-                control=RunControl(
-                    paused=lambda: self._is_paused,
-                    wait_if_paused=self._wait_if_paused,
-                    cancelled=self._check_cancelled,
-                    sleep=self._sleep,
-                ),
+                control=self._run_control(),
                 is_error=_failed,
                 crashed=_crashed,
             )
@@ -181,7 +170,35 @@ class _LoudnessWorker(PausableWorker):
             self.error.emit(str(e))
             self.finished_work.emit(False, f"Error: {e}")
 
-    def _record(self, result: dict[str, Any], checkpoint: bool = True) -> None:
+    def _from_cache(self, paths: list[str]) -> list[str]:
+        """Report the files already measured at once; returns the rest.
+
+        One query in this thread instead of a pool job per cached file.
+        """
+        if not self._cache_db_path or not self._reads_cache():
+            return paths
+        cache = MeasurementCache(db_path=Path(self._cache_db_path))
+        hits = cache.get_batch(paths, self.target_lufs)
+        todo: list[str] = []
+        for path in paths:
+            if self._check_cancelled():
+                return []
+            hit = hits.get(path)
+            if hit is None:
+                todo.append(path)
+                continue
+            self._record(
+                {
+                    "path": path,
+                    "success": True,
+                    "current_lufs": hit["integrated_lufs"],
+                    "gain_db": hit["gain_db"],
+                    "error": None,
+                }
+            )
+        return todo
+
+    def _record(self, result: dict[str, Any]) -> None:
         """Store one file's result, stream it and report progress."""
         path = result["path"]
         if result["success"]:
@@ -194,17 +211,13 @@ class _LoudnessWorker(PausableWorker):
         processed = self.task_state.processed_count
         self.progress.emit(processed, total, (processed / total) * 100 if total > 0 else 0)
 
-        if checkpoint:
-            self._since_checkpoint += 1
-            if self._since_checkpoint >= self.batch_size:
-                self._since_checkpoint = 0
-                self._batches_done += 1
-                self._save_checkpoint()
-                self.batch_complete.emit(self._batches_done, self._num_batches)
-
-    def _notice(self, message: str) -> None:
-        logger.info(message)
-        self.notice.emit(message)
+    def _record_and_checkpoint(self, result: dict[str, Any]) -> None:
+        """A pool result: record it, and checkpoint every ``batch_size`` of them."""
+        self._record(result)
+        self._since_checkpoint += 1
+        if self._since_checkpoint >= self.batch_size:
+            self._since_checkpoint = 0
+            self._save_checkpoint()
 
     def _save_checkpoint(self) -> None:
         try:
@@ -268,27 +281,5 @@ class ApplyNormalizationWorker(_LoudnessWorker):
             return (path, self.target_lufs, FFMPEG, self.backup, self._cache_db_path)
         return super()._args(path)
 
-    def _from_cache(self, paths: list[str]) -> list[str]:
-        """Non-destructive: files already measured are reported at once."""
-        if self.destructive or not self._cache_db_path:
-            return paths
-        cache = MeasurementCache(db_path=Path(self._cache_db_path))
-        todo: list[str] = []
-        for start in range(0, len(paths), CACHE_LOOKUP_CHUNK):
-            chunk = paths[start : start + CACHE_LOOKUP_CHUNK]
-            hits = cache.get_batch(chunk, self.target_lufs)
-            for path in chunk:
-                if self._check_cancelled():
-                    return []
-                hit = hits.get(path)
-                if hit is None:
-                    todo.append(path)
-                    continue
-                measured = NormalizationResult(
-                    file_path=path,
-                    success=True,
-                    current_lufs=hit["integrated_lufs"],
-                    gain_db=hit["gain_db"],
-                )
-                self._record(result_dict(path, measured), checkpoint=False)
-        return todo
+    def _reads_cache(self) -> bool:
+        return not self.destructive
