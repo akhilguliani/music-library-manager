@@ -385,3 +385,23 @@ def test_multi_line_text_boxes_are_themed():
     qss = generate_stylesheet(DARK_THEME)
     rule = qss[qss.index("/* ---- Inputs ---- */") :].split("{", 1)[0]
     assert "QTextEdit" in rule and "QPlainTextEdit" in rule
+
+
+def test_tab_key_leaves_every_table():
+    """Qt tables move Tab from cell to cell by default: with 16,000 rows the
+    keyboard focus never got past the track table."""
+    from PySide6.QtWidgets import QApplication
+
+    from vdj_manager.ui.widgets.cue_table_widget import CueTableWidget
+    from vdj_manager.ui.widgets.database_panel import DatabasePanel
+    from vdj_manager.ui.widgets.results_table import ConfigurableResultsTable, ResultsTable
+
+    _app = QApplication.instance() or QApplication([])
+    owners = [
+        CueTableWidget(),
+        ResultsTable(),
+        ConfigurableResultsTable(columns=[{"name": "Track", "key": "file_path"}]),
+    ]
+    panel = DatabasePanel()
+    tables = [panel.track_table, *(owner.table for owner in owners)]
+    assert not any(table.tabKeyNavigation() for table in tables)

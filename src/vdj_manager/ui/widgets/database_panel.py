@@ -273,6 +273,8 @@ class DatabasePanel(QWidget):
         self._column_filter_model.setSourceModel(self.proxy_model)
 
         self.track_table = QTableView()
+        # Tab leaves the table (arrow keys move inside it); Qt tables trap Tab by default
+        self.track_table.setTabKeyNavigation(False)
         self.track_table.setModel(self._column_filter_model)
         self.track_table.setAlternatingRowColors(True)
         self.track_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

@@ -45,6 +45,8 @@ class CueTableWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.table = QTableWidget(0, 4)
+        # Tab leaves the table (arrow keys move inside it); Qt tables trap Tab by default
+        self.table.setTabKeyNavigation(False)
         self.table.setHorizontalHeaderLabels(["#", "Name", "Position", ""])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)

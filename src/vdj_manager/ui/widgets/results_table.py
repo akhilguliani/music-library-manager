@@ -50,6 +50,8 @@ class ResultsTable(QWidget):
 
         # Create table
         self.table = QTableWidget()
+        # Tab leaves the table (arrow keys move inside it); Qt tables trap Tab by default
+        self.table.setTabKeyNavigation(False)
         self.table.setColumnCount(4)
         self.table.setHorizontalHeaderLabels(["File", "LUFS", "Gain (dB)", "Status"])
         self.table.setAlternatingRowColors(True)
@@ -217,6 +219,8 @@ class ConfigurableResultsTable(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.table = QTableWidget()
+        # Tab leaves the table (arrow keys move inside it); Qt tables trap Tab by default
+        self.table.setTabKeyNavigation(False)
         self.table.setColumnCount(len(self._columns))
         self.table.setHorizontalHeaderLabels([c["name"] for c in self._columns])
         self.table.setAlternatingRowColors(True)
