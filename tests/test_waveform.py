@@ -99,6 +99,32 @@ class TestWaveformCache:
         assert result is not None
         np.testing.assert_array_almost_equal(result, peaks)
 
+    def test_float32_peaks_come_back_unchanged(self, tmp_path):
+        """Decoders produce float32 peaks; the cache stored those bytes and
+        read them as float64, so a cached waveform was half as long and
+        garbage (nothing was drawn the second time a track was played)."""
+        test_file = tmp_path / "test.flac"
+        test_file.write_bytes(b"x" * 100)
+        peaks = np.linspace(0, 1, 8, dtype=np.float32)
+
+        self.cache.put(str(test_file), peaks, width=8)
+        result = self.cache.get(str(test_file), width=8)
+
+        assert result is not None and len(result) == 8
+        np.testing.assert_array_almost_equal(result, peaks)
+
+    def test_entry_written_with_the_old_dtype_is_a_miss(self, tmp_path):
+        test_file = tmp_path / "test.flac"
+        test_file.write_bytes(b"x" * 100)
+        self.cache.put(str(test_file), np.zeros(8), width=8)
+        with self.cache._connect() as conn:
+            conn.execute(
+                "UPDATE waveform_peaks SET peaks_blob = ?",
+                (np.linspace(0, 1, 8, dtype=np.float32).tobytes(),),
+            )
+
+        assert self.cache.get(str(test_file), width=8) is None
+
     def test_cache_invalidation_on_mtime_change(self, tmp_path):
         """Cache should miss when file is modified."""
         test_file = tmp_path / "test.mp3"
