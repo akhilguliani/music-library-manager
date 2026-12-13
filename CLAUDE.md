@@ -26,6 +26,8 @@ pytest tests/ --cov=src/vdj_manager # With coverage
 black src/ tests/                   # Format (100-char line length)
 ruff check src/ tests/              # Lint
 mypy src/                           # Type check (strict mode)
+# black, ruff and mypy are pinned to a release line in pyproject.toml ([dev]); CI installs the same.
+# Raise the pins on purpose, and run all three before pushing.
 
 # Documentation
 mkdocs serve                        # Local preview at http://127.0.0.1:8000
