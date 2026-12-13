@@ -814,6 +814,12 @@ Four reviewers (reuse, simplification, efficiency, altitude) over the seven comm
 
 Left alone: `PausableWorker.run` and its abstract methods are only reached by tests (older than this work); checkpoint JSON is rewritten whole with `indent=2` and `TaskState` uses list membership (about 2 MB per save and O(n²) at 10,000 tracks, both older); Analysis/Workflow still route buttons through `AnalysisRunMixin` rather than `ProgressWidget.connect_worker`.
 
+### Dead code removed (2026-12-13)
+
+- `PausableWorker.run`, its abstract `process_item`/`get_result_dict` and the `batch_complete` signal: no worker had used that loop since both loudness workers overrode `run`. The tests that drove it through mock workers went with it; status order and cancel-before-start are now tested on the real loudness worker.
+- Unused methods (no caller in `src/`): `NormalizationProcessor.calculate_gain`, `.process_batch` and `.measurer`, `TrackTableModel.get_track_at_index`, `MixedInKeyReader.has_mik_data`.
+- Kept, though nothing in `src/` calls them: backup helpers (`restore_backup`, `get_latest_backup`, `get_backup_info`), player-engine queue/state methods (the engine is meant as an API), `CheckpointManager.list_resumable`/`cleanup_completed`/`iter_checkpoints` (resume was never wired into the GUI), `VDJDatabase.merge_from`, `SeratoExporter.list_crates`, `PathRemapper.remove_mapping`, `FileValidator.validate_song`/`find_missing_files`, `models_available`, `get_mood_tag`, `mean_auc`, `StarRatingWidget.set_read_only`.
+
 ## Commits
 
 | Commit | Summary |

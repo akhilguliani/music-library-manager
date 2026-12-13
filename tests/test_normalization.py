@@ -71,17 +71,3 @@ class TestNormalizationProcessor:
         expected_volume = 10 ** (gain_db / 20)
 
         assert expected_volume == 1.0
-
-
-class TestProcessBatch:
-    def test_process_batch_returns_dict(self):
-        """Test that process_batch returns proper dict structure."""
-        processor = NormalizationProcessor()
-
-        # Call with empty list
-        results = processor.process_batch([], destructive=False)
-
-        assert "processed" in results
-        assert "failed" in results
-        assert "gains" in results
-        assert results["processed"] == 0

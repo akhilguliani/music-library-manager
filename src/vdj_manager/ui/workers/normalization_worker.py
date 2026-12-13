@@ -106,16 +106,6 @@ class _LoudnessWorker(PausableWorker):
         )
         self._since_checkpoint = 0
 
-    def get_result_dict(
-        self, path: str, result: NormalizationResult | None, error: str | None = None
-    ) -> dict:
-        return result_dict(path, result, error)
-
-    def process_item(self, path: str) -> dict[str, Any]:
-        """One file, in this thread (the run itself goes through the pool)."""
-        result: dict[str, Any] = self._job()(self._args(path))
-        return result
-
     # -- what the subclasses decide -----------------------------------
 
     def _job(self) -> Any:

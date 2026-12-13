@@ -569,8 +569,3 @@ class MixedInKeyReader:
             "bpm": tags.get("bpm"),
             "raw_tags": tags,
         }
-
-    def has_mik_data(self, file_path: str) -> bool:
-        """Check if file has any Mixed In Key data."""
-        tags = self.read_tags(file_path)
-        return tags["energy"] is not None or tags["key"] is not None

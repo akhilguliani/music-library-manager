@@ -208,21 +208,6 @@ class NormalizationProcessor:
         self.target_lufs = target_lufs
         self.ffmpeg_path = ffmpeg_path
         self.max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
-        self.measurer = LoudnessMeasurer(ffmpeg_path)
-
-    def calculate_gain(self, file_path: str) -> float | None:
-        """Calculate gain adjustment needed to reach target loudness.
-
-        Args:
-            file_path: Path to audio file
-
-        Returns:
-            Gain in dB to apply (positive = louder, negative = quieter)
-        """
-        current_lufs = self.measurer.measure(file_path)
-        if current_lufs is None:
-            return None
-        return round(self.target_lufs - current_lufs, 2)
 
     def measure_batch_parallel(
         self,
@@ -281,44 +266,3 @@ class NormalizationProcessor:
                     callback(result)
 
         return results
-
-    def process_batch(
-        self,
-        file_paths: list[str],
-        destructive: bool = False,
-        callback: Callable[[str, bool], None] | None = None,
-    ) -> dict:
-        """Process multiple files (legacy interface).
-
-        Args:
-            file_paths: List of file paths
-            destructive: Whether to modify files
-            callback: Optional callback(file_path, success) for progress
-
-        Returns:
-            Dict with processing results
-        """
-        results_dict: dict[str, int | dict[str, float]] = {
-            "processed": 0,
-            "failed": 0,
-            "skipped": 0,
-            "gains": {},
-        }
-
-        def result_callback(result: NormalizationResult):
-            if result.success:
-                results_dict["processed"] += 1  # type: ignore[operator]
-                if result.gain_db is not None:
-                    results_dict["gains"][result.file_path] = result.gain_db  # type: ignore[index]
-            else:
-                results_dict["failed"] += 1  # type: ignore[operator]
-
-            if callback:
-                callback(result.file_path, result.success)
-
-        if destructive:
-            self.normalize_batch_parallel(file_paths, callback=result_callback)
-        else:
-            self.measure_batch_parallel(file_paths, callback=result_callback)
-
-        return results_dict

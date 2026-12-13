@@ -21,6 +21,7 @@ from vdj_manager.ui.state.checkpoint_manager import CheckpointManager
 from vdj_manager.ui.workers.normalization_worker import (
     ApplyNormalizationWorker,
     NormalizationWorker,
+    result_dict,
 )
 
 # Threads instead of processes, so the patched job functions are visible.
@@ -117,60 +118,30 @@ class TestNormalizationWorker:
         )
         assert worker_custom.max_workers == 4
 
-    def test_get_result_dict_success(self, app, task_state, checkpoint_manager):
-        """Test result dict conversion for success."""
-        worker = NormalizationWorker(
-            task_state,
-            checkpoint_manager=checkpoint_manager,
+    def test_result_dict_success(self):
+        measured = NormalizationResult(
+            file_path="/path/to/track.mp3", success=True, current_lufs=-12.5, gain_db=-1.5
         )
+        assert result_dict("/path/to/track.mp3", measured) == {
+            "path": "/path/to/track.mp3",
+            "success": True,
+            "current_lufs": -12.5,
+            "gain_db": -1.5,
+            "error": None,
+        }
 
-        result = NormalizationResult(
-            file_path="/path/to/track.mp3",
-            success=True,
-            current_lufs=-12.5,
-            gain_db=-1.5,
+    def test_result_dict_failure(self):
+        failed = NormalizationResult(
+            file_path="/path/to/track.mp3", success=False, error="File not found"
         )
+        result = result_dict("/path/to/track.mp3", failed)
+        assert result["success"] is False
+        assert result["error"] == "File not found"
 
-        result_dict = worker.get_result_dict("/path/to/track.mp3", result)
-
-        assert result_dict["success"] is True
-        assert result_dict["current_lufs"] == -12.5
-        assert result_dict["gain_db"] == -1.5
-        assert result_dict["error"] is None
-
-    def test_get_result_dict_failure(self, app, task_state, checkpoint_manager):
-        """Test result dict conversion for failure."""
-        worker = NormalizationWorker(
-            task_state,
-            checkpoint_manager=checkpoint_manager,
-        )
-
-        result = NormalizationResult(
-            file_path="/path/to/track.mp3",
-            success=False,
-            error="File not found",
-        )
-
-        result_dict = worker.get_result_dict("/path/to/track.mp3", result)
-
-        assert result_dict["success"] is False
-        assert result_dict["error"] == "File not found"
-
-    def test_get_result_dict_with_error_override(self, app, task_state, checkpoint_manager):
-        """Test result dict with error parameter."""
-        worker = NormalizationWorker(
-            task_state,
-            checkpoint_manager=checkpoint_manager,
-        )
-
-        result_dict = worker.get_result_dict(
-            "/path/to/track.mp3",
-            None,
-            error="Custom error",
-        )
-
-        assert result_dict["success"] is False
-        assert result_dict["error"] == "Custom error"
+    def test_result_dict_with_error_override(self):
+        result = result_dict("/path/to/track.mp3", None, error="Custom error")
+        assert result["success"] is False
+        assert result["error"] == "Custom error"
 
     def test_worker_processes_items(self, app, task_state, checkpoint_manager):
         """Test worker processes all items."""
@@ -421,6 +392,25 @@ class TestSharedRunner:
         assert sorted(c.args[0][0] for c in measure.call_args_list) == sorted(results)
         assert len(results) == 5 and not task_state.pending_paths
         assert len(checkpoints) == 3  # 5 files: after 2, after 4, at the end
+
+    def test_status_runs_then_completes(self, app, task_state, checkpoint_manager):
+        with _PATCH_POOL, patch(_MEASURE, side_effect=_fake_measure()):
+            worker = NormalizationWorker(task_state, checkpoint_manager=checkpoint_manager)
+            statuses = []
+            worker.status_changed.connect(statuses.append)
+            _run(worker)
+            app.processEvents()
+
+        assert statuses == ["running", "completed"]
+
+    def test_cancelled_before_start_measures_nothing(self, app, task_state, checkpoint_manager):
+        with _PATCH_POOL, patch(_MEASURE, side_effect=_fake_measure()) as measure:
+            worker = NormalizationWorker(task_state, checkpoint_manager=checkpoint_manager)
+            worker.cancel()
+            ok, message = _run(worker)
+
+        assert (ok, message) == (False, "Cancelled by user")
+        measure.assert_not_called()
 
     def test_crashed_worker_process_costs_one_file(self, app, task_state, checkpoint_manager):
         from concurrent.futures.process import BrokenProcessPool

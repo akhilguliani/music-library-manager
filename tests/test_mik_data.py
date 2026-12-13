@@ -120,7 +120,6 @@ class TestReadMikTags:
         audio.save()
         result = MixedInKeyReader().read_tags(str(f))
         assert result["energy"] == 7 and result["key"] is None
-        assert MixedInKeyReader().has_mik_data(str(f))
 
     def test_untagged_file(self, tmp_path):
         f = tmp_path / "a.wav"

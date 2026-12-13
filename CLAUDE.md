@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1655 tests)
+pytest tests/ -v                    # Run all tests (1647 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -86,7 +86,7 @@ vdj_manager/
 │   └── album_art.py    # Album art extraction via mutagen
 └── ui/                 # PySide6 desktop application
     ├── workers/        # QThread-based workers with pause/resume
-    │   ├── base_worker.py         # PausableWorker, SimpleWorker
+    │   ├── base_worker.py         # PauseControl, PausableWorker, SimpleWorker
     │   ├── normalization_worker.py # Measure & apply loudness normalization
     │   ├── database_worker.py     # Load, backup, validate, clean workers
     │   ├── file_workers.py        # Scan, import, remove, remap, duplicate workers
@@ -224,7 +224,7 @@ vdj_manager/
 
 **GUI Architecture (8 panels):**
 - Database, Normalization, Files, Analysis, Export, Player, Workflow, Labeling (Ctrl+1..8)
-- `PausableWorker` for long operations with pause/resume (QMutex/QWaitCondition)
+- `PausableWorker` = task state + signals + `PauseControl` (pause/resume/cancel via QMutex/QWaitCondition); it has no run loop, the subclass writes `run()` (only the loudness workers use it)
 - `PausableAnalysisWorker` for analysis workers with pause/resume/cancel and ProcessPoolExecutor batching
 - `SimpleWorker` for quick operations (backup, clean)
 - Analysis workers stream results via `result_ready = Signal(dict)` for real-time GUI updates

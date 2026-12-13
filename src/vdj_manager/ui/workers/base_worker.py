@@ -1,4 +1,4 @@
-"""Base worker class with pause/resume/cancel support."""
+"""Worker bases: pause/resume/cancel, the task-state worker, the simple worker."""
 
 import logging
 from abc import abstractmethod
@@ -111,30 +111,24 @@ class PauseControl:
 
 
 class PausableWorker(PauseControl, QThread):
-    """Base class for pausable background workers.
+    """A pausable worker over a checkpointed ``TaskState``.
 
-    This worker processes items in batches, allowing the operation
-    to be paused, resumed, or cancelled between batches. Progress
-    and results are emitted as Qt signals for thread-safe UI updates.
-
-    Subclasses must implement:
-        - process_item(path): Process a single item
-        - get_result_dict(path, result): Convert result to dict for storage
+    Holds the task state, the signals the progress widget listens to and
+    pause/resume/cancel (which also update ``task_state.status``). The
+    subclass writes ``run()``.
 
     Signals:
-        progress: Emitted when progress updates (current, total, percent)
-        result_ready: Emitted when an item is processed (path, result_dict)
-        batch_complete: Emitted after each batch (batch_num, total_batches)
-        finished_work: Emitted when all work completes (success, message)
-        error: Emitted on error (error_message)
-        status_changed: Emitted when status changes (new_status)
-        notice: Emitted with a run message (waiting for a drive, thermal pause)
+        progress: (current, total, percent)
+        result_ready: (path, result_dict) per processed item
+        finished_work: (success, message)
+        error: (error_message)
+        status_changed: (new_status)
+        notice: (message) run message, e.g. waiting for a drive or for thermals
     """
 
     # Signals for UI communication
     progress = Signal(int, int, float)  # current, total, percent
     result_ready = Signal(str, dict)  # path, result_dict
-    batch_complete = Signal(int, int)  # batch_num, total_batches
     finished_work = Signal(bool, str)  # success, message
     error = Signal(str)  # error message
     status_changed = Signal(str)  # new status
@@ -164,110 +158,6 @@ class PausableWorker(PauseControl, QThread):
     def _set_status(self, status: str) -> None:
         self.task_state.status = TaskStatus(status)
         super()._set_status(status)
-
-    @abstractmethod
-    def process_item(self, path: str) -> Any:
-        """Process a single item.
-
-        Subclasses must implement this method to perform the actual work.
-
-        Args:
-            path: File path to process.
-
-        Returns:
-            Processing result (type depends on subclass).
-
-        Raises:
-            Exception: If processing fails.
-        """
-        raise NotImplementedError
-
-    @abstractmethod
-    def get_result_dict(self, path: str, result: Any, error: str | None = None) -> dict:
-        """Convert a processing result to a dictionary for storage.
-
-        Args:
-            path: File path that was processed.
-            result: Processing result from process_item.
-            error: Error message if processing failed.
-
-        Returns:
-            Dictionary representation of the result.
-        """
-        raise NotImplementedError
-
-    def run(self) -> None:
-        """Main worker thread execution.
-
-        Processes items in batches with pause/cancel support.
-        """
-        self.task_state.status = TaskStatus.RUNNING
-        self.status_changed.emit(TaskStatus.RUNNING.value)
-
-        pending = list(self.task_state.pending_paths)
-        total = self.task_state.total_items
-        processed = self.task_state.processed_count
-
-        # Calculate batches
-        num_batches = (len(pending) + self.batch_size - 1) // self.batch_size
-        current_batch = 0
-
-        try:
-            for i in range(0, len(pending), self.batch_size):
-                # Check for pause/cancel before each batch
-                if not self._wait_if_paused():
-                    # Cancelled
-                    self.finished_work.emit(False, "Cancelled by user")
-                    return
-
-                batch = pending[i : i + self.batch_size]
-                current_batch += 1
-
-                for path in batch:
-                    # Check for cancel between items
-                    if self._check_cancelled():
-                        self.finished_work.emit(False, "Cancelled by user")
-                        return
-
-                    try:
-                        result = self.process_item(path)
-                        result_dict = self.get_result_dict(path, result)
-                        self.task_state.mark_completed(path, result_dict)
-                        self.result_ready.emit(path, result_dict)
-
-                    except Exception as e:
-                        error_msg = str(e)
-                        result_dict = self.get_result_dict(path, None, error=error_msg)
-                        self.task_state.mark_failed(path, error_msg)
-                        self.result_ready.emit(path, result_dict)
-
-                    # Emit progress
-                    processed = self.task_state.processed_count
-                    percent = (processed / total) * 100 if total > 0 else 0
-                    self.progress.emit(processed, total, percent)
-
-                # Batch complete - good checkpoint opportunity
-                self.batch_complete.emit(current_batch, num_batches)
-
-            # All done
-            self.task_state.status = TaskStatus.COMPLETED
-            self.status_changed.emit(TaskStatus.COMPLETED.value)
-
-            failed_count = len(self.task_state.failed_paths)
-            completed_count = len(self.task_state.completed_paths)
-
-            if failed_count > 0:
-                msg = f"Completed with {failed_count} failures out of {total} items"
-            else:
-                msg = f"Successfully processed {completed_count} items"
-
-            self.finished_work.emit(True, msg)
-
-        except Exception as e:
-            self.task_state.status = TaskStatus.FAILED
-            self.status_changed.emit(TaskStatus.FAILED.value)
-            self.error.emit(str(e))
-            self.finished_work.emit(False, f"Error: {e}")
 
 
 class SimpleWorker(QThread):
