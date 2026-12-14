@@ -862,3 +862,4 @@ The four items the cleanup pass had left, on a branch on top of PR #5.
 | `087d2f3` | Tag editor shows the row just selected |
 | `e7674e8` | Tab key leaves tables |
 | `d254261` | Waveform cache dtype |
+| `eba26fb` | Metadata: switched-off sources keep their cached records; failed lookups logged and reported (overnight run 2026-12-14: confirmed identities 44% to 64%) |
