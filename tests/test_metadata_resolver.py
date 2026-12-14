@@ -216,6 +216,32 @@ class TestEnrich:
         rb.features_by_isrc.assert_not_called()
         assert out["reccobeats"] == prev["reccobeats"]
 
+    def test_switched_off_source_keeps_previous_record(self):
+        """A run without Last.fm (2026-12-14) dropped 300 cached Last.fm records."""
+        prev = {
+            "lastfm": {"status": "ok", "data": {"tags": ["zouk"]}, "fetched_at": "x"},
+            "musicbrainz": {
+                "status": "ok",
+                "data": {"old": 1},
+                "fetched_at": "2000-01-01T00:00:00+00:00",
+            },
+        }
+        mb = MagicMock()
+        mb.recording.return_value = {"new": 1}
+        out = enrich(
+            TrackQuery("A", "T"),
+            {"method": "acoustid", "mbid": "M"},
+            _clients(musicbrainz=mb),
+            prev,
+        )
+        assert out["lastfm"] == prev["lastfm"]
+        assert out["musicbrainz"]["data"] == {"new": 1}
+
+    def test_switched_off_source_kept_for_unconfirmed_identity(self):
+        prev = {"lastfm": {"status": "ok", "data": {"tags": ["zouk"]}, "fetched_at": "x"}}
+        out = enrich(TrackQuery("A", "T"), {"method": "none"}, _clients(), prev)
+        assert out == prev
+
 
 class TestResolveAndCache:
     @pytest.fixture

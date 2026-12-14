@@ -992,7 +992,9 @@ def analyze_metadata(
         try:
             entry = resolve_and_cache(song, local, cache, clients, force=force, skip=skip)
         except Exception as e:  # one bad track must not stop the run
-            entry = {"identity": {"method": "error", "error": str(e)}, "sources": {}}
+            logger.warning("metadata lookup failed for %s: %r", local, e, exc_info=True)
+            error = f"{type(e).__name__}: {e}"
+            entry = {"identity": {"method": "error", "error": error}, "sources": {}}
         return {"db_path": song.file_path, "file_path": local, **entry}
 
     with _progress() as progress:
@@ -1020,7 +1022,19 @@ def analyze_metadata(
     stored = cache.get_batch([r["file_path"] for r in results], METADATA_ANALYSIS_TYPE)
     for r in results:
         if r["file_path"] in stored:
+            failed = r["identity"] if r["identity"].get("method") == "error" else None
             r.update(json.loads(stored[r["file_path"]]))
+            if failed:  # the cache still holds the older entry; keep the error visible
+                r["cached_identity"], r["identity"] = r["identity"], failed
+    errors = Counter(
+        r["identity"].get("error", "")[:100]
+        for r in results
+        if r["identity"].get("method") == "error"
+    )
+    if errors:
+        console.print(f"[yellow]{sum(errors.values())} lookups failed (re-run to retry):[/yellow]")
+        for reason, count in errors.most_common(5):
+            console.print(f"  {count:5d}  {reason}")
     statuses = Counter(
         f"{name}:{rec.get('status')}" for r in results for name, rec in r["sources"].items()
     )

@@ -249,11 +249,17 @@ def enrich(
     """Fetch enrichment per source, reusing fresh records from ``previous``.
 
     ``skip`` names sources handled elsewhere (e.g. ReccoBeats, batched by
-    :func:`fill_reccobeats`); their previous records are carried over.
+    :func:`fill_reccobeats`); their previous records are carried over. So are
+    the records of sources that are switched off for this run (no client):
+    a run without Last.fm must not drop the Last.fm tags fetched earlier.
     """
     cfg = {**METADATA_CONFIG, **(config or {})}
     previous = previous or {}
-    out: dict[str, dict] = {name: previous[name] for name in skip if name in previous}
+    out: dict[str, dict] = {
+        name: record
+        for name, record in previous.items()
+        if name in skip or getattr(clients, name, None) is None
+    }
     confirmed = identity.get("method") in CONFIRMED_METHODS
     # Matched names only for confirmed identities, so a wrong candidate never
     # leaks its metadata into the track.
