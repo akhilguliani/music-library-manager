@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1686 tests)
+pytest tests/ -v                    # Run all tests (1694 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -202,6 +202,11 @@ vdj_manager/
 - Play Paths: `FolderNode.songs` = static list (`render_list`: `<VirtualFolder>` + tab-indented `<song path=... idx=.../>`, CRLF, `'`→`&apos;`, VDJ's native format); `play_paths.order_path` climbs energy levels, greedy felt-BPM + Camelot within a level (`PLAY_PATH_WEIGHTS`); `play_paths_tree()` is separate from the data-free `build_tree()`; built from database fields only (no feature cache); empty until style tags are applied
 - `export artist-lists` (`export/artist_lists.py`): static lists by artist from `config.ARTIST_LISTS` (first matching list wins; whole-name match on `fold()`ed artist credit with optional hyphen/apostrophe/space inside a name (`_name_pattern`), file name when untagged, `in_title` for remixes; optional `genres`/`folders`), copies (same artist + title via `query_from_song`) reduced to the most-played, ordered with `order_path`, own root `ARTIST_LISTS_ROOT` with its own manifest; shares `_folders_dir`/`_export_tree` with `export folders`
 - Manifest `.vdj_manager.json` in the root's subfolders = files we own; root without manifest refused; user files never touched; Folders backed up (`folders_<db>_<stamp>`)
+
+**VirtualDJ level (`normalize apply`):**
+- `Scan/@Volume` is the track's measured level (linear; louder track = larger value; level 1.0 is about -11.5 LUFS, correlation with LUFS 0.93 over 15,000 tracks), never a gain to apply; `Infos/@Gain` is the DJ's hand-set gain
+- `normalize/vdj_level.py`: `reference_lufs()` derives the LUFS of level 1.0 from the database (median, `VDJ_LEVEL` fallback), `plan_levels()` fills missing levels and corrects those beyond `tolerance_db`; unscanned tracks (no `Scan`), hand-gained tracks and impossible readings are kept
+- `normalize measure` / `apply` use `choose_tracks` (so `D:/` works) and `cli._measure_loudness` (MeasurementCache first, `measure_batch_parallel(cache_db_path=...)` for the rest: resumable); `apply` previews by default and writes through `prepare_write`; `--destructive` is the only path that touches audio
 
 **Mixed In Key data:**
 - `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)

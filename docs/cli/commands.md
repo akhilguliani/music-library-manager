@@ -434,51 +434,33 @@ vdj-manager tag set "/path/to/track.mp3" energy 7
 
 ### `normalize measure`
 
-Measure current loudness levels using parallel processing.
+Measure integrated loudness (LUFS) of every eligible track with ffmpeg. Results are cached in `~/.vdj_manager/measurements.db`, so a re-run measures only new or changed files and an interrupted run resumes. `D:/` database paths are read from the local drive. Nothing is written to database.xml or audio files. The summary also reports which LUFS corresponds to VirtualDJ's level 1.0 in this database.
 
 ```bash
 vdj-manager normalize measure [OPTIONS]
 
 Options:
-  --export PATH         Export results to CSV
+  --export PATH         Export results to CSV (path, artist, title, LUFS, VirtualDJ level in dB)
   -w, --workers INT     Number of parallel workers
   -n, --limit INT       Limit number of tracks
-  --local               Use local database
-  --mynvme              Use MyNVMe database
-```
-
-**Example:**
-```bash
-# Fast measurement with 8 workers
-vdj-manager normalize measure --workers 8 --export results.csv
+  --local / --mynvme
 ```
 
 ### `normalize apply`
 
-Apply loudness normalization.
+Correct VirtualDJ's per-track level (`Scan/@Volume`) from measured loudness. VirtualDJ stores how loud a track *is* (louder track, larger value) and its auto-gain evens tracks out; the value is not a gain to apply. The command fills missing levels and corrects those more than `--tolerance` dB away from the measured LUFS. Left alone: tracks VirtualDJ has not scanned yet (it sets the level itself when it scans), tracks with a hand-set gain (`Infos/@Gain`), and tracks without a usable measurement. Previews by default; `--apply` refuses while VirtualDJ runs and backs up the database.
 
 ```bash
 vdj-manager normalize apply [TARGET] [OPTIONS]
 
-Arguments:
-  TARGET      Target LUFS (default: -14.0)
-
 Options:
-  --destructive        Rewrite audio files
-  --dry-run            Preview without changes
+  --apply              Write levels to database.xml (default: preview)
+  --tolerance FLOAT    Correct levels further than this many dB off (default: 2)
+  --show INT           Largest corrections to list (default: 15)
+  --destructive        Rewrite audio files to TARGET LUFS instead (local-path tracks; asks first)
   -w, --workers INT    Number of parallel workers
   -n, --limit INT      Limit number of tracks
-  --local              Use local database
-  --mynvme             Use MyNVMe database
-```
-
-**Examples:**
-```bash
-# Non-destructive (adjust VDJ Volume field)
-vdj-manager normalize apply -14 --workers 8
-
-# Destructive (rewrite files)
-vdj-manager normalize apply -14 --destructive
+  --local / --mynvme
 ```
 
 ---

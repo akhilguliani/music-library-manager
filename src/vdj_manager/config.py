@@ -707,6 +707,17 @@ FEATURE_CONFIG: dict = {
 # Normalization targets
 DEFAULT_LUFS_TARGET = -14.0  # Streaming standard
 
+# VirtualDJ's per-track level (Scan/@Volume), see normalize/vdj_level.py.
+VDJ_LEVEL = {
+    # Integrated LUFS of a track whose level is 1.0; used only when the
+    # database has too few scanned + measured tracks to derive it.
+    "reference_lufs": -11.5,
+    "min_reference_tracks": 200,
+    # VirtualDJ's own analysis is within about 1 dB of LUFS for most tracks;
+    # only levels further off than this are corrected.
+    "tolerance_db": 2.0,
+}
+
 
 class Config:
     """Application configuration."""

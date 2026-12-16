@@ -213,18 +213,28 @@ class NormalizationProcessor:
         self,
         file_paths: list[str],
         callback: Callable[[NormalizationResult], None] | None = None,
+        cache_db_path: str | None = None,
     ) -> list[NormalizationResult]:
         """Measure loudness for multiple files in parallel.
 
         Args:
             file_paths: List of file paths
             callback: Optional callback for progress updates
+            cache_db_path: Measurement cache to read and fill, so an
+                interrupted run resumes and a re-run costs nothing
 
         Returns:
             List of NormalizationResult objects
         """
         results = []
-        args_list = [(fp, self.target_lufs, self.ffmpeg_path) for fp in file_paths]
+        args_list: list[tuple] = [
+            (
+                (fp, self.target_lufs, self.ffmpeg_path, cache_db_path)
+                if cache_db_path
+                else (fp, self.target_lufs, self.ffmpeg_path)
+            )
+            for fp in file_paths
+        ]
 
         with ProcessPoolExecutor(max_workers=self.max_workers) as executor:
             futures = {executor.submit(_measure_single_file, args): args[0] for args in args_list}

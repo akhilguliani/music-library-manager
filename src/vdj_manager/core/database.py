@@ -124,6 +124,7 @@ class VDJDatabase:
                 PlayCount=self._safe_int(infos_elem.get("PlayCount")),
                 Bitrate=self._safe_int(infos_elem.get("Bitrate")),
                 Cover=infos_elem.get("Cover"),
+                Gain=self._safe_float(infos_elem.get("Gain")),
             )
 
         # Parse Scan
