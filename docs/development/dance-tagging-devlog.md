@@ -875,3 +875,4 @@ The four items the cleanup pass had left, on a branch on top of PR #5.
 | `349111b`, next | `/simplify` on the normalization commits; `docs/user-guide/new-music.md`; GUI Apply writes confirmed level corrections (and reads `D:/` tracks); measurement cache serves any target |
 | (data, 2026-12-16) | `normalize apply --tolerance 1.5 --apply`: 1,623 levels corrected, 26 left (readings disagree); backup `database_mynvme_pre_levels_20261216_041802.xml` |
 | next | `settle_doubtful`: third, true-stereo full-file reading for tracks whose readings disagree (the sampled reading is a mono mix). Applied at 1.5 dB: 24 more levels (classical, piano), 2 damaged files left; backup `database_mynvme_pre_levels_20261216_042500.xml` |
+| `b4204b1` | `export split-lists`: `R&B by Mood` (8 lists) and `Zouk by Genre` (11 lists) written 2026-12-16; backups `folders_mynvme_20261216_045515`/`_045516` |
