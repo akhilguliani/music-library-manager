@@ -222,15 +222,13 @@ class NormalizationWorker(_LoudnessWorker):
 
 
 class ApplyNormalizationWorker(_LoudnessWorker):
-    """Applies normalization.
+    """The run behind "Apply Normalization".
 
-    - Non-destructive: measurements (from the cache where possible) for the
-      VDJ Volume update; audio files are not touched.
+    - Non-destructive: measures every file (from the cache where possible).
+      The panel turns the measurements into VirtualDJ level corrections
+      afterwards (``normalize.vdj_level``); audio files are not touched.
     - Destructive: rewrites each audio file with the loudnorm filter.
     """
-
-    DONE_WORD = "applied"
-    DONE_ALL = "Successfully applied normalization to {count} tracks"
 
     def __init__(
         self,
@@ -261,6 +259,9 @@ class ApplyNormalizationWorker(_LoudnessWorker):
         )
         self.destructive = destructive
         self.backup = backup
+        if destructive:
+            self.DONE_WORD = "rewritten"
+            self.DONE_ALL = "Rewrote {count} audio files"
 
     def _job(self) -> Any:
         return _normalize_job if self.destructive else _measure_job

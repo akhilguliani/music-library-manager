@@ -9,7 +9,7 @@ vdj-manager normalize measure --export loudness.csv
 vdj-manager normalize measure -n 100       # Limit to 100 tracks
 ```
 
-Integrated loudness (LUFS) is measured with ffmpeg over the whole file and cached in `~/.vdj_manager/measurements.db`, so a re-run measures only new or changed files and an interrupted run resumes. `D:/` database paths are read from the local drive. Nothing is written.
+Integrated loudness (LUFS) is measured with ffmpeg over the whole file and cached in `~/.vdj_manager/measurements.db`. A measurement belongs to the file, whatever target it was taken for, so a re-run measures only new or changed files and an interrupted run resumes. `D:/` database paths are read from the local drive. Nothing is written.
 
 ## Correcting VirtualDJ's level
 
@@ -56,6 +56,8 @@ The **Normalization** tab in the [Desktop Application](Desktop-Application) offe
 - **Progress Display**: Real-time progress bar with percentage
 - **Pause/Resume**: Pause long operations and resume later (even after app restart)
 - **Results Table**: View LUFS values and gain adjustments per track
+- **Apply Normalization**: measures (from the cache where possible), then shows how many VirtualDJ levels it would correct and what it leaves alone, and writes them after you confirm. Same rules as `normalize apply`: the **Level tolerance** setting, a second agreeing reading, a backup first, VirtualDJ closed. Tracks stored under `D:/` are read from the music drive.
+- **Destructive** (ticked): rewrites audio files to the target instead; it asks first and never follows a `D:/` path to the drive.
 - **CSV Export**: Export measurement results
 
 ## Requirements

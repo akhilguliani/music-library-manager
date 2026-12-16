@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1698 tests)
+pytest tests/ -v                    # Run all tests (1703 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -209,7 +209,8 @@ vdj_manager/
 - A level is written only when a second reading agrees within `VDJ_LEVEL["agree_db"]`: `plan_levels()` then `confirm_levels(plan, second_readings(paths of the would-be changes))`; `second_opinion()` = Mixed In Key 11's `ZSONG.ZVOLUMELUFS` (`mik_data.mik_lufs`, its own small query; 0.0 = not measured; matches ffmpeg to 0.1 dB) else features:v2 `loudness_integrated` + `sampled_offset_db`; ffmpeg read two damaged files 8-9 dB too loud
 - `normalize/loudness.run_ffmpeg()` is the one ffmpeg call (undecodable tag bytes replaced); `_parse_ffmpeg_json` takes the last JSON block (ffmpeg echoes tag values first and some contain `{`); non-finite or positive LUFS is not a reading (`vdj_level.valid_lufs`)
 - `cli._prepare_write_or_exit(db, label)` = `prepare_write` + exit while VirtualDJ runs (import-mik, normalize apply)
-- The GUI's non-destructive "Apply" only measures (it writes no level); it has not been moved onto `plan_levels` yet
+- GUI: `NormalizationPanel._audio_tracks()` resolves `D:/` with `media_path()` (the worker gets local files); non-destructive Apply = measuring run, then `_apply_levels()` (same `plan_levels` + `confirm_levels`, tracks without a `skip_reason`, confirm dialog, `ready_to_write`/`save_database`, `levels_applied` signal); destructive uses `_get_audio_paths(on_disk_only=True)` and never follows `D:/` to the drive
+- `MeasurementCache` is target-agnostic: one measurement per file serves any target (`gain_db` computed on read; `put` deletes the file's other rows; the `target_lufs` column/key is legacy, newest valid row wins)
 - Adding new music is a documented routine: `docs/user-guide/new-music.md` (VirtualDJ scan first, then Mixed In Key, cache steps, tagging with `style --untagged`, level check, exports)
 - `normalize measure` / `apply` use `choose_tracks` (so `D:/` works) and `cli._measure_loudness` (MeasurementCache first, `measure_batch_parallel(cache_db_path=...)` for the rest: resumable); `apply` previews by default and writes through `prepare_write`; `--destructive` is the only path that touches audio
 
