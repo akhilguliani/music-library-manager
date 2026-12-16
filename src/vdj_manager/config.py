@@ -499,13 +499,20 @@ ARTIST_LISTS: list[dict] = [
         ],
     },
     {
+        # Afro R&B / alte / soul (Tay Iwar, Gyakie, Moelogo, Nonso Amadi): a
+        # mellower groove than Afrobeats, so it comes first and wins. Defined
+        # by the folder for now; shared artists (Tems, Wizkid) stay Afrobeats
+        # elsewhere in the library.
+        "name": "Afro Soul",
+        "folders": ["D:/deezer/Afro-Soul Mix (Apple)"],
+    },
+    {
         "name": "Afrobeats",
         "genres": ["Afrobeats", "Afrobeat", "Afro", "Afro Dancehall"],
         "folders": [
             "D:/deezer/Afro Hits",
             "D:/deezer/Feel Good Afro",
             "D:/deezer/Afro Love",
-            "D:/deezer/Afro-Soul Mix (Apple)",
         ],
         "artists": [
             "CKay",

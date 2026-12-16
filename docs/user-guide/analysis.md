@@ -333,7 +333,7 @@ Filters update as tags change, so re-export only when the tree changes.
 
 `vdj-manager export artist-lists` writes a second folder, `French & Afro`,
 with ordinary (static) playlists picked by artist: French Afro Love, French
-RnB & Pop, French-Caribbean Zouk & Kizomba and Afrobeats. The artists per
+RnB & Pop, French-Caribbean Zouk & Kizomba, Afro Soul and Afrobeats. The artists per
 list are in `config.ARTIST_LISTS`; add a name there and re-run to pull that
 artist's tracks in. Each list keeps one copy of a song (the one you played
 most) and is ordered to flow by energy, tempo and key. Unlike the filter
