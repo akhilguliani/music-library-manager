@@ -101,6 +101,47 @@ def test_a_level_is_corrected_only_when_a_second_reading_agrees():
     }
 
 
+def test_a_third_reading_settles_wide_stereo_tracks_but_not_damaged_files():
+    """The sampled reading is a mono mix: it read Lang Lang and Mozart 2-5 dB
+    low, so 24 correct measurements were held back on 2026-12-16."""
+    from vdj_manager.normalize.vdj_level import settle_doubtful
+
+    tracks = [
+        (_song("D:/piano.flac", volume_for(-15.0, REF)), "/l/piano.flac"),
+        (_song("D:/damaged.mp3", volume_for(-12.0, REF)), "/l/damaged.mp3"),
+        (_song("D:/unreadable.wma", volume_for(-15.0, REF)), "/l/unreadable.wma"),
+    ]
+    lufs = {"/l/piano.flac": -18.3, "/l/damaged.mp3": -3.6, "/l/unreadable.wma": -18.0}
+    plan = confirm_levels(plan_levels(tracks, lufs, tolerance=1.5), dict.fromkeys(lufs, -26.5))
+    assert not plan.changes and plan.kept == {"measurements disagree": 3}
+    third = {"/l/piano.flac": -18.4, "/l/damaged.mp3": -11.8, "/l/unreadable.wma": None}
+    settle_doubtful(plan, measure=third.get)
+    assert [c.song.file_path for c in plan.changes] == ["D:/piano.flac"]
+    assert [c.song.file_path for c, _ in plan.doubtful] == ["D:/damaged.mp3", "D:/unreadable.wma"]
+    assert plan.kept == {"measurements disagree": 2}
+
+
+def test_full_file_reading_is_true_stereo(tmp_path):
+    """A mono mix cancels what differs between the channels; BS.1770 sums them."""
+    import numpy as np
+    import soundfile as sf
+
+    from vdj_manager.analysis.audio_features import integrated_loudness
+    from vdj_manager.normalize.vdj_level import full_file_lufs
+
+    rate = 44100
+    t = np.arange(rate * 5) / rate
+    left = 0.2 * np.sin(2 * np.pi * 440 * t)
+    right = 0.2 * np.sin(2 * np.pi * 660 * t)  # unrelated to the left channel
+    wide, same = tmp_path / "wide.wav", tmp_path / "same.wav"
+    sf.write(wide, np.column_stack([left, right]), rate)
+    sf.write(same, np.column_stack([left, left]), rate)
+    assert full_file_lufs(str(same)) == pytest.approx(integrated_loudness(left, rate), abs=0.1)
+    mono_mix = integrated_loudness((left + right) / 2, rate)
+    assert full_file_lufs(str(wide)) - mono_mix == pytest.approx(3.0, abs=0.3)
+    assert full_file_lufs(str(tmp_path / "missing.wav")) is None
+
+
 # -- CLI -----------------------------------------------------------------------
 
 

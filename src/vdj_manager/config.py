@@ -722,6 +722,9 @@ VDJ_LEVEL = {
     "agree_db": 2.0,
     # features:v2 loudness minus full-file LUFS: median over 15,450 tracks (sd 0.75).
     "sampled_offset_db": 0.6,
+    # When the readings disagree, the whole file is decoded again without
+    # ffmpeg and measured in stereo; within this of ffmpeg settles it.
+    "recheck_agree_db": 0.5,
 }
 
 

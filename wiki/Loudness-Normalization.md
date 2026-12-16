@@ -23,7 +23,7 @@ vdj-manager normalize apply --tolerance 3 --apply    # write (VirtualDJ closed; 
 A level is written when:
 
 - it is empty, or more than `--tolerance` dB (default 2) away from the measured loudness, **and**
-- a second, independent reading is within 2 dB of the measurement: Mixed In Key 11's own LUFS where it has one, otherwise the sampled loudness from `analyze features`. ffmpeg can misread a damaged file by 8-9 dB; those tracks are listed, not written.
+- a second, independent reading is within 2 dB of the measurement: Mixed In Key 11's own LUFS where it has one, otherwise the sampled loudness from `analyze features`. When the two disagree, the file is decoded once more without ffmpeg and measured in true stereo; if that backs the measurement the level is written (the sampled reading is a mono mix and reads classical and piano recordings low). What still disagrees is listed, not written: ffmpeg can misread a damaged file by 8-9 dB.
 
 Left alone: tracks VirtualDJ has not scanned yet (it sets the level when it scans), tracks whose gain you set by hand, and tracks without a usable measurement.
 

@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1703 tests)
+pytest tests/ -v                    # Run all tests (1705 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -207,6 +207,7 @@ vdj_manager/
 - `Scan/@Volume` is the track's measured level (linear; louder track = larger value; level 1.0 is about -11.5 LUFS, correlation with LUFS 0.93 over 15,000 tracks), never a gain to apply; `Infos/@Gain` is the DJ's hand-set gain
 - `normalize/vdj_level.py`: `reference_lufs()` derives the LUFS of level 1.0 from the database (median, `VDJ_LEVEL` fallback), `plan_levels()` fills missing levels and corrects those beyond `tolerance_db`; unscanned tracks (no `Scan`), hand-gained tracks and impossible readings are kept
 - A level is written only when a second reading agrees within `VDJ_LEVEL["agree_db"]`: `plan_levels()` then `confirm_levels(plan, second_readings(paths of the would-be changes))`; `second_opinion()` = Mixed In Key 11's `ZSONG.ZVOLUMELUFS` (`mik_data.mik_lufs`, its own small query; 0.0 = not measured; matches ffmpeg to 0.1 dB) else features:v2 `loudness_integrated` + `sampled_offset_db`; ffmpeg read two damaged files 8-9 dB too loud
+- `settle_doubtful(plan)` gives disagreeing tracks a third reading, `full_file_lufs()` (libsndfile decode, `audio_features.stereo_integrated_loudness`, matches ffmpeg to 0.2 dB): features:v2 loudness is a mono mix and reads wide-stereo recordings (classical, piano) 1-5 dB low, so it wrongly disputed 24 good measurements; damaged files stay doubtful. CLI calls it directly, the GUI through `run_off_thread`
 - `normalize/loudness.run_ffmpeg()` is the one ffmpeg call (undecodable tag bytes replaced); `_parse_ffmpeg_json` takes the last JSON block (ffmpeg echoes tag values first and some contain `{`); non-finite or positive LUFS is not a reading (`vdj_level.valid_lufs`)
 - `cli._prepare_write_or_exit(db, label)` = `prepare_write` + exit while VirtualDJ runs (import-mik, normalize apply)
 - GUI: `NormalizationPanel._audio_tracks()` resolves `D:/` with `media_path()` (the worker gets local files); non-destructive Apply = measuring run, then `_apply_levels()` (same `plan_levels` + `confirm_levels`, tracks without a `skip_reason`, confirm dialog, `ready_to_write`/`save_database`, `levels_applied` signal); destructive uses `_get_audio_paths(on_disk_only=True)` and never follows `D:/` to the drive

@@ -521,8 +521,9 @@ class NormalizationPanel(QWidget):
             confirm_levels,
             plan_levels,
             second_readings,
+            settle_doubtful,
         )
-        from vdj_manager.ui.saving import ready_to_write, save_database
+        from vdj_manager.ui.saving import ready_to_write, run_off_thread, save_database
 
         if self._database is None:
             return
@@ -530,6 +531,8 @@ class NormalizationPanel(QWidget):
         tracks = [(song, local) for song, local in self._audio_tracks() if not skip_reason(song)]
         plan = plan_levels(tracks, self._apply_lufs, self.tolerance_spin.value())
         confirm_levels(plan, second_readings([change.local for change in plan.changes]))
+        if plan.doubtful:  # decodes whole files: keep the window painting
+            run_off_thread(settle_doubtful, plan)
         self._apply_lufs = {}
         kept = "\n".join(f"  {count}  {reason}" for reason, count in plan.kept.most_common())
         if not plan.changes:

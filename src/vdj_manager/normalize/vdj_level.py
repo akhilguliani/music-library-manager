@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..config import VDJ_LEVEL
@@ -154,4 +155,42 @@ def confirm_levels(
         else:
             confirmed.append(change)
     plan.changes = confirmed
+    return plan
+
+
+def full_file_lufs(local_path: str) -> float | None:
+    """Integrated loudness of the whole file in stereo, decoded with
+    libsndfile: a reading that shares neither ffmpeg's decoder nor the
+    mono mix of the sampled one. None when the file cannot be decoded."""
+    import soundfile as sf
+
+    from ..analysis.audio_features import stereo_integrated_loudness
+
+    try:
+        samples, rate = sf.read(local_path, dtype="float32", always_2d=True)
+    except Exception:
+        return None
+    return stereo_integrated_loudness(samples, rate) if len(samples) else None
+
+
+def settle_doubtful(
+    plan: LevelPlan,
+    measure: Callable[[str], float | None] = full_file_lufs,
+    agree_db: float = VDJ_LEVEL["recheck_agree_db"],
+) -> LevelPlan:
+    """Give each doubtful change a third reading and reinstate it when that
+    reading backs the measured loudness. The sampled second reading is a mono
+    mix and under-reads wide-stereo recordings: 24 of 26 doubtful tracks were
+    classical or piano pieces measured correctly (2026-12-16); the other two
+    were damaged files, which stay doubtful."""
+    still = []
+    for change, other in plan.doubtful:
+        third = measure(change.local)
+        if third is not None and abs(third - change.lufs) <= agree_db:
+            plan.changes.append(change)
+            plan.kept["measurements disagree"] -= 1
+        else:
+            still.append((change, other))
+    plan.doubtful = still
+    plan.kept = +plan.kept  # drop a reason that fell to zero
     return plan

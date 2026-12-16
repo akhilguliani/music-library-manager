@@ -448,7 +448,7 @@ Options:
 
 ### `normalize apply`
 
-Correct VirtualDJ's per-track level (`Scan/@Volume`) from measured loudness. VirtualDJ stores how loud a track *is* (louder track, larger value) and its auto-gain evens tracks out; the value is not a gain to apply. The command fills missing levels and corrects those more than `--tolerance` dB away from the measured LUFS. Left alone: tracks VirtualDJ has not scanned yet (it sets the level itself when it scans), tracks with a hand-set gain (`Infos/@Gain`), tracks without a usable measurement, and tracks whose loudness is not confirmed by a second reading within 2 dB (Mixed In Key 11's own LUFS where it has one, otherwise the sampled loudness from `analyze features`); those are listed, not written. Previews by default; `--apply` refuses while VirtualDJ runs and backs up the database.
+Correct VirtualDJ's per-track level (`Scan/@Volume`) from measured loudness. VirtualDJ stores how loud a track *is* (louder track, larger value) and its auto-gain evens tracks out; the value is not a gain to apply. The command fills missing levels and corrects those more than `--tolerance` dB away from the measured LUFS. Left alone: tracks VirtualDJ has not scanned yet (it sets the level itself when it scans), tracks with a hand-set gain (`Infos/@Gain`), tracks without a usable measurement, and tracks whose loudness is not confirmed by a second reading within 2 dB (Mixed In Key 11's own LUFS where it has one, otherwise the sampled loudness from `analyze features`); a disagreement is settled by a third, true-stereo reading of the whole file, and what still disagrees is listed, not written. Previews by default; `--apply` refuses while VirtualDJ runs and backs up the database.
 
 ```bash
 vdj-manager normalize apply [TARGET] [OPTIONS]

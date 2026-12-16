@@ -2611,7 +2611,12 @@ def normalize_apply(
     refuses while VirtualDJ runs and backs up first. Audio files are not
     touched unless --destructive is given (TARGET applies only there).
     """
-    from .normalize.vdj_level import confirm_levels, plan_levels, second_readings
+    from .normalize.vdj_level import (
+        confirm_levels,
+        plan_levels,
+        second_readings,
+        settle_doubtful,
+    )
 
     if destructive:
         _normalize_destructive(target, dry_run or not apply_changes, workers, limit, db_choice)
@@ -2623,6 +2628,9 @@ def normalize_apply(
     plan = plan_levels(tracks, lufs, tolerance)
     # Only the would-be changes need a second reading.
     confirm_levels(plan, second_readings([change.local for change in plan.changes]))
+    if plan.doubtful:
+        console.print(f"Re-checking {len(plan.doubtful)} tracks whose readings disagree...")
+        settle_doubtful(plan)
     fills = sum(1 for c in plan.changes if c.current is None)
     console.print(
         f"VirtualDJ level 1.0 = {plan.reference:.1f} LUFS "
@@ -2646,7 +2654,7 @@ def normalize_apply(
     if plan.changes and show:
         console.print(table)
     if plan.doubtful:
-        console.print("Not corrected, the two loudness readings disagree:")
+        console.print("Not corrected, the loudness readings disagree (damaged file?):")
         for change, other in plan.doubtful[: show or None]:
             console.print(
                 f"  {change.song.display_name[:60]}: {change.lufs:.1f} LUFS measured, "
