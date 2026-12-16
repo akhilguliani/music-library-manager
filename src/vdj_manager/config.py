@@ -501,7 +501,12 @@ ARTIST_LISTS: list[dict] = [
     {
         "name": "Afrobeats",
         "genres": ["Afrobeats", "Afrobeat", "Afro", "Afro Dancehall"],
-        "folders": ["D:/deezer/Afro Hits", "D:/deezer/Feel Good Afro"],
+        "folders": [
+            "D:/deezer/Afro Hits",
+            "D:/deezer/Feel Good Afro",
+            "D:/deezer/Afro Love",
+            "D:/deezer/Afro-Soul Mix (Apple)",
+        ],
         "artists": [
             "CKay",
             "Burna Boy",
