@@ -96,27 +96,21 @@ class LoudnessMeasurer:
         Returns:
             Parsed JSON dict, or None if no valid JSON found
         """
-        lines = stderr.split("\n")
-        json_lines = []
-        in_json = False
-
-        for line in lines:
-            if "{" in line:
-                in_json = True
-                json_lines.append(line[line.index("{") :])
-            elif in_json:
-                json_lines.append(line)
-                if "}" in line:
-                    break
-
-        if not json_lines:
-            return None
-
-        try:
-            json_str = "\n".join(json_lines)
-            return json.loads(json_str)
-        except (json.JSONDecodeError, ValueError):
-            return None
+        # loudnorm prints its block last. Tag values echoed earlier can hold
+        # braces of their own (``id3v2_priv.AverageLevel: {+``), so search
+        # backwards for the last block that parses.
+        start = stderr.rfind("{")
+        while start != -1:
+            end = stderr.find("}", start)
+            if end != -1:
+                try:
+                    data = json.loads(stderr[start : end + 1])
+                except (json.JSONDecodeError, ValueError):
+                    data = None
+                if isinstance(data, dict):
+                    return data
+            start = stderr.rfind("{", 0, start)
+        return None
 
     def _parse_loudnorm_output(self, stderr: str) -> float | None:
         """Parse loudnorm JSON output from ffmpeg stderr.

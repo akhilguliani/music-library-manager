@@ -171,14 +171,16 @@ def test_database_reads_hand_set_gain(tmp_path):
 
 
 def test_measure_survives_binary_tag_data_in_ffmpeg_output(tmp_path):
-    """534 files failed on 2026-12-16: ffmpeg echoes binary tag frames (WM/...
-    PRIV) on stderr and decoding them as UTF-8 raised."""
+    """534 files failed on 2026-12-16: ffmpeg echoes binary tag frames on
+    stderr. A brace in one (``AverageLevel: {+``) was taken for the start of
+    loudnorm's JSON; undecodable bytes raised in a few more."""
     from vdj_manager.normalize.loudness import LoudnessMeasurer
 
     fake = tmp_path / "ffmpeg"
     fake.write_text(
         "#!/bin/sh\n"
         'if [ "$1" = "-version" ]; then echo ffmpeg; exit 0; fi\n'
+        "printf '    id3v2_priv.AverageLevel: {+\\n' >&2\n"
         "printf '    id3v2_priv.WM/MediaClassPrimaryID: \\\\274}\\\\304\\\\321\\n' >&2\n"
         'printf \'[Parsed_loudnorm_0 @ 0x1]\\n{\\n\\t"input_i" : "-10.84",\\n'
         '\\t"input_tp" : "1.19",\\n\\t"input_lra" : "9.20",\\n\\t"input_thresh" : "-21.53"\\n}\\n\' >&2\n'
