@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..config import VDJ_LEVEL
+from ..core.database import VDJDatabase
 from ..core.models import Song
 
 
@@ -98,6 +99,9 @@ class LevelChange:
     off_db: float | None  # how far VirtualDJ's level is from the loudness (+ = it plays too loud)
 
 
+_DISAGREE = "measurements disagree"
+
+
 @dataclass
 class LevelPlan:
     reference: float
@@ -106,6 +110,11 @@ class LevelPlan:
     kept: Counter[str] = field(default_factory=Counter)
     # Changes withdrawn because the second reading disagrees: (change, second reading)
     doubtful: list[tuple[LevelChange, float]] = field(default_factory=list)
+
+    @property
+    def fills(self) -> int:
+        """Changes that fill an empty level (the others correct one)."""
+        return sum(1 for change in self.changes if change.current is None)
 
 
 def plan_levels(
@@ -150,7 +159,7 @@ def confirm_levels(
         if other is None:
             plan.kept["no second measurement"] += 1
         elif abs(other - change.lufs) > agree_db:
-            plan.kept["measurements disagree"] += 1
+            plan.kept[_DISAGREE] += 1
             plan.doubtful.append((change, other))
         else:
             confirmed.append(change)
@@ -188,9 +197,37 @@ def settle_doubtful(
         third = measure(change.local)
         if third is not None and abs(third - change.lufs) <= agree_db:
             plan.changes.append(change)
-            plan.kept["measurements disagree"] -= 1
         else:
             still.append((change, other))
     plan.doubtful = still
-    plan.kept = +plan.kept  # drop a reason that fell to zero
+    del plan.kept[_DISAGREE]
+    if still:
+        plan.kept[_DISAGREE] = len(still)
     return plan
+
+
+def checked_plan(
+    tracks: list[tuple[Song, str]],
+    lufs: dict[str, float],
+    tolerance: float = VDJ_LEVEL["tolerance_db"],
+    on_recheck: Callable[[int], None] | None = None,
+) -> LevelPlan:
+    """The plan both front ends write: ``plan_levels``, confirmed by a second
+    reading, disputes settled by a third. ``on_recheck(n)`` is told before the
+    (slow) third reading of ``n`` tracks. Reads caches and decodes files, so
+    the GUI runs it off the main thread."""
+    plan = plan_levels(tracks, lufs, tolerance)
+    # Only the would-be changes need a second reading.
+    confirm_levels(plan, second_readings([change.local for change in plan.changes]))
+    if plan.doubtful:
+        if on_recheck:
+            on_recheck(len(plan.doubtful))
+        settle_doubtful(plan)
+    return plan
+
+
+def write_levels(db: VDJDatabase, plan: LevelPlan) -> int:
+    """Put the plan's levels into ``db`` (the caller guards, backs up and saves)."""
+    for change in plan.changes:
+        db.update_song_scan(change.song.file_path, Volume=f"{change.new:.6f}")
+    return len(plan.changes)

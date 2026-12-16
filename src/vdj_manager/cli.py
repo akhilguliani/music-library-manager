@@ -2611,12 +2611,7 @@ def normalize_apply(
     refuses while VirtualDJ runs and backs up first. Audio files are not
     touched unless --destructive is given (TARGET applies only there).
     """
-    from .normalize.vdj_level import (
-        confirm_levels,
-        plan_levels,
-        second_readings,
-        settle_doubtful,
-    )
+    from .normalize.vdj_level import checked_plan, write_levels
 
     if destructive:
         _normalize_destructive(target, dry_run or not apply_changes, workers, limit, db_choice)
@@ -2625,13 +2620,13 @@ def normalize_apply(
     if db is None:
         return
     lufs = _measure_loudness(tracks, workers)
-    plan = plan_levels(tracks, lufs, tolerance)
-    # Only the would-be changes need a second reading.
-    confirm_levels(plan, second_readings([change.local for change in plan.changes]))
-    if plan.doubtful:
-        console.print(f"Re-checking {len(plan.doubtful)} tracks whose readings disagree...")
-        settle_doubtful(plan)
-    fills = sum(1 for c in plan.changes if c.current is None)
+    plan = checked_plan(
+        tracks,
+        lufs,
+        tolerance,
+        on_recheck=lambda n: console.print(f"Re-checking {n} tracks whose readings disagree..."),
+    )
+    fills = plan.fills
     console.print(
         f"VirtualDJ level 1.0 = {plan.reference:.1f} LUFS "
         f"(from {plan.reference_tracks} scanned tracks)"
@@ -2667,10 +2662,9 @@ def normalize_apply(
         console.print("[green]✓[/green] Levels already match the measured loudness")
         return
     _prepare_write_or_exit(db, "pre_levels")
-    for change in plan.changes:
-        db.update_song_scan(change.song.file_path, Volume=f"{change.new:.6f}")
+    written = write_levels(db, plan)
     db.save()
-    console.print(f"[green]✓[/green] Wrote levels for {len(plan.changes)} tracks")
+    console.print(f"[green]✓[/green] Wrote levels for {written} tracks")
 
 
 def _normalize_destructive(
@@ -2832,8 +2826,8 @@ def export_split_lists(
     folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
     db = _open_db(db_choice)
     tracks = choose_tracks(db.songs.values())[0] if db else []
-    for root, tree in build_splits(tracks, specs, bpms=_mik_bpms(tracks)).items():
-        _export_tree(db_choice, folders_dir, root, tree, apply_changes)
+    trees = build_splits(tracks, specs, bpms=_mik_bpms(tracks))
+    _export_trees(db_choice, folders_dir, trees, apply_changes)
 
 
 def _mik_bpms(tracks: list) -> dict[str, float]:
@@ -2872,6 +2866,19 @@ def _export_tree(
 
     ``user2_values`` (every track's User 2) gives the filter folders their counts.
     """
+    _export_trees(db_choice, folders_dir, {root: tree}, apply_changes, user2_values)
+
+
+def _export_trees(
+    db_choice: str,
+    folders_dir: Path,
+    trees: dict[str, list],
+    apply_changes: bool,
+    user2_values: list[str] | None = None,
+) -> None:
+    """Preview ``{root: tree}``; with ``apply_changes`` back up Folders once,
+    then write every root. All roots are planned before anything is written,
+    so a root we do not own stops the command with nothing changed."""
     from .config import BACKUP_DIR
     from .export.vdj_folders import (
         FolderOwnershipError,
@@ -2882,39 +2889,44 @@ def _export_tree(
     )
 
     try:
-        plan = plan_export(folders_dir, root, tree)
+        plans = {root: plan_export(folders_dir, root, tree) for root, tree in trees.items()}
     except FolderOwnershipError as e:
         console.print(f"[red]{e}[/red]")
         raise SystemExit(1) from e
-    counts = count_matches(tree, user2_values or [])
 
-    def show(nodes, prefix: str = "", depth: int = 0) -> None:
+    def show(nodes, counts, prefix: str = "", depth: int = 0) -> None:
         for node in nodes:
             path = f"{prefix}{node.name}"
             if node.children:
                 console.print(f"  {'  ' * depth}[bold]{node.name}[/bold]")
-                show(node.children, f"{path}/", depth + 1)
+                show(node.children, counts, f"{path}/", depth + 1)
             else:
                 console.print(f"  {'  ' * depth}{node.name:22s} {counts[path]:6d}")
 
-    console.print(f"[bold]{root}[/bold] in {folders_dir} (tracks per folder now)")
-    show(tree)
-    console.print(
-        f"  write {len(plan.write)}, unchanged {len(plan.unchanged)}, "
-        f"remove {len(plan.remove)}, left alone (not ours) {len(plan.blocked)}"
-    )
-    for rel in plan.blocked:
-        console.print(f"  [yellow]not ours, kept: {rel}[/yellow]")
+    for root, plan in plans.items():
+        console.print(f"[bold]{root}[/bold] in {folders_dir} (tracks per folder now)")
+        show(trees[root], count_matches(trees[root], user2_values or []))
+        console.print(
+            f"  write {len(plan.write)}, unchanged {len(plan.unchanged)}, "
+            f"remove {len(plan.remove)}, left alone (not ours) {len(plan.blocked)}"
+        )
+        for rel in plan.blocked:
+            console.print(f"  [yellow]not ours, kept: {rel}[/yellow]")
     if not apply_changes:
         console.print("[yellow]Preview only - run with --apply to write folders[/yellow]")
         return
-    if not plan.changed:
+    changed = [plan for plan in plans.values() if plan.changed]
+    if not changed:
         console.print("[green]✓[/green] Folders already up to date")
         return
     backup = backup_folders(folders_dir, BACKUP_DIR, db_choice)
     console.print(f"Backed up Folders to {backup}")
-    apply_export(plan)
-    console.print(f"[green]✓[/green] Wrote {len(plan.write)} files, removed {len(plan.remove)}")
+    for plan in changed:
+        apply_export(plan)
+    console.print(
+        f"[green]✓[/green] Wrote {sum(len(p.write) for p in changed)} files, "
+        f"removed {sum(len(p.remove) for p in changed)}"
+    )
 
 
 @export.command("serato")

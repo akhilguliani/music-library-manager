@@ -242,10 +242,6 @@ def backup_folders(folders_dir: Path, backup_dir: Path, label: str) -> Path:
     """Copy the whole Folders directory (VirtualDJ lists are small)."""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     target = backup_dir / f"folders_{label}_{stamp}"
-    copy = 1
-    while target.exists():  # a second export within the same second
-        copy += 1
-        target = backup_dir / f"folders_{label}_{stamp}_{copy}"
     shutil.copytree(folders_dir, target, ignore=shutil.ignore_patterns("._*"))
     return target
 

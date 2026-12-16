@@ -150,8 +150,8 @@ def test_cli_preview_never_writes(cli_setup):
     assert list(folders.iterdir()) == []
 
 
-def test_cli_apply_writes_both_roots_with_their_own_backups(cli_setup):
-    """Two roots are written within one second: the backups must not collide."""
+def test_cli_apply_writes_both_roots_after_one_backup(cli_setup):
+    """One backup of the state before the command, whatever the number of roots."""
     folders, tmp = cli_setup
     result = _run("--apply")
     assert result.exit_code == 0, result.output
@@ -160,7 +160,8 @@ def test_cli_apply_writes_both_roots_with_their_own_backups(cli_setup):
     remixes = (folders / "Zouk by Genre.subfolders" / "Zouk Remixes.vdjfolder").read_text()
     assert f'path="{tmp}/m/b.mp3"' in remixes
     assert (folders / "Zouk by Genre.subfolders" / ".vdj_manager.json").exists()
-    assert len(list((tmp / "backups").iterdir())) == 2
+    assert len(list((tmp / "backups").iterdir())) == 1
+    assert list(next((tmp / "backups").iterdir()).iterdir()) == []
 
 
 def test_cli_only_one_split_and_unknown_name(cli_setup):

@@ -205,6 +205,7 @@ def test_windows_path_tracks_are_measured_from_the_drive(level_panel):
 
 
 def _finish_apply(panel, local, lufs=-10.0):
+    panel._apply_tracks = panel._audio_tracks()  # what the Apply click resolves
     for path in local.values():
         panel._collect_loudness(path, {"success": True, "current_lufs": lufs})
     panel._on_apply_finished(True, "Successfully measured 3 tracks")

@@ -112,22 +112,7 @@ class MeasurementCache:
             A dict with keys ``integrated_lufs``, ``true_peak``, ``lra``,
             ``threshold``, ``gain_db``; or ``None`` on cache miss.
         """
-        try:
-            stat = os.stat(file_path)
-        except OSError:
-            return None
-
-        with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT {_COLUMNS} FROM measurements WHERE file_path = ? "
-                "ORDER BY measured_at DESC",
-                (file_path,),
-            ).fetchall()
-
-        for row in rows:  # newest first; a row from before the file changed is stale
-            if row["mtime"] == stat.st_mtime and row["file_size"] == stat.st_size:
-                return _hit(row, target_lufs)
-        return None
+        return self.get_batch([file_path], target_lufs).get(file_path)
 
     def put(
         self,
@@ -143,8 +128,8 @@ class MeasurementCache:
             file_path: Absolute path to the audio file.
             target_lufs: The target LUFS the measurement was made against.
             result: Dict containing measurement data. Expected keys:
-                    ``integrated_lufs``, ``gain_db``, and optionally
-                    ``true_peak``, ``lra``, ``threshold``.
+                    ``integrated_lufs`` and optionally ``true_peak``,
+                    ``lra``, ``threshold`` (the gain is worked out on read).
         """
         try:
             stat = os.stat(file_path)
@@ -155,11 +140,10 @@ class MeasurementCache:
             conn.execute("DELETE FROM measurements WHERE file_path = ?", (file_path,))
             conn.execute(
                 """
-                INSERT OR REPLACE INTO measurements
+                INSERT INTO measurements
                     (file_path, target_lufs, mtime, file_size,
-                     integrated_lufs, true_peak, lra, threshold,
-                     gain_db, measured_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     integrated_lufs, true_peak, lra, threshold, measured_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     file_path,
@@ -170,7 +154,6 @@ class MeasurementCache:
                     result.get("true_peak"),
                     result.get("lra"),
                     result.get("threshold"),
-                    result.get("gain_db"),
                     datetime.now().isoformat(),
                 ),
             )

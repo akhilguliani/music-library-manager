@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
@@ -53,7 +54,7 @@ class ArtistList:
             artists=pattern,
             in_title=bool(spec.get("in_title", False)),
             genres=frozenset(fold(g) for g in spec.get("genres", ())),
-            folders=tuple(_folder(f).rstrip("/") + "/" for f in spec.get("folders", ())),
+            folders=folder_prefixes(spec.get("folders", ())),
         )
 
     def matches(self, song: Song) -> bool:
@@ -114,11 +115,20 @@ def build_lists(
         if first is not None:
             members[first].append((song, local))
     return [
-        FolderNode(
-            rule.name,
-            songs=order_path(
-                [PathTrack.from_song(s, loc, bpms.get(loc)) for s, loc in _drop_copies(found)]
-            ),
-        )
-        for rule, found in zip(rules, members, strict=True)
+        ordered_list(rule.name, found, bpms) for rule, found in zip(rules, members, strict=True)
     ]
+
+
+def folder_prefixes(folders: Iterable[str]) -> tuple[str, ...]:
+    """Configured folders as ``startswith`` prefixes of a ``_folder()``ed path."""
+    return tuple(_folder(f).rstrip("/") + "/" for f in folders)
+
+
+def ordered_list(name: str, tracks: list[tuple[Song, str]], bpms: dict[str, float]) -> FolderNode:
+    """A static list of ``tracks``: copies reduced to one, in play order."""
+    return FolderNode(
+        name,
+        songs=order_path(
+            [PathTrack.from_song(s, loc, bpms.get(loc)) for s, loc in _drop_copies(tracks)]
+        ),
+    )
