@@ -64,6 +64,7 @@ Corrects VirtualDJ's level only where it is clearly off and a second loudness re
 ```bash
 vdj-manager export folders --mynvme --apply        # filter folders + Play Paths
 vdj-manager export artist-lists --mynvme --apply   # French & Afro lists
+vdj-manager export split-lists --mynvme --apply    # R&B by Mood, Zouk by Genre
 ```
 
 A new folder that deserves its own list (as "Afro Soul" did) is one entry in `config.ARTIST_LISTS`. Lists you made yourself in VirtualDJ (for example the House lists) are never changed by these commands.

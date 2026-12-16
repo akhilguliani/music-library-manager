@@ -347,6 +347,78 @@ VDJ_FOLDER_COMBOS: list[tuple[str, tuple[str, ...]]] = [
     ("Sensual Chill", ("chill", "sensual")),
 ]
 
+# Split lists (export/split_lists.py): `vdj-manager export split-lists`.
+# Each entry selects tracks and divides them into static lists under its own
+# root folder.
+#   select    which tracks: "genre" / "folder" (regex on the lower-case,
+#             accent-free value), "hashtags" (any), minus "not_folders"
+#   lists     "hashtags" (any of them) or "genre" (regex; first list wins),
+#             with "title" (regex) used where the Genre field says nothing
+#   every     True = a track joins every list it fits (hashtag splits)
+#   rest      name of the list for tracks that fit none
+SPLIT_LISTS: list[dict] = [
+    {
+        "root": "R&B by Mood",
+        "select": {
+            "genre": r"r\s*&\s*b|\brnb\b|soul",
+            "folder": r"r&b|rnb",
+            "hashtags": ["#rnb"],
+            "not_folders": ["D:/deezer/Afro-Soul Mix (Apple)"],  # has its own list
+        },
+        "every": True,
+        "rest": "No clear mood",
+        "lists": [
+            {"name": "Sensual", "hashtags": ["#sensual"]},
+            {"name": "Romantic", "hashtags": ["#romantic"]},
+            {"name": "Melancholic", "hashtags": ["#melancholic"]},
+            {"name": "Uplifting", "hashtags": ["#uplifting"]},
+            {"name": "Playful", "hashtags": ["#playful"]},
+            {"name": "Dark", "hashtags": ["#dark"]},
+            {"name": "Dreamy", "hashtags": ["#dreamy"]},
+        ],
+    },
+    {
+        "root": "Zouk by Genre",
+        "select": {"hashtags": ["#zouk"]},
+        "rest": "Other & unknown",
+        "lists": [
+            {
+                "name": "Zouk Remixes",
+                "genre": r"remix|bootleg|edit|zoukable|rmx|cover",
+                "title": r"remix|bootleg|\bedit\b|rmx|zouk version|zouk cover|zoukable",
+            },
+            {"name": "Zouk Originals", "genre": r"zouk|lambada"},
+            {
+                "name": "Kizomba & African",
+                "genre": r"kizomba|cabo|afric|afro|tarraxa|ghetto|semba|kuduro|coupe",
+            },
+            {"name": "R&B & Soul", "genre": r"r\s*&\s*b|rnb|soul|funk"},
+            {"name": "Hip-Hop", "genre": r"hip.?hop|rap|trap"},
+            {
+                "name": "Latin & Brazilian",
+                "genre": r"latin|reggaeton|bachata|salsa|brazil|brasil|mpb|sertanejo|samba"
+                r"|bossa|forr|pagode|axe|tropical",
+            },
+            {
+                "name": "Electronic",
+                "genre": r"electr|house|dance|edm|techno|dubstep|chill|ambient|downtempo"
+                r"|lounge|trance|bass|garage|drum|trip.?hop|breakbeat|disco",
+            },
+            {"name": "Pop", "genre": r"pop"},
+            {
+                "name": "Rock & Alternative",
+                "genre": r"rock|alternativ|indie|metal|punk|folk|country|singer",
+            },
+            {
+                "name": "World & Other styles",
+                "genre": r"world|mundo|monde|ethnic|international|reggae|dancehall|jazz|blues"
+                r"|classical|soundtrack|film|oriental|arab|asian|bollywood|indian|punjabi"
+                r"|instrumental|new age|traditional|gospel|christian|experimental",
+            },
+        ],
+    },
+]
+
 # Curated artist playlists (`export artist-lists`): static, ordered lists under
 # their own root folder. A track joins the FIRST list it matches, so order
 # matters. Per list:

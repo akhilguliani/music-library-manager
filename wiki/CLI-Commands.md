@@ -495,6 +495,25 @@ Options:
   --local / --mynvme
 ```
 
+### `export split-lists`
+
+Divide a group of tracks into ordered static lists, one root folder per entry in `config.SPLIT_LISTS`:
+
+- **R&B by Mood**: tracks with Genre R&B or Soul, in an R&B folder, or carrying your `#rnb` tag (the Afro-Soul folder is left out; it has its own list). A track is in every mood list it is tagged with (Sensual, Romantic, Melancholic, Uplifting, Playful, Dark, Dreamy); tracks without a mood tag go to "No clear mood".
+- **Zouk by Genre**: every track tagged `#zouk`, grouped by the Genre field (Zouk Remixes, Zouk Originals, Kizomba & African, R&B & Soul, Hip-Hop, Latin & Brazilian, Electronic, Pop, Rock & Alternative, World & Other styles). Where the Genre field is empty or "Other", a title that says remix, edit or bootleg puts the track in Zouk Remixes; the rest go to "Other & unknown".
+
+Copies of a song are reduced to the one played most, and each list flows by energy, felt BPM and key. Re-run after tagging new tracks. Previews by default.
+
+```bash
+vdj-manager export split-lists [OPTIONS]
+
+Options:
+  --apply              Write the lists (VirtualDJ closed; Folders backed up first)
+  --only TEXT          Only the split with this root folder name
+  --folders DIRECTORY  VirtualDJ Folders directory
+  --local / --mynvme
+```
+
 ### `export serato`
 
 Export library to Serato format.

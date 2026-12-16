@@ -2797,6 +2797,45 @@ def export_artist_lists(
     _export_tree(db_choice, folders_dir, root or ARTIST_LISTS_ROOT, tree, apply_changes)
 
 
+@export.command("split-lists")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write the lists (default: preview)")
+@click.option("--only", default=None, help="Only the split with this root folder name")
+@click.option(
+    "--folders",
+    "folders_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="VirtualDJ Folders directory (default: next to the chosen database)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database's Folders")
+@click.option("--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe Folders")
+def export_split_lists(
+    apply_changes: bool, only: str | None, folders_dir: Path | None, db_choice: str
+):
+    """Write groups of tracks divided into ordered VirtualDJ lists.
+
+    One root folder per entry in config.SPLIT_LISTS: "R&B by Mood" (a track
+    is in every mood list it is tagged with) and "Zouk by Genre" (grouped
+    Genre field, the title where the Genre says nothing). Copies of a song
+    are reduced to the one played most and each list flows by energy, felt
+    BPM and key. Re-run after tagging new tracks. Previews by default;
+    --apply refuses while VirtualDJ runs and backs up Folders first.
+    """
+    from .analysis.track_filter import choose_tracks
+    from .config import SPLIT_LISTS
+    from .export.split_lists import build_splits
+
+    specs = [spec for spec in SPLIT_LISTS if only in (None, spec["root"])]
+    if not specs:
+        roots = ", ".join(spec["root"] for spec in SPLIT_LISTS)
+        raise click.BadParameter(f"no split named {only!r} (have: {roots})", param_hint="--only")
+    folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
+    db = _open_db(db_choice)
+    tracks = choose_tracks(db.songs.values())[0] if db else []
+    for root, tree in build_splits(tracks, specs, bpms=_mik_bpms(tracks)).items():
+        _export_tree(db_choice, folders_dir, root, tree, apply_changes)
+
+
 def _mik_bpms(tracks: list) -> dict[str, float]:
     """Mixed In Key's BPM for the tracks VirtualDJ has not scanned (cached MIK data only)."""
     from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
