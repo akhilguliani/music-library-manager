@@ -864,3 +864,7 @@ The four items the cleanup pass had left, on a branch on top of PR #5.
 | `d254261` | Waveform cache dtype |
 | `eba26fb` | Metadata: switched-off sources keep their cached records; failed lookups logged and reported (overnight run 2026-12-14: confirmed identities 44% to 64%) |
 | `abf66ee` | `export artist-lists`: curated artist playlists (French Afro Love, French RnB & Pop, French-Caribbean Zouk & Kizomba, Afrobeats) as ordered static lists under `French & Afro`; first written by hand 2026-12-15 (backup `folders_mynvme_20261215_214224`) |
+| `710a6ac` | Mixed In Key's BPM stands in where VirtualDJ has not scanned a track (features, Play Paths, artist lists) |
+| `dc0a48f` | `analyze mik`: cache asked once, not once per track (was quadratic) |
+| `561d715` | `import-mik` rewritten: fills empty keys from the MIK cache, works on `D:/` tracks, preview by default |
+| `d072e48` | Artist lists: Afro Soul as its own list; first new-music pass 2026-12-15: 255 tracks (deezer Afro-Soul Mix, Afro Love, Deep House, 3 singles) through MIK read, features, energy (run #10), dance tags (#11), elements (#12), style `--untagged` (#13), hashtags (#14), keys for 252, `export folders` + `export artist-lists` applied |
