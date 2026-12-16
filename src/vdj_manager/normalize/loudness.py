@@ -32,6 +32,7 @@ class LoudnessMeasurer:
                 [self.ffmpeg_path, "-version"],
                 capture_output=True,
                 text=True,
+                errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
                 timeout=5,
             )
             if result.returncode != 0:
@@ -70,6 +71,7 @@ class LoudnessMeasurer:
                 ],
                 capture_output=True,
                 text=True,
+                errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
                 timeout=120,  # 2 minutes max
             )
 
@@ -164,6 +166,7 @@ class LoudnessMeasurer:
                 ],
                 capture_output=True,
                 text=True,
+                errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
                 timeout=120,
             )
 

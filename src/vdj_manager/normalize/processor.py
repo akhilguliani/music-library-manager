@@ -153,6 +153,7 @@ def _normalize_single_file(args: tuple) -> NormalizationResult:
             ],
             capture_output=True,
             text=True,
+            errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
             timeout=300,
         )
 

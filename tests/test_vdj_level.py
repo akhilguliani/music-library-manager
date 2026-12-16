@@ -168,3 +168,22 @@ def test_database_reads_hand_set_gain(tmp_path):
     db = VDJDatabase(path)
     db.load()
     assert db.songs["D:/a.mp3"].infos.gain == pytest.approx(0.693537)
+
+
+def test_measure_survives_binary_tag_data_in_ffmpeg_output(tmp_path):
+    """534 files failed on 2026-12-16: ffmpeg echoes binary tag frames (WM/...
+    PRIV) on stderr and decoding them as UTF-8 raised."""
+    from vdj_manager.normalize.loudness import LoudnessMeasurer
+
+    fake = tmp_path / "ffmpeg"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-version" ]; then echo ffmpeg; exit 0; fi\n'
+        "printf '    id3v2_priv.WM/MediaClassPrimaryID: \\\\274}\\\\304\\\\321\\n' >&2\n"
+        'printf \'[Parsed_loudnorm_0 @ 0x1]\\n{\\n\\t"input_i" : "-10.84",\\n'
+        '\\t"input_tp" : "1.19",\\n\\t"input_lra" : "9.20",\\n\\t"input_thresh" : "-21.53"\\n}\\n\' >&2\n'
+    )
+    fake.chmod(0o755)
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"x")
+    assert LoudnessMeasurer(str(fake)).measure(str(audio)) == pytest.approx(-10.84)
