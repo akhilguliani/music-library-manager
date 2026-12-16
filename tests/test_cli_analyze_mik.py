@@ -60,3 +60,13 @@ def test_rerun_uses_cache_and_force_rereads(setup):
     assert reader.call_count == 3
     CliRunner().invoke(cli_module.cli, ["analyze", "mik", "--force"])
     assert reader.call_count == 6
+
+
+def test_cache_is_asked_once_not_once_per_track(setup):
+    """The check ran inside the loop: 15,000 tracks meant 15,000 full cache
+    queries, each stat-ing every file (2026-12-15: 14 minutes, not finished)."""
+    with patch.object(AnalysisCache, "get_batch", autospec=True, return_value={}) as get_batch:
+        result = CliRunner().invoke(cli_module.cli, ["analyze", "mik"])
+    assert result.exit_code == 0, result.output
+    tag_queries = [c for c in get_batch.call_args_list if c.args[2] == MIK_TAGS_ANALYSIS_TYPE]
+    assert len(tag_queries) <= 2  # which to read, then the records to report

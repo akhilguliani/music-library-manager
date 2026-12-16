@@ -1879,11 +1879,9 @@ def analyze_mik(
     candidates, _ = _choose_and_report(db, sample, seed, limit)
     cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
     paths = [local for _, local in candidates]
-    todo = (
-        paths
-        if force
-        else [p for p in paths if p not in cache.get_batch(paths, MIK_TAGS_ANALYSIS_TYPE)]
-    )
+    # One query: asking the cache inside the loop re-checked every file per track.
+    cached = set() if force else set(cache.get_batch(paths, MIK_TAGS_ANALYSIS_TYPE))
+    todo = [p for p in paths if p not in cached]
     console.print(
         f"Reading MIK tags for [bold]{len(todo)}[/bold] tracks ({len(paths) - len(todo)} cached)"
     )
