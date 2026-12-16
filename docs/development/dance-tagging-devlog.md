@@ -869,3 +869,4 @@ The four items the cleanup pass had left, on a branch on top of PR #5.
 | `561d715` | `import-mik` rewritten: fills empty keys from the MIK cache, works on `D:/` tracks, preview by default |
 | `d072e48` | Artist lists: Afro Soul as its own list; first new-music pass 2026-12-15: 255 tracks (deezer Afro-Soul Mix, Afro Love, Deep House, 3 singles) through MIK read, features, energy (run #10), dance tags (#11), elements (#12), style `--untagged` (#13), hashtags (#14), keys for 252, `export folders` + `export artist-lists` applied |
 | `49abffc` | Metadata: MusicBrainz busy after a fingerprint match marks the track `retry`; `import-mik --apply` filled 4,217 empty keys; folders and artist lists re-exported with keys |
+| `e92ed77` | `normalize apply`/`measure`: VirtualDJ level written in the right sense (level, not gain), `D:/` tracks, cache-resumable, preview by default; House lists: 42 model-picked tracks appended by hand (backup `folders_mynvme_20261215_233102`) |
