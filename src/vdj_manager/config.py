@@ -716,6 +716,10 @@ VDJ_LEVEL = {
     # VirtualDJ's own analysis is within about 1 dB of LUFS for most tracks;
     # only levels further off than this are corrected.
     "tolerance_db": 2.0,
+    # A correction needs a second, independent loudness reading within this
+    # many dB of ffmpeg's (Mixed In Key's LUFS, else the sampled loudness of
+    # features:v2). ffmpeg read two files 8-9 dB too loud on 2026-12-16.
+    "agree_db": 2.0,
 }
 
 

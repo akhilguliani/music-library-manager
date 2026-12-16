@@ -12,7 +12,9 @@ clearly off, and leaves alone what it cannot judge:
 
 - tracks VirtualDJ has not scanned (no ``Scan`` element): it sets the level
   itself when it scans, together with BPM and beat grid;
-- tracks with a hand-set gain (``Infos/@Gain``): the DJ's trim wins.
+- tracks with a hand-set gain (``Infos/@Gain``): the DJ's trim wins;
+- tracks whose loudness reading is not backed by a second, independent one
+  (``second_opinion``): a single meter can be wrong about a damaged file.
 """
 
 from __future__ import annotations
@@ -50,6 +52,18 @@ def reference_lufs(tracks: list[tuple[Song, str]], lufs: dict[str, float]) -> tu
     return round(statistics.median(offsets), 2), len(offsets)
 
 
+def second_opinion(
+    lufs: dict[str, float], mik: dict[str, float], sampled: dict[str, float]
+) -> dict[str, float]:
+    """An independent loudness reading per path: Mixed In Key's LUFS where it
+    has one, else the sampled loudness of the feature layer shifted by its
+    median distance from ``lufs`` (it reads a few short windows, about 0.6 dB
+    low)."""
+    offsets = [lufs[path] - value for path, value in sampled.items() if path in lufs]
+    shift = statistics.median(offsets) if offsets else 0.0
+    return {path: value + shift for path, value in sampled.items()} | mik
+
+
 @dataclass
 class LevelChange:
     db_path: str
@@ -65,15 +79,20 @@ class LevelPlan:
     reference_tracks: int
     changes: list[LevelChange] = field(default_factory=list)
     kept: Counter[str] = field(default_factory=Counter)
+    # Would-be changes whose two loudness readings disagree: (path, LUFS, second reading)
+    doubtful: list[tuple[str, float, float]] = field(default_factory=list)
 
 
 def plan_levels(
     tracks: list[tuple[Song, str]],
     lufs: dict[str, float],
     tolerance: float = VDJ_LEVEL["tolerance_db"],
+    second: dict[str, float] | None = None,
 ) -> LevelPlan:
     """Levels to write: missing ones, and those more than ``tolerance`` dB
-    away from the measured loudness."""
+    away from the measured loudness. With ``second`` (see ``second_opinion``),
+    a level is written only when that reading is within ``agree_db`` of the
+    measured one."""
     reference, used = reference_lufs(tracks, lufs)
     plan = LevelPlan(reference, used)
     for song, local in tracks:
@@ -88,8 +107,14 @@ def plan_levels(
             current = song.scan.volume if song.scan.volume and song.scan.volume > 0 else None
             # A level below the loudness means auto-gain boosts the track too much.
             off = (loudness - reference) - level_db(current) if current else None
+            other = second.get(local) if second is not None else loudness
             if off is not None and abs(off) <= tolerance:
                 plan.kept["within tolerance"] += 1
+            elif other is None:
+                plan.kept["no second measurement"] += 1
+            elif abs(other - loudness) > VDJ_LEVEL["agree_db"]:
+                plan.kept["measurements disagree"] += 1
+                plan.doubtful.append((song.file_path, loudness, other))
             else:
                 plan.changes.append(
                     LevelChange(

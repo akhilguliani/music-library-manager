@@ -191,6 +191,25 @@ class TestCollection:
             "segments": [[0.0, 30.0, 4.0], [30.0, 20.0, 6.0]],
         }
 
+    def test_loudness_comes_from_mik_11_only(self, tmp_path):
+        """ZVOLUMELUFS exists in Collection11 only; 0.0 means not measured."""
+        from vdj_manager.analysis.mik_data import mik_lufs
+
+        _collection(tmp_path / "Collection10.mikdb", [(1, "/V/old.mp3", "1A", 3.0, 80, [])])
+        db = tmp_path / "Collection11.mikdb"
+        _collection(db, [(1, "/V/a.mp3", "8A", 6.0, 81, []), (2, "/V/b.mp3", "8A", 6.0, 81, [])])
+        conn = sqlite3.connect(db)
+        conn.execute("ALTER TABLE ZSONG ADD COLUMN ZVOLUMELUFS REAL")
+        conn.execute("UPDATE ZSONG SET ZVOLUMELUFS = CASE Z_PK WHEN 1 THEN -11.806 ELSE 0.0 END")
+        conn.commit()
+        conn.close()
+        merged = load_collections(tmp_path)
+        assert merged[path_key("/V/a.mp3")]["lufs"] == -11.81
+        assert "lufs" not in merged[path_key("/V/b.mp3")]
+        assert mik_lufs(["/V/a.mp3", "/V/b.mp3", "/V/old.mp3", "/V/x.mp3"], merged) == {
+            "/V/a.mp3": -11.81
+        }
+
     def test_newer_collection_wins(self, tmp_path):
         _collection(
             tmp_path / "Collection10.mikdb",

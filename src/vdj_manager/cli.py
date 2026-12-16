@@ -2484,6 +2484,33 @@ def _measure_loudness(tracks: list, workers: int | None) -> dict[str, float]:
     return lufs
 
 
+def _second_loudness(tracks: list, lufs: dict[str, float]) -> dict[str, float]:
+    """A second loudness reading per local path: Mixed In Key's, else the feature layer's."""
+    import json
+
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.audio_features import FEATURES_ANALYSIS_TYPE
+    from .analysis.mik_data import mik_lufs
+    from .normalize.vdj_level import second_opinion
+
+    paths = [local for _, local in tracks]
+    sampled = {}
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    for path, raw in cache.get_batch(paths, FEATURES_ANALYSIS_TYPE).items():
+        try:
+            value = json.loads(raw)["features"].get("loudness_integrated")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if value is not None:
+            sampled[path] = float(value)
+    mik = mik_lufs(paths)
+    console.print(
+        f"Second reading: Mixed In Key for {len(mik)} tracks, sampled loudness for "
+        f"{len(sampled.keys() - mik.keys())}"
+    )
+    return second_opinion(lufs, mik, sampled)
+
+
 def _loudness_tracks(db_choice: str, limit: int | None) -> tuple[Any, list]:
     """The database and its tracks that have a readable local file (skip rules applied)."""
     from .analysis.track_filter import choose_tracks
@@ -2617,7 +2644,12 @@ def normalize_apply(
     if db is None:
         return
     lufs = _measure_loudness(tracks, workers)
-    plan = plan_levels(tracks, lufs, VDJ_LEVEL["tolerance_db"] if tolerance is None else tolerance)
+    plan = plan_levels(
+        tracks,
+        lufs,
+        VDJ_LEVEL["tolerance_db"] if tolerance is None else tolerance,
+        second=_second_loudness(tracks, lufs),
+    )
     fills = sum(1 for c in plan.changes if c.current is None)
     console.print(
         f"VirtualDJ level 1.0 = {plan.reference:.1f} LUFS "
@@ -2640,6 +2672,11 @@ def normalize_apply(
         )
     if plan.changes and show:
         console.print(table)
+    if plan.doubtful:
+        console.print("Not corrected, the two loudness readings disagree:")
+        for db_path, loudness, other in plan.doubtful[: show or None]:
+            name = PureWindowsPath(db_path).name[:60]
+            console.print(f"  {name}: {loudness:.1f} LUFS measured, {other:.1f} second reading")
     if not apply_changes or dry_run:
         console.print("[yellow]Preview only - run with --apply to write levels[/yellow]")
         return

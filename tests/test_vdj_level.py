@@ -8,7 +8,13 @@ from click.testing import CliRunner
 
 from vdj_manager import cli as cli_module
 from vdj_manager.core.models import Infos, Scan, Song
-from vdj_manager.normalize.vdj_level import level_db, plan_levels, reference_lufs, volume_for
+from vdj_manager.normalize.vdj_level import (
+    level_db,
+    plan_levels,
+    reference_lufs,
+    second_opinion,
+    volume_for,
+)
 
 REF = -11.5
 
@@ -64,6 +70,36 @@ def test_plan_corrects_only_levels_that_are_clearly_off():
     }
 
 
+def test_second_opinion_prefers_mixed_in_key_and_shifts_the_sampled_reading():
+    lufs = {"/a": -10.0, "/b": -12.0, "/c": -9.0}
+    sampled = {"/a": -10.6, "/b": -12.6, "/c": -9.6, "/d": -20.0}  # reads 0.6 dB low
+    second = second_opinion(lufs, {"/a": -10.1}, sampled)
+    assert second["/a"] == -10.1  # Mixed In Key's own LUFS
+    assert second["/b"] == pytest.approx(-12.0) and second["/d"] == pytest.approx(-19.4)
+
+
+def test_a_level_is_corrected_only_when_a_second_reading_agrees():
+    """ffmpeg read "03.Mirza.mp3" at -3.6 LUFS on 2026-12-16; Mixed In Key
+    and the sampled loudness both say about -12. Its level was right."""
+    tracks = [
+        (_song("D:/real.mp3", volume_for(-15.0, REF)), "/l/real.mp3"),
+        (_song("D:/glitch.mp3", volume_for(-12.0, REF)), "/l/glitch.mp3"),
+        (_song("D:/alone.mp3", volume_for(-15.0, REF)), "/l/alone.mp3"),
+        (_song("D:/empty.mp3"), "/l/empty.mp3"),
+        (_song("D:/fine.mp3", volume_for(-10.0, REF)), "/l/fine.mp3"),
+    ]
+    lufs = {local: -10.0 for _, local in tracks} | {"/l/glitch.mp3": -3.6}
+    second = {"/l/real.mp3": -10.3, "/l/glitch.mp3": -11.8, "/l/empty.mp3": -14.0}
+    plan = plan_levels(tracks, lufs, tolerance=2.0, second=second)
+    assert [c.db_path for c in plan.changes] == ["D:/real.mp3"]
+    assert plan.doubtful == [("D:/glitch.mp3", -3.6, -11.8), ("D:/empty.mp3", -10.0, -14.0)]
+    assert plan.kept == {
+        "measurements disagree": 2,
+        "no second measurement": 1,
+        "within tolerance": 1,  # needs no second reading: nothing is written
+    }
+
+
 # -- CLI -----------------------------------------------------------------------
 
 
@@ -102,7 +138,11 @@ def cli_setup(tmp_path):
             fake_measure,
         ),
         patch("vdj_manager.core.database.prepare_write") as prepare,
+        patch.object(
+            cli_module, "_second_loudness", side_effect=lambda tracks, lufs: dict(lufs)
+        ) as second,
     ):
+        db.second = second
         yield db, prepare, measured
 
 
@@ -189,3 +229,41 @@ def test_measure_survives_binary_tag_data_in_ffmpeg_output(tmp_path):
     audio = tmp_path / "a.mp3"
     audio.write_bytes(b"x")
     assert LoudnessMeasurer(str(fake)).measure(str(audio)) == pytest.approx(-10.84)
+
+
+def test_apply_leaves_a_track_whose_readings_disagree(cli_setup):
+    db, prepare, _ = cli_setup
+    db.second.side_effect = lambda tracks, lufs: {path: -16.0 for path in lufs}
+    result = CliRunner().invoke(cli_module.cli, ["normalize", "apply", "--apply"])
+    assert result.exit_code == 0, result.output
+    assert "correct 0, fill empty 0" in result.output
+    assert "measurements disagree" in result.output
+    assert "loud.mp3: -10.0 LUFS measured, -16.0 second reading" in result.output
+    prepare.assert_not_called()
+    db.save.assert_not_called()
+
+
+def test_second_loudness_reads_mixed_in_key_then_the_feature_cache(tmp_path):
+    import json
+
+    from vdj_manager.analysis.analysis_cache import AnalysisCache
+    from vdj_manager.analysis.audio_features import FEATURES_ANALYSIS_TYPE
+
+    files = [tmp_path / n for n in ("a.mp3", "b.mp3", "c.mp3")]
+    for f in files:
+        f.write_bytes(b"x")
+    a, b, c = (str(f) for f in files)
+    cache = AnalysisCache(db_path=tmp_path / "analysis.db")
+    for path, value in ((a, -10.5), (b, -12.5)):
+        entry = {"features": {"loudness_integrated": value}, "models": None}
+        cache.put(path, FEATURES_ANALYSIS_TYPE, json.dumps(entry))
+    tracks = [(_song(f"D:/{f.name}"), str(f)) for f in files]
+    with (
+        patch(
+            "vdj_manager.analysis.analysis_cache.DEFAULT_ANALYSIS_CACHE_PATH",
+            tmp_path / "analysis.db",
+        ),
+        patch("vdj_manager.analysis.mik_data.mik_lufs", return_value={a: -9.9}),
+    ):
+        second = cli_module._second_loudness(tracks, {a: -10.0, b: -12.0, c: -8.0})
+    assert second == {a: -9.9, b: pytest.approx(-12.0)}  # c has no second reading
