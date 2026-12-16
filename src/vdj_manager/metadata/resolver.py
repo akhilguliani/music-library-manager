@@ -102,6 +102,14 @@ def _mb_isrc(clients: MetadataClients, mbid: str | None) -> str | None:
     return rec["isrcs"][0] if rec and rec["isrcs"] else None
 
 
+def _retry_later(query: TrackQuery, source: str, error: Exception) -> dict[str, Any]:
+    """The match is known but ``source`` failed while fetching its ISRC
+    (MusicBrainz "server busy"): resolve the whole track again next run,
+    rather than keep an identity without the ISRC that enrichment needs."""
+    logger.warning("%s lookup failed for %s - %s: %s", source, query.artist, query.title, error)
+    return {"method": "retry", "confidence": 0.0, "failed_sources": {source: str(error)[:200]}}
+
+
 def resolve_identity(
     query: TrackQuery,
     local_path: str | None,
@@ -113,12 +121,11 @@ def resolve_identity(
     if query.isrc:
         return {"method": "file_isrc", "confidence": 1.0, "isrc": query.isrc, "mbid": query.mbid}
     if query.mbid:
-        return {
-            "method": "file_mbid",
-            "confidence": 1.0,
-            "isrc": _mb_isrc(clients, query.mbid),
-            "mbid": query.mbid,
-        }
+        try:
+            isrc = _mb_isrc(clients, query.mbid)
+        except Exception as e:
+            return _retry_later(query, "musicbrainz", e)
+        return {"method": "file_mbid", "confidence": 1.0, "isrc": isrc, "mbid": query.mbid}
 
     if clients.acoustid and local_path:
         fp = fingerprint(local_path)
@@ -126,11 +133,15 @@ def resolve_identity(
             matches = clients.acoustid.lookup(*fp)
             if matches and matches[0]["score"] >= cfg["acoustid_min_score"]:
                 best = matches[0]
+                try:
+                    isrc = _mb_isrc(clients, best["mbid"])
+                except Exception as e:
+                    return _retry_later(query, "musicbrainz", e)
                 return {
                     "method": "acoustid",
                     "confidence": round(best["score"], 3),
                     "mbid": best["mbid"],
-                    "isrc": _mb_isrc(clients, best["mbid"]),
+                    "isrc": isrc,
                     "matched": _matched(best),
                 }
 

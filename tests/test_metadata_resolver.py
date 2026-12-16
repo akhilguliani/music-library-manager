@@ -361,6 +361,26 @@ class TestSourceFailures:
         assert "musicbrainz" in ident["failed_sources"]
         assert mb.search.call_count == 1  # failed source not retried within the track
 
+    def test_musicbrainz_busy_after_a_fingerprint_match_is_retry_not_a_crash(self):
+        """49 lookups failed outright on 2026-12-14 (HTTP 503 inside _mb_isrc)."""
+        acoustid, mb = MagicMock(), MagicMock()
+        acoustid.lookup.return_value = [
+            {"score": 0.97, "mbid": "M", "artist": "A", "title": "T", "duration": 200}
+        ]
+        mb.recording.side_effect = RuntimeError("HTTP 503: busy")
+        with patch.object(resolver, "fingerprint", return_value=(200, "fp")):
+            ident = resolve_identity(
+                TrackQuery("A", "T"), "/x.mp3", _clients(acoustid=acoustid, musicbrainz=mb)
+            )
+        assert ident["method"] == "retry"
+        assert "musicbrainz" in ident["failed_sources"]
+
+    def test_musicbrainz_busy_for_a_file_mbid_is_retry(self):
+        mb = MagicMock()
+        mb.recording.side_effect = RuntimeError("HTTP 503: busy")
+        ident = resolve_identity(TrackQuery("A", "T", mbid="M"), None, _clients(musicbrainz=mb))
+        assert ident["method"] == "retry"
+
     def test_retry_identity_resolved_again_next_run(self, tmp_path):
         f = tmp_path / "a.mp3"
         f.write_bytes(b"x")

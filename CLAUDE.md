@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1684 tests)
+pytest tests/ -v                    # Run all tests (1686 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -147,7 +147,7 @@ vdj_manager/
 - `candidate`/`none`/`retry` identities are re-resolved on the next run; a failing source marks `retry` without sinking the track
 - Unconfirmed candidates never leak their names into Last.fm lookups; unconfirmed DJ-artist tracks skip Last.fm
 - ReccoBeats accepts ISRCs directly (no key) and returns many re-releases per ISRC → aggregate by median
-- MusicBrainz returns 503 when overloaded even for single requests; that is server-side, not our rate limit
+- MusicBrainz returns 503 when overloaded even for single requests; that is server-side, not our rate limit; a 503 while fetching the ISRC of an AcoustID/file-MBID match returns `retry` (`_retry_later`), never an identity without its ISRC
 - `analyze metadata` resolves identities with `skip={"reccobeats"}`, then `fill_reccobeats()` batches 40 ISRCs per request; `_up_to_date()` returns cached entries without reading tags when identity is confirmed and applicable sources are fresh
 - `MusicBrainzClient.recording()` is memoised per client (identity and enrichment share the fetch); Sonovault is enabled only via `METADATA_CONFIG["use_sonovault"]` in `MetadataClients.from_config`
 - `enrich()` carries over the previous record of any source without a client this run (`--sources` without lastfm must not drop cached Last.fm tags; it did on 2026-12-14); a failed track is logged with its traceback, stays `error` in the report (`cached_identity` = the older entry) and the summary lists the top reasons
