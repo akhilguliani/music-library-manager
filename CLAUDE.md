@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1658 tests)
+pytest tests/ -v                    # Run all tests (1675 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -78,7 +78,7 @@ vdj_manager/
 │   ├── http.py         # JsonClient (429/5xx backoff, Retry-After) + shared RateLimiter per service
 │   └── resolver.py     # resolve_identity → enrich → resolve_and_cache (per-source freshness)
 ├── normalize/          # LUFS loudness normalization via ffmpeg
-├── export/             # Serato format conversion; vdj_folders.py = Phase 5 VDJ filter-folder export; play_paths.py = ordered static lists
+├── export/             # Serato format conversion; vdj_folders.py = Phase 5 VDJ filter-folder export; play_paths.py = ordered static lists; artist_lists.py = curated artist playlists
 ├── player/             # Audio playback (API-ready architecture)
 │   ├── engine.py       # PlaybackEngine (pure Python, no Qt) - VLC control, queue, history
 │   ├── bridge.py       # PlaybackBridge (Qt Signal adapter for engine callbacks)
@@ -200,6 +200,7 @@ vdj_manager/
 - `export folders` writes filter folders (`<FilterFolder filter="exists = 1 and user 2 contains &quot;#tag&quot;" scope="database" />`) under `VDJ_FOLDERS_ROOT`; field is spelled `user 2` (verified in VDJ; `user2` matches nothing)
 - VDJ's own format: CRLF, container = `Name.vdjfolder` (`<VirtualFolder />`) + `Name.subfolders/`, display order from an `order` file (names, CRLF)
 - Play Paths: `FolderNode.songs` = static list (`render_list`: `<VirtualFolder>` + tab-indented `<song path=... idx=.../>`, CRLF, `'`→`&apos;`, VDJ's native format); `play_paths.order_path` climbs energy levels, greedy felt-BPM + Camelot within a level (`PLAY_PATH_WEIGHTS`); `play_paths_tree()` is separate from the data-free `build_tree()`; built from database fields only (no feature cache); empty until style tags are applied
+- `export artist-lists` (`export/artist_lists.py`): static lists by artist from `config.ARTIST_LISTS` (first matching list wins; whole-name match on `fold()`ed artist credit with optional hyphen/apostrophe/space inside a name (`_name_pattern`), file name when untagged, `in_title` for remixes; optional `genres`/`folders`), copies (same artist + title via `query_from_song`) reduced to the most-played, ordered with `order_path`, own root `ARTIST_LISTS_ROOT` with its own manifest; shares `_folders_dir`/`_export_tree` with `export folders`
 - Manifest `.vdj_manager.json` in the root's subfolders = files we own; root without manifest refused; user files never touched; Folders backed up (`folders_<db>_<stamp>`)
 
 **Mixed In Key data:**

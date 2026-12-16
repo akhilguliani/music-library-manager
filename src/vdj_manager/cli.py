@@ -2704,44 +2704,101 @@ def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | No
     """
     from .analysis.elements import user2_words
     from .analysis.track_filter import choose_tracks
-    from .config import BACKUP_DIR, STYLES, VDJ_FOLDERS_ROOT
-    from .core.database import virtualdj_running
-    from .export.vdj_folders import (
-        FolderOwnershipError,
-        apply_export,
-        backup_folders,
-        build_tree,
-        count_matches,
-        plan_export,
-        play_paths_tree,
-    )
+    from .config import STYLES, VDJ_FOLDERS_ROOT
+    from .export.vdj_folders import build_tree, play_paths_tree
 
-    db_path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-    folders_dir = folders_dir or db_path.parent / "Folders"
     root = root or VDJ_FOLDERS_ROOT
-    if not folders_dir.is_dir():
-        console.print(f"[red]Folders directory not found: {folders_dir}[/red]")
-        raise SystemExit(1)
-    if apply_changes and virtualdj_running():
-        console.print("[red]VirtualDJ is running: close it first (it rewrites its folders).[/red]")
-        raise SystemExit(1)
+    folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
     db = _open_db(db_choice)
     songs = list(db.songs.values()) if db else []
     styled = [s for s in songs if any(f"#{st}" in user2_words(s) for st in STYLES)]
     paths = play_paths_tree(choose_tracks(styled)[0])
     tree = build_tree() + paths
-    try:
-        plan = plan_export(folders_dir, root, tree)
-    except FolderOwnershipError as e:
-        console.print(f"[red]{e}[/red]")
-        raise SystemExit(1) from e
-    counts = count_matches(tree, [s.tags.user2 or "" for s in songs if s.tags])
     if db and not styled:
         console.print(
             "[yellow]No Play Paths yet: they need style tags (`analyze style --apply`).[/yellow]"
         )
     elif styled and not paths:
         console.print("[yellow]No Play Paths: no style-tagged track resolved locally.[/yellow]")
+    user2 = [s.tags.user2 or "" for s in songs if s.tags]
+    _export_tree(db_choice, folders_dir, root, tree, apply_changes, user2)
+
+
+@export.command("artist-lists")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write the lists (default: preview)")
+@click.option("--root", default=None, help="Root folder name (default: ARTIST_LISTS_ROOT)")
+@click.option(
+    "--folders",
+    "folders_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="VirtualDJ Folders directory (default: next to the chosen database)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database's Folders")
+@click.option("--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe Folders")
+def export_artist_lists(
+    apply_changes: bool, root: str | None, folders_dir: Path | None, db_choice: str
+):
+    """Write curated artist playlists as ordered VirtualDJ lists.
+
+    One static list per entry in config.ARTIST_LISTS (artists, Genre values,
+    folders), under their own root folder. Copies of a song are reduced to
+    the one played most and each list flows by energy, felt BPM and key.
+    Re-run after adding tracks or editing the config. Previews by default;
+    --apply refuses while VirtualDJ runs and backs up Folders first.
+    """
+    from .analysis.track_filter import choose_tracks
+    from .config import ARTIST_LISTS_ROOT
+    from .export.artist_lists import build_lists
+
+    folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
+    db = _open_db(db_choice)
+    tree = build_lists(choose_tracks(db.songs.values())[0] if db else [])
+    _export_tree(db_choice, folders_dir, root or ARTIST_LISTS_ROOT, tree, apply_changes)
+
+
+def _folders_dir(db_choice: str, folders_dir: Path | None, apply_changes: bool) -> Path:
+    """The VirtualDJ Folders directory to export into; exits if it cannot be written."""
+    from .core.database import virtualdj_running
+
+    db_path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    folders_dir = folders_dir or db_path.parent / "Folders"
+    if not folders_dir.is_dir():
+        console.print(f"[red]Folders directory not found: {folders_dir}[/red]")
+        raise SystemExit(1)
+    if apply_changes and virtualdj_running():
+        console.print("[red]VirtualDJ is running: close it first (it rewrites its folders).[/red]")
+        raise SystemExit(1)
+    return folders_dir
+
+
+def _export_tree(
+    db_choice: str,
+    folders_dir: Path,
+    root: str,
+    tree: list,
+    apply_changes: bool,
+    user2_values: list[str] | None = None,
+) -> None:
+    """Preview a folder tree under ``root``; with ``apply_changes`` back up and write it.
+
+    ``user2_values`` (every track's User 2) gives the filter folders their counts.
+    """
+    from .config import BACKUP_DIR
+    from .export.vdj_folders import (
+        FolderOwnershipError,
+        apply_export,
+        backup_folders,
+        count_matches,
+        plan_export,
+    )
+
+    try:
+        plan = plan_export(folders_dir, root, tree)
+    except FolderOwnershipError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    counts = count_matches(tree, user2_values or [])
 
     def show(nodes, prefix: str = "", depth: int = 0) -> None:
         for node in nodes:

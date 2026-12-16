@@ -496,6 +496,20 @@ Options:
   --local / --mynvme
 ```
 
+### `export artist-lists`
+
+Curated artist playlists as static VirtualDJ lists under their own root folder (`French & Afro`, separate from `VDJ Manager Tags`). One list per entry in `config.ARTIST_LISTS`: artist names (whole names, accents and case ignored; an untagged file is matched on its file name), optional Genre values and database folders. A track joins the first list it matches, copies of a song are reduced to the one played most, and each list is ordered like a Play Path (energy, then felt BPM and Camelot key). The usual skip rules apply. Static lists do not update by themselves: re-run after adding tracks or editing the config. Previews by default; `--apply` refuses while VirtualDJ runs, backs up the Folders directory, and only replaces files listed in its manifest.
+
+```bash
+vdj-manager export artist-lists [OPTIONS]
+
+Options:
+  --apply          Write the lists (default: preview)
+  --root NAME      Root folder name (default: French & Afro)
+  --folders PATH   VirtualDJ Folders directory (default: next to the database)
+  --local / --mynvme
+```
+
 ### `export serato`
 
 Export library to Serato format.
