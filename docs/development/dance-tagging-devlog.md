@@ -863,3 +863,4 @@ The four items the cleanup pass had left, on a branch on top of PR #5.
 | `e7674e8` | Tab key leaves tables |
 | `d254261` | Waveform cache dtype |
 | `eba26fb` | Metadata: switched-off sources keep their cached records; failed lookups logged and reported (overnight run 2026-12-14: confirmed identities 44% to 64%) |
+| `abf66ee` | `export artist-lists`: curated artist playlists (French Afro Love, French RnB & Pop, French-Caribbean Zouk & Kizomba, Afrobeats) as ordered static lists under `French & Afro`; first written by hand 2026-12-15 (backup `folders_mynvme_20261215_214224`) |
