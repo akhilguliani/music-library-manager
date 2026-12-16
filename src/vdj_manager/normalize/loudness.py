@@ -2,10 +2,18 @@
 
 import json
 import logging
+import math
 import subprocess
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def run_ffmpeg(args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run ffmpeg and capture its output as text. ffmpeg echoes the file's
+    tag values, some of them binary (``WM/...`` PRIV frames), so undecodable
+    bytes are replaced instead of failing the run."""
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
 
 
 class LoudnessMeasurer:
@@ -28,13 +36,7 @@ class LoudnessMeasurer:
             return
 
         try:
-            result = subprocess.run(
-                [self.ffmpeg_path, "-version"],
-                capture_output=True,
-                text=True,
-                errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
-                timeout=5,
-            )
+            result = run_ffmpeg([self.ffmpeg_path, "-version"], timeout=5)
             if result.returncode != 0:
                 raise RuntimeError("ffmpeg not functional")
         except FileNotFoundError:
@@ -58,7 +60,7 @@ class LoudnessMeasurer:
 
         try:
             # Use ffmpeg with loudnorm filter to measure loudness
-            result = subprocess.run(
+            result = run_ffmpeg(
                 [
                     self.ffmpeg_path,
                     "-i",
@@ -69,10 +71,7 @@ class LoudnessMeasurer:
                     "null",
                     "-",
                 ],
-                capture_output=True,
-                text=True,
-                errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
-                timeout=120,  # 2 minutes max
+                timeout=120,
             )
 
             # Parse loudnorm output from stderr
@@ -130,9 +129,11 @@ class LoudnessMeasurer:
             return None
 
         try:
-            return float(input_i)
+            value = float(input_i)
         except (TypeError, ValueError):
             return None
+        # "-inf" (silence) and positive readings are not loudness values.
+        return value if math.isfinite(value) and value <= 0 else None
 
     def measure_detailed(self, file_path: str) -> dict | None:
         """Get detailed loudness measurements.
@@ -147,7 +148,7 @@ class LoudnessMeasurer:
             return None
 
         try:
-            result = subprocess.run(
+            result = run_ffmpeg(
                 [
                     self.ffmpeg_path,
                     "-i",
@@ -158,9 +159,6 @@ class LoudnessMeasurer:
                     "null",
                     "-",
                 ],
-                capture_output=True,
-                text=True,
-                errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
                 timeout=120,
             )
 

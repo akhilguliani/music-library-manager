@@ -186,23 +186,17 @@ def read_collection(db_file: Path) -> dict[str, dict[str, Any]]:
                     [round(start or 0.0, 2), round(length or 0.0, 2), float(energy)]
                 )
         out = {}
-        # Integrated loudness: MIK 11 only, and 0.0 where it has not measured.
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(ZSONG)")}
-        lufs_column = "ZVOLUMELUFS" if "ZVOLUMELUFS" in columns else "NULL"
-        for pk, bookmark, key, energy, tempo, lufs in conn.execute(
-            f"SELECT Z_PK, ZBOOKMARKDATA, ZKEY, ZENERGY, ZTEMPO, {lufs_column} FROM ZSONG"
+        for pk, bookmark, key, energy, tempo in conn.execute(
+            "SELECT Z_PK, ZBOOKMARKDATA, ZKEY, ZENERGY, ZTEMPO FROM ZSONG"
         ):
             path = bookmark_path(bookmark) if bookmark else None
             if path:
-                record = {
+                out[path_key(path)] = {
                     "key": key,
                     "energy": int(round(energy)) if energy else None,
                     "tempo": round(tempo, 2) if tempo else None,
                     "segments": segments.get(pk, []),
                 }
-                if lufs:
-                    record["lufs"] = round(lufs, 2)
-                out[path_key(path)] = record
         return out
     finally:
         conn.close()
@@ -263,18 +257,30 @@ def mik_bpms(cache, local_paths: list[str]) -> dict[str, float]:
     return {path: float(rec["bpm"]) for path, rec in records.items() if rec and rec.get("bpm")}
 
 
-def mik_lufs(
-    local_paths: list[str], collection: dict[str, dict[str, Any]] | None = None
-) -> dict[str, float]:
+def mik_lufs(local_paths: list[str], mik_dir: Path = MIK_DIR) -> dict[str, float]:
     """Mixed In Key 11's integrated loudness (LUFS) per local path, straight
     from its collection. Agrees with ffmpeg's loudnorm to 0.1 dB (6,500
     tracks, 2026-12-16); tracks analysed by MIK 10 only have none."""
-    collection = load_collections() if collection is None else collection
-    out = {}
-    for path in local_paths:
-        lufs = (collection.get(path_key(path)) or {}).get("lufs")
-        if lufs is not None:
-            out[path] = float(lufs)
+    wanted = {path_key(path): path for path in local_paths}
+    out: dict[str, float] = {}
+    for name in MIK_COLLECTIONS:
+        db_file = mik_dir / name
+        if not wanted or not db_file.exists():
+            continue
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro&immutable=1", uri=True)
+        try:
+            if "ZVOLUMELUFS" not in {row[1] for row in conn.execute("PRAGMA table_info(ZSONG)")}:
+                continue
+            # 0.0 = not measured
+            for bookmark, lufs in conn.execute(
+                "SELECT ZBOOKMARKDATA, ZVOLUMELUFS FROM ZSONG "
+                "WHERE ZVOLUMELUFS != 0 AND ZBOOKMARKDATA IS NOT NULL"
+            ):
+                path = wanted.get(path_key(bookmark_path(bookmark) or ""))
+                if path:
+                    out[path] = round(lufs, 2)
+        finally:
+            conn.close()
     return out
 
 

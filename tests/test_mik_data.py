@@ -203,12 +203,9 @@ class TestCollection:
         conn.execute("UPDATE ZSONG SET ZVOLUMELUFS = CASE Z_PK WHEN 1 THEN -11.806 ELSE 0.0 END")
         conn.commit()
         conn.close()
-        merged = load_collections(tmp_path)
-        assert merged[path_key("/V/a.mp3")]["lufs"] == -11.81
-        assert "lufs" not in merged[path_key("/V/b.mp3")]
-        assert mik_lufs(["/V/a.mp3", "/V/b.mp3", "/V/old.mp3", "/V/x.mp3"], merged) == {
-            "/V/a.mp3": -11.81
-        }
+        paths = ["/V/a.mp3", "/V/b.mp3", "/V/old.mp3", "/V/x.mp3"]
+        assert mik_lufs(paths, tmp_path) == {"/V/a.mp3": -11.81}
+        assert "lufs" not in load_collections(tmp_path)[path_key("/V/a.mp3")]
 
     def test_newer_collection_wins(self, tmp_path):
         _collection(

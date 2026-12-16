@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..analysis.batch_runner import cpu_workers
 from ..config import DEFAULT_LUFS_TARGET
-from .loudness import LoudnessMeasurer
+from .loudness import LoudnessMeasurer, run_ffmpeg
 
 
 @dataclass
@@ -136,7 +136,7 @@ def _normalize_single_file(args: tuple) -> NormalizationResult:
         temp_output = input_path.with_suffix(f".normalized{input_path.suffix}")
 
         # Second pass: apply normalization
-        result = subprocess.run(
+        result = run_ffmpeg(
             [
                 ffmpeg_path,
                 "-i",
@@ -151,9 +151,6 @@ def _normalize_single_file(args: tuple) -> NormalizationResult:
                 "-y",
                 str(temp_output),
             ],
-            capture_output=True,
-            text=True,
-            errors="replace",  # ffmpeg echoes binary tag data (WM/ PRIV frames)
             timeout=300,
         )
 
@@ -228,14 +225,7 @@ class NormalizationProcessor:
             List of NormalizationResult objects
         """
         results = []
-        args_list: list[tuple] = [
-            (
-                (fp, self.target_lufs, self.ffmpeg_path, cache_db_path)
-                if cache_db_path
-                else (fp, self.target_lufs, self.ffmpeg_path)
-            )
-            for fp in file_paths
-        ]
+        args_list = [(fp, self.target_lufs, self.ffmpeg_path, cache_db_path) for fp in file_paths]
 
         with ProcessPoolExecutor(max_workers=self.max_workers) as executor:
             futures = {executor.submit(_measure_single_file, args): args[0] for args in args_list}

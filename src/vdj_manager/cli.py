@@ -1,7 +1,7 @@
 """Command-line interface for VDJ Manager."""
 
 import logging
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 from rich.table import Table
 
-from .config import LOCAL_VDJ_DB, MYNVME_VDJ_DB, config
+from .config import LOCAL_VDJ_DB, MYNVME_VDJ_DB, VDJ_LEVEL, config
 from .core.backup import BackupManager
 from .core.database import VDJDatabase
 from .files.duplicates import DuplicateDetector
@@ -2328,7 +2328,6 @@ def analyze_import_mik(
     from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
     from .analysis.mik_data import load_mik_records, plan_keys
     from .analysis.track_filter import choose_tracks
-    from .core.database import VirtualDJRunningError, prepare_write
 
     db = _open_db(db_choice)
     if db is None:
@@ -2361,11 +2360,7 @@ def analyze_import_mik(
     if not changes:
         console.print("[green]✓[/green] Keys already up to date")
         return
-    try:
-        prepare_write(db.db_path, label="pre_mik_keys")
-    except VirtualDJRunningError as e:
-        console.print(f"[red]{e}[/red]")
-        raise SystemExit(1) from e
+    _prepare_write_or_exit(db, "pre_mik_keys")
     for db_path, _, key in changes:
         db.update_song_tags(db_path, Key=key)
     db.save()
@@ -2451,12 +2446,13 @@ def _measure_loudness(tracks: list, workers: int | None) -> dict[str, float]:
     from .config import DEFAULT_LUFS_TARGET
     from .normalize.measurement_cache import DEFAULT_CACHE_PATH, MeasurementCache
     from .normalize.processor import NormalizationProcessor
+    from .normalize.vdj_level import valid_lufs
 
     paths = [local for _, local in tracks]
-    cached = MeasurementCache().get_batch(paths, DEFAULT_LUFS_TARGET)
-    lufs = {p: c["integrated_lufs"] for p, c in cached.items() if c["integrated_lufs"] is not None}
+    processor = NormalizationProcessor(target_lufs=DEFAULT_LUFS_TARGET, max_workers=workers)
+    cached = MeasurementCache().get_batch(paths, processor.target_lufs)
+    lufs = {p: c["integrated_lufs"] for p, c in cached.items() if valid_lufs(c["integrated_lufs"])}
     todo = [p for p in paths if p not in cached]
-    processor = NormalizationProcessor(max_workers=workers)
     console.print(
         f"Loudness: {len(cached)} tracks cached, measuring [bold]{len(todo)}[/bold] "
         f"with {processor.max_workers} workers"
@@ -2470,7 +2466,7 @@ def _measure_loudness(tracks: list, workers: int | None) -> dict[str, float]:
         def on_result(result) -> None:
             nonlocal failed
             progress.advance(task)
-            if result.success and result.current_lufs is not None:
+            if result.success and valid_lufs(result.current_lufs):
                 lufs[result.file_path] = result.current_lufs
             else:
                 failed += 1
@@ -2484,42 +2480,23 @@ def _measure_loudness(tracks: list, workers: int | None) -> dict[str, float]:
     return lufs
 
 
-def _second_loudness(tracks: list, lufs: dict[str, float]) -> dict[str, float]:
-    """A second loudness reading per local path: Mixed In Key's, else the feature layer's."""
-    import json
-
-    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
-    from .analysis.audio_features import FEATURES_ANALYSIS_TYPE
-    from .analysis.mik_data import mik_lufs
-    from .normalize.vdj_level import second_opinion
-
-    paths = [local for _, local in tracks]
-    sampled = {}
-    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
-    for path, raw in cache.get_batch(paths, FEATURES_ANALYSIS_TYPE).items():
-        try:
-            value = json.loads(raw)["features"].get("loudness_integrated")
-        except (ValueError, KeyError, TypeError, AttributeError):
-            continue
-        if value is not None:
-            sampled[path] = float(value)
-    mik = mik_lufs(paths)
-    console.print(
-        f"Second reading: Mixed In Key for {len(mik)} tracks, sampled loudness for "
-        f"{len(sampled.keys() - mik.keys())}"
-    )
-    return second_opinion(lufs, mik, sampled)
-
-
 def _loudness_tracks(db_choice: str, limit: int | None) -> tuple[Any, list]:
     """The database and its tracks that have a readable local file (skip rules applied)."""
-    from .analysis.track_filter import choose_tracks
-
     db = _open_db(db_choice)
     if db is None:
         return None, []
-    tracks = choose_tracks(db.songs.values())[0]
-    return db, tracks[:limit] if limit else tracks
+    return db, _choose_and_report(db, None, 0, limit)[0]
+
+
+def _prepare_write_or_exit(db: VDJDatabase, label: str) -> None:
+    """VirtualDJ guard + backup before a database write; exits while VirtualDJ runs."""
+    from .core.database import VirtualDJRunningError, prepare_write
+
+    try:
+        prepare_write(db.db_path, label=label)
+    except VirtualDJRunningError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
 
 
 @normalize.command("measure")
@@ -2550,13 +2527,13 @@ def normalize_measure(
     """
     import statistics
 
-    from .normalize.vdj_level import level_db, reference_lufs
+    from .normalize.vdj_level import level_db, reference_lufs, scan_level
 
     db, tracks = _loudness_tracks(db_choice, limit)
     if db is None:
         return
     lufs = _measure_loudness(tracks, workers)
-    values = [v for v in lufs.values() if v <= 0]
+    values = list(lufs.values())
     if not values:
         console.print("[yellow]No loudness measurements[/yellow]")
         return
@@ -2575,14 +2552,14 @@ def normalize_measure(
             writer.writerow(["file_path", "artist", "title", "lufs", "vdj_level_db"])
             for song, local in tracks:
                 if local in lufs:
-                    volume = song.scan.volume if song.scan and song.scan.volume else None
+                    level = scan_level(song)
                     writer.writerow(
                         [
                             song.file_path,
                             (song.tags.author or "") if song.tags else "",
                             (song.tags.title or "") if song.tags else "",
                             lufs[local],
-                            round(level_db(volume), 2) if volume and volume > 0 else "",
+                            round(level_db(level), 2) if level else "",
                         ]
                     )
         console.print(f"[green]✓[/green] Exported to {export_csv}")
@@ -2594,8 +2571,9 @@ def normalize_measure(
 @click.option(
     "--tolerance",
     type=float,
-    default=None,
-    help="Correct VirtualDJ levels further than this many dB from the loudness (default: 2)",
+    default=VDJ_LEVEL["tolerance_db"],
+    show_default=True,
+    help="Correct VirtualDJ levels further than this many dB from the loudness",
 )
 @click.option("--show", type=int, default=15, help="Largest corrections to list")
 @click.option("--destructive", is_flag=True, help="Rewrite audio files to TARGET LUFS instead")
@@ -2615,7 +2593,7 @@ def normalize_measure(
 def normalize_apply(
     target: float,
     apply_changes: bool,
-    tolerance: float | None,
+    tolerance: float,
     show: int,
     destructive: bool,
     dry_run: bool,
@@ -2633,9 +2611,7 @@ def normalize_apply(
     refuses while VirtualDJ runs and backs up first. Audio files are not
     touched unless --destructive is given (TARGET applies only there).
     """
-    from .config import VDJ_LEVEL
-    from .core.database import VirtualDJRunningError, prepare_write
-    from .normalize.vdj_level import plan_levels
+    from .normalize.vdj_level import confirm_levels, plan_levels, second_readings
 
     if destructive:
         _normalize_destructive(target, dry_run or not apply_changes, workers, limit, db_choice)
@@ -2644,12 +2620,9 @@ def normalize_apply(
     if db is None:
         return
     lufs = _measure_loudness(tracks, workers)
-    plan = plan_levels(
-        tracks,
-        lufs,
-        VDJ_LEVEL["tolerance_db"] if tolerance is None else tolerance,
-        second=_second_loudness(tracks, lufs),
-    )
+    plan = plan_levels(tracks, lufs, tolerance)
+    # Only the would-be changes need a second reading.
+    confirm_levels(plan, second_readings([change.local for change in plan.changes]))
     fills = sum(1 for c in plan.changes if c.current is None)
     console.print(
         f"VirtualDJ level 1.0 = {plan.reference:.1f} LUFS "
@@ -2665,7 +2638,7 @@ def normalize_apply(
     for change in ranked[:show]:
         off = f"{change.off_db:+.1f} dB" if change.off_db is not None else "no level"
         table.add_row(
-            PureWindowsPath(change.db_path).name[:60],
+            change.song.display_name[:60],
             f"{change.lufs:.1f}",
             off,
             f"{change.current or 0:.3f} -> {change.new:.3f}",
@@ -2674,22 +2647,20 @@ def normalize_apply(
         console.print(table)
     if plan.doubtful:
         console.print("Not corrected, the two loudness readings disagree:")
-        for db_path, loudness, other in plan.doubtful[: show or None]:
-            name = PureWindowsPath(db_path).name[:60]
-            console.print(f"  {name}: {loudness:.1f} LUFS measured, {other:.1f} second reading")
+        for change, other in plan.doubtful[: show or None]:
+            console.print(
+                f"  {change.song.display_name[:60]}: {change.lufs:.1f} LUFS measured, "
+                f"{other:.1f} second reading"
+            )
     if not apply_changes or dry_run:
         console.print("[yellow]Preview only - run with --apply to write levels[/yellow]")
         return
     if not plan.changes:
         console.print("[green]✓[/green] Levels already match the measured loudness")
         return
-    try:
-        prepare_write(db.db_path, label="pre_levels")
-    except VirtualDJRunningError as e:
-        console.print(f"[red]{e}[/red]")
-        raise SystemExit(1) from e
+    _prepare_write_or_exit(db, "pre_levels")
     for change in plan.changes:
-        db.update_song_scan(change.db_path, Volume=f"{change.new:.6f}")
+        db.update_song_scan(change.song.file_path, Volume=f"{change.new:.6f}")
     db.save()
     console.print(f"[green]✓[/green] Wrote levels for {len(plan.changes)} tracks")
 
@@ -2700,13 +2671,13 @@ def _normalize_destructive(
     """Rewrite audio files to ``target`` LUFS (local-path tracks only; asks first)."""
     from .normalize.processor import NormalizationProcessor
 
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-    if not path.exists():
-        console.print(f"[red]Database not found: {path}[/red]")
+    db = _open_db(db_choice)
+    if db is None:
         return
     processor = NormalizationProcessor(target_lufs=target, max_workers=workers)
     console.print("[yellow]Warning: Destructive mode will modify audio files![/yellow]")
-    db = get_database(path)
+    # Deliberately narrower than choose_tracks: only files the database points
+    # at directly, never D:/ tracks resolved to the music drive.
     to_process = [
         song
         for song in db.songs.values()
@@ -2720,7 +2691,7 @@ def _normalize_destructive(
         return
     if not click.confirm("Continue?"):
         return
-    BackupManager().create_backup(path, label="pre_normalize")
+    BackupManager().create_backup(db.db_path, label="pre_normalize")
     results = processor.normalize_batch_parallel([s.file_path for s in to_process], backup=True)
     done = sum(1 for r in results if r.success)
     console.print(f"\n[green]✓[/green] Processed {done} tracks")

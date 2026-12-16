@@ -720,6 +720,8 @@ VDJ_LEVEL = {
     # many dB of ffmpeg's (Mixed In Key's LUFS, else the sampled loudness of
     # features:v2). ffmpeg read two files 8-9 dB too loud on 2026-12-16.
     "agree_db": 2.0,
+    # features:v2 loudness minus full-file LUFS: median over 15,450 tracks (sd 0.75).
+    "sampled_offset_db": 0.6,
 }
 
 

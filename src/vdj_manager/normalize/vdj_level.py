@@ -14,7 +14,7 @@ clearly off, and leaves alone what it cannot judge:
   itself when it scans, together with BPM and beat grid;
 - tracks with a hand-set gain (``Infos/@Gain``): the DJ's trim wins;
 - tracks whose loudness reading is not backed by a second, independent one
-  (``second_opinion``): a single meter can be wrong about a damaged file.
+  (``confirm_levels``): a single meter can be wrong about a damaged file.
 """
 
 from __future__ import annotations
@@ -38,37 +38,61 @@ def volume_for(lufs: float, reference: float) -> float:
     return round(10.0 ** ((lufs - reference) / 20.0), 6)
 
 
+def scan_level(song: Song) -> float | None:
+    """VirtualDJ's stored level for a song, if it has a usable one."""
+    volume = song.scan.volume if song.scan else None
+    return volume if volume and volume > 0 else None
+
+
+def valid_lufs(value: float | None) -> bool:
+    """False for readings no real file has (missing, non-finite, above 0 LUFS)."""
+    return value is not None and math.isfinite(value) and value <= 0
+
+
 def reference_lufs(tracks: list[tuple[Song, str]], lufs: dict[str, float]) -> tuple[float, int]:
     """LUFS that corresponds to level 1.0 in this database: the median of
     (LUFS - level) over scanned, measured tracks. Falls back to the
     configured value when too few tracks have both. Returns (value, tracks used)."""
     offsets = [
-        lufs[local] - level_db(song.scan.volume)
+        lufs[local] - level_db(level)
         for song, local in tracks
-        if local in lufs and song.scan and song.scan.volume and song.scan.volume > 0
+        if local in lufs and (level := scan_level(song))
     ]
     if len(offsets) < VDJ_LEVEL["min_reference_tracks"]:
         return VDJ_LEVEL["reference_lufs"], len(offsets)
     return round(statistics.median(offsets), 2), len(offsets)
 
 
-def second_opinion(
-    lufs: dict[str, float], mik: dict[str, float], sampled: dict[str, float]
-) -> dict[str, float]:
+def second_opinion(mik: dict[str, float], sampled: dict[str, float]) -> dict[str, float]:
     """An independent loudness reading per path: Mixed In Key's LUFS where it
-    has one, else the sampled loudness of the feature layer shifted by its
-    median distance from ``lufs`` (it reads a few short windows, about 0.6 dB
-    low)."""
-    offsets = [lufs[path] - value for path, value in sampled.items() if path in lufs]
-    shift = statistics.median(offsets) if offsets else 0.0
+    has one, else the feature layer's sampled loudness raised by
+    ``sampled_offset_db`` (it reads three short windows, so a little low)."""
+    shift = VDJ_LEVEL["sampled_offset_db"]
     return {path: value + shift for path, value in sampled.items()} | mik
+
+
+def second_readings(local_paths: list[str]) -> dict[str, float]:
+    """``second_opinion`` for these tracks from Mixed In Key's collection and
+    the feature cache (both read-only)."""
+    from ..analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from ..analysis.feature_store import load_cached_batch
+    from ..analysis.mik_data import mik_lufs
+
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    sampled = {}
+    for path, entry in load_cached_batch(cache, local_paths, with_models=False).items():
+        value = entry["features"].get("loudness_integrated")
+        if value is not None:
+            sampled[path] = float(value)
+    return second_opinion(mik_lufs(local_paths), sampled)
 
 
 @dataclass
 class LevelChange:
-    db_path: str
+    song: Song
+    local: str
     lufs: float
-    current: float | None  # VirtualDJ's level now
+    current: float | None  # VirtualDJ's level now; None = empty, to be filled
     new: float
     off_db: float | None  # how far VirtualDJ's level is from the loudness (+ = it plays too loud)
 
@@ -79,46 +103,55 @@ class LevelPlan:
     reference_tracks: int
     changes: list[LevelChange] = field(default_factory=list)
     kept: Counter[str] = field(default_factory=Counter)
-    # Would-be changes whose two loudness readings disagree: (path, LUFS, second reading)
-    doubtful: list[tuple[str, float, float]] = field(default_factory=list)
+    # Changes withdrawn because the second reading disagrees: (change, second reading)
+    doubtful: list[tuple[LevelChange, float]] = field(default_factory=list)
 
 
 def plan_levels(
     tracks: list[tuple[Song, str]],
     lufs: dict[str, float],
     tolerance: float = VDJ_LEVEL["tolerance_db"],
-    second: dict[str, float] | None = None,
 ) -> LevelPlan:
     """Levels to write: missing ones, and those more than ``tolerance`` dB
-    away from the measured loudness. With ``second`` (see ``second_opinion``),
-    a level is written only when that reading is within ``agree_db`` of the
-    measured one."""
+    away from the measured loudness. Pass the plan through ``confirm_levels``
+    before writing."""
     reference, used = reference_lufs(tracks, lufs)
     plan = LevelPlan(reference, used)
     for song, local in tracks:
         loudness = lufs.get(local)
-        if loudness is None or not math.isfinite(loudness) or loudness > 0:
-            plan.kept["not measured"] += 1  # includes impossible readings from broken files
+        if loudness is None:
+            plan.kept["not measured"] += 1
         elif song.scan is None:
             plan.kept["not scanned by VirtualDJ yet"] += 1
         elif song.infos and song.infos.gain:
             plan.kept["hand-set gain"] += 1
         else:
-            current = song.scan.volume if song.scan.volume and song.scan.volume > 0 else None
+            current = scan_level(song)
             # A level below the loudness means auto-gain boosts the track too much.
             off = (loudness - reference) - level_db(current) if current else None
-            other = second.get(local) if second is not None else loudness
             if off is not None and abs(off) <= tolerance:
                 plan.kept["within tolerance"] += 1
-            elif other is None:
-                plan.kept["no second measurement"] += 1
-            elif abs(other - loudness) > VDJ_LEVEL["agree_db"]:
-                plan.kept["measurements disagree"] += 1
-                plan.doubtful.append((song.file_path, loudness, other))
             else:
-                plan.changes.append(
-                    LevelChange(
-                        song.file_path, loudness, current, volume_for(loudness, reference), off
-                    )
-                )
+                new = volume_for(loudness, reference)
+                plan.changes.append(LevelChange(song, local, loudness, current, new, off))
+    return plan
+
+
+def confirm_levels(
+    plan: LevelPlan, second: dict[str, float], agree_db: float = VDJ_LEVEL["agree_db"]
+) -> LevelPlan:
+    """Keep only the changes whose loudness a second reading backs (within
+    ``agree_db``); the others move to ``kept`` / ``doubtful``. A single meter
+    can be wrong about a damaged file."""
+    confirmed = []
+    for change in plan.changes:
+        other = second.get(change.local)
+        if other is None:
+            plan.kept["no second measurement"] += 1
+        elif abs(other - change.lufs) > agree_db:
+            plan.kept["measurements disagree"] += 1
+            plan.doubtful.append((change, other))
+        else:
+            confirmed.append(change)
+    plan.changes = confirmed
     return plan

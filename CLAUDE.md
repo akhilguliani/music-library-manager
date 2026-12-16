@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1697 tests)
+pytest tests/ -v                    # Run all tests (1698 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -206,8 +206,11 @@ vdj_manager/
 **VirtualDJ level (`normalize apply`):**
 - `Scan/@Volume` is the track's measured level (linear; louder track = larger value; level 1.0 is about -11.5 LUFS, correlation with LUFS 0.93 over 15,000 tracks), never a gain to apply; `Infos/@Gain` is the DJ's hand-set gain
 - `normalize/vdj_level.py`: `reference_lufs()` derives the LUFS of level 1.0 from the database (median, `VDJ_LEVEL` fallback), `plan_levels()` fills missing levels and corrects those beyond `tolerance_db`; unscanned tracks (no `Scan`), hand-gained tracks and impossible readings are kept
-- A level is written only when a second reading agrees within `VDJ_LEVEL["agree_db"]`: `vdj_level.second_opinion()` = Mixed In Key 11's `ZSONG.ZVOLUMELUFS` (`mik_data.mik_lufs`; 0.0 = not measured; matches ffmpeg to 0.1 dB) else features:v2 `loudness_integrated` shifted by its median offset (`cli._second_loudness`); ffmpeg read two damaged files 8-9 dB too loud
-- `LoudnessMeasurer._parse_ffmpeg_json` takes the last JSON block: ffmpeg echoes tag values first and some contain `{`
+- A level is written only when a second reading agrees within `VDJ_LEVEL["agree_db"]`: `plan_levels()` then `confirm_levels(plan, second_readings(paths of the would-be changes))`; `second_opinion()` = Mixed In Key 11's `ZSONG.ZVOLUMELUFS` (`mik_data.mik_lufs`, its own small query; 0.0 = not measured; matches ffmpeg to 0.1 dB) else features:v2 `loudness_integrated` + `sampled_offset_db`; ffmpeg read two damaged files 8-9 dB too loud
+- `normalize/loudness.run_ffmpeg()` is the one ffmpeg call (undecodable tag bytes replaced); `_parse_ffmpeg_json` takes the last JSON block (ffmpeg echoes tag values first and some contain `{`); non-finite or positive LUFS is not a reading (`vdj_level.valid_lufs`)
+- `cli._prepare_write_or_exit(db, label)` = `prepare_write` + exit while VirtualDJ runs (import-mik, normalize apply)
+- The GUI's non-destructive "Apply" only measures (it writes no level); it has not been moved onto `plan_levels` yet
+- Adding new music is a documented routine: `docs/user-guide/new-music.md` (VirtualDJ scan first, then Mixed In Key, cache steps, tagging with `style --untagged`, level check, exports)
 - `normalize measure` / `apply` use `choose_tracks` (so `D:/` works) and `cli._measure_loudness` (MeasurementCache first, `measure_batch_parallel(cache_db_path=...)` for the rest: resumable); `apply` previews by default and writes through `prepare_write`; `--destructive` is the only path that touches audio
 
 **Mixed In Key data:**
