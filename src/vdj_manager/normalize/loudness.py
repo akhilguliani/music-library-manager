@@ -2,10 +2,18 @@
 
 import json
 import logging
+import math
 import subprocess
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def run_ffmpeg(args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run ffmpeg and capture its output as text. ffmpeg echoes the file's
+    tag values, some of them binary (``WM/...`` PRIV frames), so undecodable
+    bytes are replaced instead of failing the run."""
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
 
 
 class LoudnessMeasurer:
@@ -28,12 +36,7 @@ class LoudnessMeasurer:
             return
 
         try:
-            result = subprocess.run(
-                [self.ffmpeg_path, "-version"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
+            result = run_ffmpeg([self.ffmpeg_path, "-version"], timeout=5)
             if result.returncode != 0:
                 raise RuntimeError("ffmpeg not functional")
         except FileNotFoundError:
@@ -57,7 +60,7 @@ class LoudnessMeasurer:
 
         try:
             # Use ffmpeg with loudnorm filter to measure loudness
-            result = subprocess.run(
+            result = run_ffmpeg(
                 [
                     self.ffmpeg_path,
                     "-i",
@@ -68,9 +71,7 @@ class LoudnessMeasurer:
                     "null",
                     "-",
                 ],
-                capture_output=True,
-                text=True,
-                timeout=120,  # 2 minutes max
+                timeout=120,
             )
 
             # Parse loudnorm output from stderr
@@ -94,27 +95,21 @@ class LoudnessMeasurer:
         Returns:
             Parsed JSON dict, or None if no valid JSON found
         """
-        lines = stderr.split("\n")
-        json_lines = []
-        in_json = False
-
-        for line in lines:
-            if "{" in line:
-                in_json = True
-                json_lines.append(line[line.index("{") :])
-            elif in_json:
-                json_lines.append(line)
-                if "}" in line:
-                    break
-
-        if not json_lines:
-            return None
-
-        try:
-            json_str = "\n".join(json_lines)
-            return json.loads(json_str)
-        except (json.JSONDecodeError, ValueError):
-            return None
+        # loudnorm prints its block last. Tag values echoed earlier can hold
+        # braces of their own (``id3v2_priv.AverageLevel: {+``), so search
+        # backwards for the last block that parses.
+        start = stderr.rfind("{")
+        while start != -1:
+            end = stderr.find("}", start)
+            if end != -1:
+                try:
+                    data = json.loads(stderr[start : end + 1])
+                except (json.JSONDecodeError, ValueError):
+                    data = None
+                if isinstance(data, dict):
+                    return data
+            start = stderr.rfind("{", 0, start)
+        return None
 
     def _parse_loudnorm_output(self, stderr: str) -> float | None:
         """Parse loudnorm JSON output from ffmpeg stderr.
@@ -134,9 +129,11 @@ class LoudnessMeasurer:
             return None
 
         try:
-            return float(input_i)
+            value = float(input_i)
         except (TypeError, ValueError):
             return None
+        # "-inf" (silence) and positive readings are not loudness values.
+        return value if math.isfinite(value) and value <= 0 else None
 
     def measure_detailed(self, file_path: str) -> dict | None:
         """Get detailed loudness measurements.
@@ -151,7 +148,7 @@ class LoudnessMeasurer:
             return None
 
         try:
-            result = subprocess.run(
+            result = run_ffmpeg(
                 [
                     self.ffmpeg_path,
                     "-i",
@@ -162,8 +159,6 @@ class LoudnessMeasurer:
                     "null",
                     "-",
                 ],
-                capture_output=True,
-                text=True,
                 timeout=120,
             )
 

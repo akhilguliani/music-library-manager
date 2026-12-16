@@ -4,7 +4,7 @@ import csv
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -22,6 +22,23 @@ from vdj_manager.ui.theme import ThemeManager
 def status_qcolor(status: str) -> QColor:
     """The theme's colour for a status word ("success", "error", "warning", ...)."""
     return QColor(ThemeManager().status_color(status))
+
+
+def _follow_new_rows(table: QTableWidget) -> QTimer:
+    """Keep appending a row cheap however many rows there are.
+
+    Returns the timer to ``start()`` after adding rows: it scrolls to the
+    newest row once the pending results are in, not once per row. Columns
+    sized to their contents measure the visible rows only. With Qt's default
+    (up to 1,000 rows, on every scroll) 10,000 results took two minutes of
+    main-thread time.
+    """
+    table.horizontalHeader().setResizeContentsPrecision(0)
+    scroll = QTimer(table)
+    scroll.setSingleShot(True)
+    scroll.setInterval(0)
+    scroll.timeout.connect(table.scrollToBottom)
+    return scroll
 
 
 class ResultsTable(QWidget):
@@ -66,6 +83,7 @@ class ResultsTable(QWidget):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # LUFS
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Gain
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)  # Status
+        self._scroll = _follow_new_rows(self.table)
 
         layout.addWidget(self.table)
 
@@ -131,8 +149,7 @@ class ResultsTable(QWidget):
         status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table.setItem(row, 3, status_item)
 
-        # Scroll to show latest
-        self.table.scrollToBottom()
+        self._scroll.start()
 
     def get_all_results(self) -> list[dict]:
         """Get all results as a list of dictionaries.
@@ -239,6 +256,7 @@ class ConfigurableResultsTable(QWidget):
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
             else:
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
+        self._scroll = _follow_new_rows(self.table)
 
         layout.addWidget(self.table)
 
@@ -310,7 +328,7 @@ class ConfigurableResultsTable(QWidget):
             self.table.setItem(row, i, item)
 
         self.table.setSortingEnabled(True)
-        self.table.scrollToBottom()
+        self._scroll.start()
 
         # Update row count
         count = self.table.rowCount()

@@ -65,6 +65,11 @@ class RunControl:
     sleep: Callable[[float], None] | None = None
 
 
+def cpu_workers() -> int:
+    """Default worker processes for CPU-bound jobs: every core but one."""
+    return max(1, (os.cpu_count() or 2) - 1)
+
+
 def tensorflow_workers() -> int:
     """Worker processes for TensorFlow jobs: inference already spreads over
     every core, so beyond ~4 workers throughput stays flat while memory

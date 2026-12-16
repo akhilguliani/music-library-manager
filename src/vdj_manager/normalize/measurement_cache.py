@@ -1,9 +1,13 @@
 """SQLite-backed cache for loudness measurements.
 
 Persists LUFS measurements across sessions so files don't need to be
-re-analyzed by ffmpeg when they haven't changed. Measurements are keyed
-by (file_path, target_lufs) and automatically invalidated when the
-file's mtime or size changes on disk.
+re-analyzed by ffmpeg when they haven't changed. A measurement belongs to
+the file, not to a target: one row per file is used whatever target it was
+measured for, and ``gain_db`` is worked out for the target asked for. Rows
+are invalidated when the file's mtime or size changes on disk.
+
+The table still has a ``target_lufs`` column and key from when measurements
+were stored per target; ``put`` removes a file's other rows.
 """
 
 import contextlib
@@ -17,6 +21,20 @@ from ..config import CHECKPOINT_DIR
 # Default location alongside other persisted state
 DEFAULT_CACHE_PATH = Path(CHECKPOINT_DIR).parent / "measurements.db"
 _LOOKUP_CHUNK = 500  # paths per query in get_batch
+
+_COLUMNS = "file_path, mtime, file_size, integrated_lufs, true_peak, lra, threshold"
+
+
+def _hit(row: sqlite3.Row, target_lufs: float) -> dict:
+    lufs = row["integrated_lufs"]
+    return {
+        "integrated_lufs": lufs,
+        "true_peak": row["true_peak"],
+        "lra": row["lra"],
+        "threshold": row["threshold"],
+        "gain_db": round(target_lufs - lufs, 2) if lufs is not None else None,
+    }
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS measurements (
@@ -88,37 +106,13 @@ class MeasurementCache:
 
         Args:
             file_path: Absolute path to the audio file.
-            target_lufs: The target LUFS the measurement was made against.
+            target_lufs: The target ``gain_db`` is worked out for.
 
         Returns:
             A dict with keys ``integrated_lufs``, ``true_peak``, ``lra``,
             ``threshold``, ``gain_db``; or ``None`` on cache miss.
         """
-        try:
-            stat = os.stat(file_path)
-        except OSError:
-            return None
-
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM measurements WHERE file_path = ? AND target_lufs = ?",
-                (file_path, target_lufs),
-            ).fetchone()
-
-        if row is None:
-            return None
-
-        # Invalidate if file changed
-        if row["mtime"] != stat.st_mtime or row["file_size"] != stat.st_size:
-            return None
-
-        return {
-            "integrated_lufs": row["integrated_lufs"],
-            "true_peak": row["true_peak"],
-            "lra": row["lra"],
-            "threshold": row["threshold"],
-            "gain_db": row["gain_db"],
-        }
+        return self.get_batch([file_path], target_lufs).get(file_path)
 
     def put(
         self,
@@ -128,14 +122,14 @@ class MeasurementCache:
     ) -> None:
         """Store a measurement result.
 
-        Overwrites any existing entry for the same ``(file_path, target_lufs)``.
+        Replaces every existing entry for the file.
 
         Args:
             file_path: Absolute path to the audio file.
             target_lufs: The target LUFS the measurement was made against.
             result: Dict containing measurement data. Expected keys:
-                    ``integrated_lufs``, ``gain_db``, and optionally
-                    ``true_peak``, ``lra``, ``threshold``.
+                    ``integrated_lufs`` and optionally ``true_peak``,
+                    ``lra``, ``threshold`` (the gain is worked out on read).
         """
         try:
             stat = os.stat(file_path)
@@ -143,13 +137,13 @@ class MeasurementCache:
             return  # Can't cache if file doesn't exist
 
         with self._connect() as conn:
+            conn.execute("DELETE FROM measurements WHERE file_path = ?", (file_path,))
             conn.execute(
                 """
-                INSERT OR REPLACE INTO measurements
+                INSERT INTO measurements
                     (file_path, target_lufs, mtime, file_size,
-                     integrated_lufs, true_peak, lra, threshold,
-                     gain_db, measured_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     integrated_lufs, true_peak, lra, threshold, measured_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     file_path,
@@ -160,7 +154,6 @@ class MeasurementCache:
                     result.get("true_peak"),
                     result.get("lra"),
                     result.get("threshold"),
-                    result.get("gain_db"),
                     datetime.now().isoformat(),
                 ),
             )
@@ -173,7 +166,7 @@ class MeasurementCache:
 
         Args:
             file_paths: List of absolute file paths.
-            target_lufs: The target LUFS.
+            target_lufs: The target ``gain_db`` is worked out for.
 
         Returns:
             Dict mapping file_path → result dict for cache hits only.
@@ -189,28 +182,22 @@ class MeasurementCache:
                 chunk = file_paths[start : start + _LOOKUP_CHUNK]
                 placeholders = ",".join("?" * len(chunk))
                 rows += conn.execute(
-                    f"SELECT file_path, mtime, file_size, "
-                    f"integrated_lufs, true_peak, lra, threshold, gain_db "
-                    f"FROM measurements "
-                    f"WHERE file_path IN ({placeholders}) AND target_lufs = ?",
-                    [*chunk, target_lufs],
+                    f"SELECT {_COLUMNS} FROM measurements "
+                    f"WHERE file_path IN ({placeholders}) ORDER BY measured_at",
+                    chunk,
                 ).fetchall()
 
-        for row in rows:
+        stats: dict[str, os.stat_result | None] = {}
+        for row in rows:  # oldest first, so a file's newest valid row wins
             fp = row["file_path"]
-            try:
-                stat = os.stat(fp)
-            except OSError:
-                continue
-            if row["mtime"] != stat.st_mtime or row["file_size"] != stat.st_size:
-                continue
-            hits[fp] = {
-                "integrated_lufs": row["integrated_lufs"],
-                "true_peak": row["true_peak"],
-                "lra": row["lra"],
-                "threshold": row["threshold"],
-                "gain_db": row["gain_db"],
-            }
+            if fp not in stats:
+                try:
+                    stats[fp] = os.stat(fp)
+                except OSError:
+                    stats[fp] = None
+            stat = stats[fp]
+            if stat and row["mtime"] == stat.st_mtime and row["file_size"] == stat.st_size:
+                hits[fp] = _hit(row, target_lufs)
 
         return hits
 

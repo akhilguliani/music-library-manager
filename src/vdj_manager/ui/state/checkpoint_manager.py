@@ -1,5 +1,6 @@
 """Checkpoint manager for saving and loading task state."""
 
+import os
 import uuid
 from collections.abc import Iterator
 from datetime import datetime
@@ -89,8 +90,11 @@ class CheckpointManager:
         if update_timestamp:
             state.updated_at = datetime.now()
 
+        # Temp file + replace: quitting mid-write must not cost the checkpoint
         checkpoint_path = self._get_checkpoint_path(state.task_id)
-        checkpoint_path.write_text(state.to_json(), encoding="utf-8")
+        partial = checkpoint_path.with_name(checkpoint_path.name + ".tmp")
+        partial.write_text(state.to_json(), encoding="utf-8")
+        os.replace(partial, checkpoint_path)
 
         return checkpoint_path
 

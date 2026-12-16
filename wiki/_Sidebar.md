@@ -9,6 +9,7 @@
 * [Desktop Application](Desktop-Application)
 * [Database Operations](Database-Operations)
 * [File Management](File-Management)
+* [Adding New Music](Adding-New-Music)
 * [Audio Analysis](Audio-Analysis)
 * [Loudness Normalization](Loudness-Normalization)
 * [Serato Export](Serato-Export)

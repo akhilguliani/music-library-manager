@@ -304,14 +304,19 @@ class ProgressWidget(QWidget):
         self.set_status("Cancelling...")
         self.cancel_requested.emit()
 
-    def connect_worker(self, worker: Any) -> None:
-        """Show a PausableWorker's progress, results and run messages, and
-        send Pause/Resume/Cancel to it (and only it: the buttons follow the
-        latest worker, not every worker ever connected)."""
+    def follow(self, worker: Any) -> None:
+        """Show a worker's progress and status, and send Pause/Resume/Cancel
+        to it. The buttons are connected once and follow the latest worker:
+        a connection per run would outlive its worker and pile up."""
         self._worker = worker
         worker.progress.connect(self.update_progress)
-        worker.result_ready.connect(self.add_result)
         worker.status_changed.connect(self.on_status_changed)
+
+    def connect_worker(self, worker: Any) -> None:
+        """``follow`` a PausableWorker, and show its results, run messages
+        and completion here as well."""
+        self.follow(worker)
+        worker.result_ready.connect(self.add_result)
         worker.finished_work.connect(self.on_finished)
         worker.notice.connect(self.set_status)
 

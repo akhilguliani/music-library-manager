@@ -245,3 +245,63 @@ def load_mik_records(
             continue  # corrupt row: treated as not read yet
         out[path] = combine(tags if isinstance(tags, dict) else {}, collection.get(path_key(path)))
     return out
+
+
+def mik_bpms(cache, local_paths: list[str]) -> dict[str, float]:
+    """Mixed In Key's whole-track BPM per local path, for tracks whose tags
+    are cached (``analyze mik``). Stands in where VirtualDJ has not scanned a
+    track yet, so new music does not depend on a VirtualDJ batch analysis."""
+    if not local_paths:
+        return {}
+    records = load_mik_records(cache, local_paths)
+    return {path: float(rec["bpm"]) for path, rec in records.items() if rec and rec.get("bpm")}
+
+
+def mik_lufs(local_paths: list[str], mik_dir: Path = MIK_DIR) -> dict[str, float]:
+    """Mixed In Key 11's integrated loudness (LUFS) per local path, straight
+    from its collection. Agrees with ffmpeg's loudnorm to 0.1 dB (6,500
+    tracks, 2026-12-16); tracks analysed by MIK 10 only have none."""
+    wanted = {path_key(path): path for path in local_paths}
+    out: dict[str, float] = {}
+    for name in MIK_COLLECTIONS:
+        db_file = mik_dir / name
+        if not wanted or not db_file.exists():
+            continue
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro&immutable=1", uri=True)
+        try:
+            if "ZVOLUMELUFS" not in {row[1] for row in conn.execute("PRAGMA table_info(ZSONG)")}:
+                continue
+            # 0.0 = not measured
+            for bookmark, lufs in conn.execute(
+                "SELECT ZBOOKMARKDATA, ZVOLUMELUFS FROM ZSONG "
+                "WHERE ZVOLUMELUFS != 0 AND ZBOOKMARKDATA IS NOT NULL"
+            ):
+                path = wanted.get(path_key(bookmark_path(bookmark) or ""))
+                if path:
+                    out[path] = round(lufs, 2)
+        finally:
+            conn.close()
+    return out
+
+
+def _camelot(key: str) -> str | None:
+    return (normalize_key(key) or {}).get("camelot")
+
+
+def plan_keys(
+    tracks: list[tuple[Any, str]],
+    records: dict[str, dict[str, Any] | None],
+    overwrite: bool = False,
+) -> list[tuple[str, str | None, str]]:
+    """``[(database path, current Key, MIK key)]`` for tracks whose database
+    Key is empty (or, with ``overwrite``, differs from MIK's). Keys are in the
+    notation VirtualDJ shows (``Am``, ``Eb``)."""
+    changes = []
+    for song, local in tracks:
+        key = ((records.get(local) or {}).get("key") or {}).get("standard")
+        current = (song.tags.key or None) if song.tags else None
+        if not key or current == key:
+            continue
+        if not current or (overwrite and _camelot(current) != _camelot(key)):
+            changes.append((song.file_path, current, key))
+    return changes

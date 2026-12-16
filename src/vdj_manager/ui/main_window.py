@@ -149,6 +149,7 @@ class MainWindow(QMainWindow):
         """Create the workflow dashboard tab."""
         self.workflow_panel = WorkflowPanel()
         self.workflow_panel.database_changed.connect(self._on_workflow_database_changed)
+        self.normalization_panel.levels_applied.connect(self._on_levels_applied)
 
     def _create_labeling_tab(self) -> None:
         """Create the labeling tab (answers fine-tune the models)."""
@@ -507,6 +508,14 @@ class MainWindow(QMainWindow):
             return
         self._database.update_song_pois(file_path, cue_list)
         self._schedule_save()
+
+    @Slot(int)
+    def _on_levels_applied(self, count: int) -> None:
+        """Show the corrected levels in the track browser."""
+        if not self._database:
+            return
+        self.database_panel.refresh_tracks(list(self._database.iter_songs()))
+        self.statusBar().showMessage(f"Corrected VirtualDJ's level for {count} tracks")
 
     @Slot()
     def _on_workflow_database_changed(self) -> None:

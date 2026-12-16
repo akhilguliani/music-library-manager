@@ -7,13 +7,12 @@ waits while macOS reports thermal pressure.
 """
 
 import logging
-import multiprocessing
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Signal
 
-from vdj_manager.analysis.batch_runner import Item, RunGuards, run_tracks
+from vdj_manager.analysis.batch_runner import Item, RunGuards, cpu_workers, run_tracks
 from vdj_manager.config import DEFAULT_LUFS_TARGET
 from vdj_manager.files.validator import music_volume
 from vdj_manager.normalize.measurement_cache import MeasurementCache
@@ -100,7 +99,7 @@ class _LoudnessWorker(PausableWorker):
         super().__init__(task_state, batch_size=batch_size, parent=parent)
         self.target_lufs = target_lufs
         self.checkpoint_manager = checkpoint_manager or CheckpointManager()
-        self.max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
+        self.max_workers = max_workers or cpu_workers()
         self._cache_db_path: str | None = (
             str(measurement_cache.db_path) if measurement_cache else None
         )
@@ -223,15 +222,13 @@ class NormalizationWorker(_LoudnessWorker):
 
 
 class ApplyNormalizationWorker(_LoudnessWorker):
-    """Applies normalization.
+    """The run behind "Apply Normalization".
 
-    - Non-destructive: measurements (from the cache where possible) for the
-      VDJ Volume update; audio files are not touched.
+    - Non-destructive: measures every file (from the cache where possible).
+      The panel turns the measurements into VirtualDJ level corrections
+      afterwards (``normalize.vdj_level``); audio files are not touched.
     - Destructive: rewrites each audio file with the loudnorm filter.
     """
-
-    DONE_WORD = "applied"
-    DONE_ALL = "Successfully applied normalization to {count} tracks"
 
     def __init__(
         self,
@@ -262,6 +259,9 @@ class ApplyNormalizationWorker(_LoudnessWorker):
         )
         self.destructive = destructive
         self.backup = backup
+        if destructive:
+            self.DONE_WORD = "rewritten"
+            self.DONE_ALL = "Rewrote {count} audio files"
 
     def _job(self) -> Any:
         return _normalize_job if self.destructive else _measure_job

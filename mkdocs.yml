@@ -61,6 +61,7 @@ nav:
     - Database Operations: user-guide/database.md
     - File Management: user-guide/files.md
     - Audio Analysis: user-guide/analysis.md
+    - Adding New Music: user-guide/new-music.md
     - Normalization: user-guide/normalization.md
     - Serato Export: user-guide/serato-export.md
     - Player: user-guide/player.md

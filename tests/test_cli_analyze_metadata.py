@@ -70,3 +70,36 @@ def test_run_summarises_and_reports(library, tmp_path):
     assert rows["D:/Main/a.mp3"]["identity"]["method"] == "file_isrc"
     assert rows["D:/NewMusic/a.mp3"]["identity"]["method"] == "error"
     db.save.assert_not_called()
+
+
+def test_failed_lookup_is_logged_and_stays_an_error_in_the_report(library, tmp_path, caplog):
+    """The error text was discarded and the report showed the older cached entry."""
+    from vdj_manager.analysis.analysis_cache import AnalysisCache
+    from vdj_manager.metadata.resolver import METADATA_ANALYSIS_TYPE
+
+    root, _ = library
+    local = str(root / "NewMusic" / "a.mp3")
+    old = {"identity": {"method": "none"}, "sources": {"lastfm": {"status": "ok"}}}
+    AnalysisCache(db_path=tmp_path / "c.db").put(local, METADATA_ANALYSIS_TYPE, json.dumps(old))
+
+    def fake_resolve(song, local, cache, clients, force=False, skip=frozenset()):
+        if "Main" in local:
+            return {"identity": {"method": "file_isrc"}, "sources": {}}
+        raise RuntimeError("boom")
+
+    report = tmp_path / "meta.json"
+    with (
+        patch("vdj_manager.metadata.resolver.resolve_and_cache", side_effect=fake_resolve),
+        caplog.at_level("WARNING", logger="vdj_manager.cli"),
+    ):
+        result = CliRunner().invoke(
+            cli_module.cli, ["analyze", "metadata", "--workers", "1", "--report", str(report)]
+        )
+    assert result.exit_code == 0, result.output
+    assert "1 lookups failed" in result.output and "RuntimeError: boom" in result.output
+    assert any("metadata lookup failed" in r.message for r in caplog.records)
+    rows = {r["db_path"]: r for r in json.loads(report.read_text())["results"]}
+    failed = rows["D:/NewMusic/a.mp3"]
+    assert failed["identity"] == {"method": "error", "error": "RuntimeError: boom"}
+    assert failed["cached_identity"] == {"method": "none"}
+    assert failed["sources"] == old["sources"]

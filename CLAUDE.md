@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1647 tests)
+pytest tests/ -v                    # Run all tests (1714 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -78,7 +78,7 @@ vdj_manager/
 │   ├── http.py         # JsonClient (429/5xx backoff, Retry-After) + shared RateLimiter per service
 │   └── resolver.py     # resolve_identity → enrich → resolve_and_cache (per-source freshness)
 ├── normalize/          # LUFS loudness normalization via ffmpeg
-├── export/             # Serato format conversion; vdj_folders.py = Phase 5 VDJ filter-folder export; play_paths.py = ordered static lists
+├── export/             # Serato format conversion; vdj_folders.py = Phase 5 VDJ filter-folder export; play_paths.py = ordered static lists; artist_lists.py = curated artist playlists; split_lists.py = a group of tracks divided by mood or genre
 ├── player/             # Audio playback (API-ready architecture)
 │   ├── engine.py       # PlaybackEngine (pure Python, no Qt) - VLC control, queue, history
 │   ├── bridge.py       # PlaybackBridge (Qt Signal adapter for engine callbacks)
@@ -147,9 +147,10 @@ vdj_manager/
 - `candidate`/`none`/`retry` identities are re-resolved on the next run; a failing source marks `retry` without sinking the track
 - Unconfirmed candidates never leak their names into Last.fm lookups; unconfirmed DJ-artist tracks skip Last.fm
 - ReccoBeats accepts ISRCs directly (no key) and returns many re-releases per ISRC → aggregate by median
-- MusicBrainz returns 503 when overloaded even for single requests; that is server-side, not our rate limit
+- MusicBrainz returns 503 when overloaded even for single requests; that is server-side, not our rate limit; a 503 while fetching the ISRC of an AcoustID/file-MBID match returns `retry` (`_retry_later`), never an identity without its ISRC
 - `analyze metadata` resolves identities with `skip={"reccobeats"}`, then `fill_reccobeats()` batches 40 ISRCs per request; `_up_to_date()` returns cached entries without reading tags when identity is confirmed and applicable sources are fresh
 - `MusicBrainzClient.recording()` is memoised per client (identity and enrichment share the fetch); Sonovault is enabled only via `METADATA_CONFIG["use_sonovault"]` in `MetadataClients.from_config`
+- `enrich()` carries over the previous record of any source without a client this run (`--sources` without lastfm must not drop cached Last.fm tags; it did on 2026-12-14); a failed track is logged with its traceback, stays `error` in the report (`cached_identity` = the older entry) and the summary lists the top reasons
 - API keys: `config.API_KEY_SOURCES` / `get_api_key(service)` (env var, then ~/.vdj_manager file)
 
 **Dance Tags / Tag History (Phase 3):**
@@ -199,12 +200,29 @@ vdj_manager/
 - `export folders` writes filter folders (`<FilterFolder filter="exists = 1 and user 2 contains &quot;#tag&quot;" scope="database" />`) under `VDJ_FOLDERS_ROOT`; field is spelled `user 2` (verified in VDJ; `user2` matches nothing)
 - VDJ's own format: CRLF, container = `Name.vdjfolder` (`<VirtualFolder />`) + `Name.subfolders/`, display order from an `order` file (names, CRLF)
 - Play Paths: `FolderNode.songs` = static list (`render_list`: `<VirtualFolder>` + tab-indented `<song path=... idx=.../>`, CRLF, `'`→`&apos;`, VDJ's native format); `play_paths.order_path` climbs energy levels, greedy felt-BPM + Camelot within a level (`PLAY_PATH_WEIGHTS`); `play_paths_tree()` is separate from the data-free `build_tree()`; built from database fields only (no feature cache); empty until style tags are applied
+- `export artist-lists` (`export/artist_lists.py`): static lists by artist from `config.ARTIST_LISTS` (first matching list wins; whole-name match on `fold()`ed artist credit with optional hyphen/apostrophe/space inside a name (`_name_pattern`), file name when untagged, `in_title` for remixes; optional `genres`/`folders`), copies (same artist + title via `query_from_song`) reduced to the most-played, ordered with `order_path`, own root `ARTIST_LISTS_ROOT` with its own manifest; shares `_folders_dir`/`_export_tree` with `export folders`
+- `export split-lists` (`export/split_lists.py`): one root per `config.SPLIT_LISTS` entry (`R&B by Mood`, `Zouk by Genre`); `select` (genre/folder regex, hashtags, `not_folders`) picks the tracks, `lists` divide them by hashtag (`every`: a track joins every list it fits) or by Genre regex (first list wins; `title` regex only where the Genre says nothing, `_NO_GENRE`), `rest` takes what fits none; select and lists are the same `_Rule`; hashtags via `elements.user2_words`; lists built by `artist_lists.ordered_list` (copies dropped, `order_path`); `cli._export_trees` plans every root first, backs up Folders once, then writes (`_export_tree` = one root)
+- Static lists hold the readable local path (`PathTrack.path`), not the `D:/` database path
 - Manifest `.vdj_manager.json` in the root's subfolders = files we own; root without manifest refused; user files never touched; Folders backed up (`folders_<db>_<stamp>`)
+
+**VirtualDJ level (`normalize apply`):**
+- `Scan/@Volume` is the track's measured level (linear; louder track = larger value; level 1.0 is about -11.5 LUFS, correlation with LUFS 0.93 over 15,000 tracks), never a gain to apply; `Infos/@Gain` is the DJ's hand-set gain
+- `normalize/vdj_level.py`: `reference_lufs()` derives the LUFS of level 1.0 from the database (median, `VDJ_LEVEL` fallback), `plan_levels()` fills missing levels and corrects those beyond `tolerance_db`; unscanned tracks (no `Scan`), hand-gained tracks and impossible readings are kept
+- A level is written only when a second reading agrees within `VDJ_LEVEL["agree_db"]`: `plan_levels()` then `confirm_levels(plan, second_readings(paths of the would-be changes))`; `second_opinion()` = Mixed In Key 11's `ZSONG.ZVOLUMELUFS` (`mik_data.mik_lufs`, its own small query; 0.0 = not measured; matches ffmpeg to 0.1 dB) else features:v2 `loudness_integrated` + `sampled_offset_db`; ffmpeg read two damaged files 8-9 dB too loud
+- `settle_doubtful(plan)` gives disagreeing tracks a third reading, `full_file_lufs()` (libsndfile decode, `audio_features.stereo_integrated_loudness`, matches ffmpeg to 0.2 dB): features:v2 loudness is a mono mix and reads wide-stereo recordings (classical, piano) 1-5 dB low, so it wrongly disputed 24 good measurements; damaged files stay doubtful. `checked_plan()` is the whole sequence (plan, confirm, settle) and `write_levels(db, plan)` the write: the CLI and the GUI both call them, the GUI through `run_off_thread`
+- `normalize/loudness.run_ffmpeg()` is the one ffmpeg call (undecodable tag bytes replaced); `_parse_ffmpeg_json` takes the last JSON block (ffmpeg echoes tag values first and some contain `{`); non-finite or positive LUFS is not a reading (`vdj_level.valid_lufs`)
+- `cli._prepare_write_or_exit(db, label)` = `prepare_write` + exit while VirtualDJ runs (import-mik, normalize apply)
+- GUI: `NormalizationPanel._audio_tracks()` resolves `D:/` with `media_path()` (the worker gets local files); non-destructive Apply = measuring run, then `_apply_levels()` (`checked_plan` over `_apply_tracks`, resolved once on the Apply click, tracks without a `skip_reason`, confirm dialog, `ready_to_write`/`save_database`, `levels_applied` signal); destructive uses `_get_audio_paths(on_disk_only=True)` and never follows `D:/` to the drive
+- `MeasurementCache` is target-agnostic: one measurement per file serves any target (`gain_db` computed on read; `put` deletes the file's other rows; the `target_lufs` column/key is legacy, newest valid row wins)
+- Adding new music is a documented routine: `docs/user-guide/new-music.md` (VirtualDJ scan first, then Mixed In Key, cache steps, tagging with `style --untagged`, level check, exports)
+- `normalize measure` / `apply` use `choose_tracks` (so `D:/` works) and `cli._measure_loudness` (MeasurementCache first, `measure_batch_parallel(cache_db_path=...)` for the rest: resumable); `apply` previews by default and writes through `prepare_write`; `--destructive` is the only path that touches audio
 
 **Mixed In Key data:**
 - `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)
 - `read_mik_tags()` is the single MIK tag reader (skips GEOB/APIC/PRIV, so WAV/AIFF work); `MixedInKeyReader` is a thin wrapper kept for `import-mik` and the GUI worker
 - `files/tag_io.open_tags()` / `frame_text()` are the shared tag-opening helpers (MP3 falls back to ID3 when mutagen can't parse the stream)
+- `analyze import-mik` = `mik_data.plan_keys()` over cached MIK records: fills empty `Tags/@Key` (standard notation, `--overwrite` replaces differing keys, `--folder` scopes), never energy; preview by default, `prepare_write` on `--apply` (the old version skipped every `D:/` path and wrote without the guard)
+- `mik_data.mik_bpms(cache, paths)`: MIK's whole-track BPM stands in where VirtualDJ has no `Scan` BPM yet (`cli._mik_bpms`: `analyze features` felt tempo, Play Paths and artist-list order via `PathTrack.from_song(..., bpm)`); VirtualDJ's BPM wins when present; needs `analyze mik` first
 - Precedence for later phases: MIK key/mode/energy win over the audio estimates in features:v2
 - `AnalysisCache.put_batch()` for bulk writes (one transaction)
 - While a full `analyze features` run is going, swap fills up and the single-process test suite can abort at random points; run tests in chunks or after the run
@@ -228,13 +246,15 @@ vdj_manager/
 - `PausableAnalysisWorker` for analysis workers with pause/resume/cancel and ProcessPoolExecutor batching
 - `SimpleWorker` for quick operations (backup, clean)
 - Analysis workers stream results via `result_ready = Signal(dict)` for real-time GUI updates
-- Analysis panel uses `ProgressWidget` for pause/resume/cancel controls on all 3 sub-tabs; `ProgressWidget.connect_worker()` routes its buttons to the latest worker only and shows the worker's `notice` messages
-- Analysis and Workflow panels start every worker through `_launch(kind, ...)` and share `ui/widgets/analysis_run.AnalysisRunMixin` (`_route_controls` connects pause/resume/cancel once and routes them to the current worker, never connect them per run; `_apply_result_to_db`; `_save_if_needed`, so tests patch `analysis_run.save_database`)
+- Every panel's pause/resume/cancel goes through `ProgressWidget.follow(worker)`: the buttons are connected once in the widget and reach the latest worker only (never connect them per run); `connect_worker()` = `follow()` + results log, completion and `notice` messages (Normalization)
+- Analysis and Workflow panels start every worker through `_launch(kind, ...)` and share `ui/widgets/analysis_run.AnalysisRunMixin` (`_apply_result_to_db`; `_save_if_needed`, so tests patch `analysis_run.save_database`)
 - `TagEditor` never touches the database: it emits `tags_edited(path, updates, done_text)`, `DatabasePanel._on_tags_edited` writes and reports, and `_refresh_single_track` hands the stored song back with `set_stored()` (typed fields untouched)
 - Mood analysis: model selector (MTG-Jamendo 56-class CNN or heuristic), threshold, max tags controls
 - Online mood enrichment: Last.fm → MusicBrainz → local model fallback chain
 - `MoodBackend` protocol allows pluggable model backends (MTG-Jamendo, heuristic, future Music2Emo)
-- Checkpoint system saves state at batch boundaries for task recovery
+- Checkpoint system saves state at batch boundaries for task recovery (the start-up resume dialog reads them); `CheckpointManager.save` writes a temp file and replaces, compact JSON
+- Results tables (`results_table._follow_new_rows`): content-sized columns measure visible rows only and the scroll to the newest row is one timer per burst; a per-row `scrollToBottom` with Qt's defaults made 10,000 rows cost 110 s
+- `batch_runner.cpu_workers()` is the default worker count (cores - 1) everywhere; `tensorflow_workers()` for TF jobs
 - All destructive operations auto-backup the database first
 - Qt signals require event loop pumping in tests: `QCoreApplication.processEvents()`
 - Colours live in `ui/theme.py` only (`ThemeColors`; `status_qcolor()` for table cells, `readable_on()` for text on a coloured fill); `tests/test_theme.py::TestContrast` enforces 4.5:1 for text/status colours and 3:1 for the focus outline, so check `contrast_ratio()` before changing a colour

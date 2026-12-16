@@ -6,7 +6,6 @@ from PySide6.QtWidgets import QWidget
 
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.ui.saving import save_database
-from vdj_manager.ui.widgets.progress_widget import ProgressWidget
 
 
 class AnalysisRunMixin:
@@ -14,22 +13,6 @@ class AnalysisRunMixin:
 
     _database: VDJDatabase | None
     _unsaved_count: int
-
-    def _route_controls(self, kind: str, progress: ProgressWidget) -> None:
-        """Send a progress widget's pause/resume/cancel to the worker the
-        operation is running at that moment. Connect once, not per run: a
-        connection to the worker itself outlives it and piles up."""
-        for signal, action in (
-            (progress.pause_requested, "pause"),
-            (progress.resume_requested, "resume"),
-            (progress.cancel_requested, "cancel"),
-        ):
-            signal.connect(lambda k=kind, a=action: self._control(k, a))
-
-    def _control(self, kind: str, action: str) -> None:
-        worker = getattr(self, f"_{kind}_worker")
-        if worker is not None:
-            getattr(worker, action)()
 
     def _apply_result_to_db(self, result: dict) -> None:
         """Apply a worker result's tag updates to the database.

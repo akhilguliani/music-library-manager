@@ -265,3 +265,37 @@ class TestResultsTableExportCsv:
         count = table.export_to_csv(csv_path)
         assert count == 0
         Path(csv_path).unlink()
+
+
+class TestManyRows:
+    """Adding a row must not get slower as the table fills: with Qt's
+    defaults 10,000 results cost two minutes of main-thread time."""
+
+    @pytest.fixture(params=["loudness", "configurable"])
+    def table_and_add(self, qapp, request):
+        if request.param == "loudness":
+            widget = ResultsTable()
+            return widget, lambda i: widget.add_result(f"/music/{i}.mp3", {"current_lufs": -9.0})
+        widget = ConfigurableResultsTable(
+            columns=[{"name": "Track", "key": "file_path"}, {"name": "Status", "key": "status"}]
+        )
+        return widget, lambda i: widget.add_result({"file_path": f"/m/{i}.mp3", "status": "ok"})
+
+    def test_columns_are_sized_from_the_visible_rows_only(self, table_and_add):
+        widget, _add = table_and_add
+        assert widget.table.horizontalHeader().resizeContentsPrecision() == 0
+
+    def test_scrolls_to_the_newest_row_once_per_burst(self, qapp, table_and_add):
+        widget, add = table_and_add
+        widget.resize(400, 200)
+        widget.show()
+        scrolls = []
+        widget._scroll.timeout.connect(lambda: scrolls.append(1))
+
+        for i in range(200):
+            add(i)
+        assert scrolls == []  # nothing per row
+        qapp.processEvents()
+
+        bar = widget.table.verticalScrollBar()
+        assert len(scrolls) == 1 and bar.maximum() > 0 and bar.value() == bar.maximum()

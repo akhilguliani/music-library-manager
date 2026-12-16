@@ -36,7 +36,8 @@ class PathTrack:
     energy: int | None
 
     @classmethod
-    def from_song(cls, song: Song, local_path: str) -> PathTrack:
+    def from_song(cls, song: Song, local_path: str, bpm: float | None = None) -> PathTrack:
+        """``bpm`` (e.g. Mixed In Key's) is used when VirtualDJ has no BPM yet."""
         key = normalize_key(song.tags.key if song.tags else None)
         camelot = None
         if key:
@@ -47,7 +48,7 @@ class PathTrack:
             title=(song.tags.title or "") if song.tags else "",
             artist=(song.tags.author or "") if song.tags else "",
             length=(song.infos.song_length or 0.0) if song.infos else 0.0,
-            bpm=estimate_felt_tempo(None, song.actual_bpm)[0],
+            bpm=estimate_felt_tempo(None, song.actual_bpm or bpm)[0],
             camelot=camelot,
             energy=song.energy,
         )

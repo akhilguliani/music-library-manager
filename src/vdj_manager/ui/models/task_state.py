@@ -74,6 +74,10 @@ class TaskState:
     created_at: datetime = field(default_factory=datetime.now)
     updated_at: datetime = field(default_factory=datetime.now)
 
+    # Lookup beside completed_paths (a list in the checkpoint file); rebuilt
+    # whenever the list was changed from outside
+    _completed: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+
     @property
     def processed_count(self) -> int:
         """Number of items processed (completed + failed)."""
@@ -109,9 +113,11 @@ class TaskState:
             path: File path that was processed.
             result: Optional result data to store.
         """
-        if path in self.pending_paths:
-            self.pending_paths.remove(path)
-        if path not in self.completed_paths:
+        self._no_longer_pending(path)
+        if len(self._completed) != len(self.completed_paths):
+            self._completed = set(self.completed_paths)
+        if path not in self._completed:
+            self._completed.add(path)
             self.completed_paths.append(path)
         if result is not None:
             self.results.append(result)
@@ -124,10 +130,15 @@ class TaskState:
             path: File path that failed.
             error: Error message describing the failure.
         """
-        if path in self.pending_paths:
-            self.pending_paths.remove(path)
+        self._no_longer_pending(path)
         self.failed_paths[path] = error
         self.updated_at = datetime.now()
+
+    def _no_longer_pending(self, path: str) -> None:
+        try:
+            self.pending_paths.remove(path)
+        except ValueError:
+            pass
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization.
@@ -179,7 +190,8 @@ class TaskState:
         Returns:
             JSON string representation.
         """
-        return json.dumps(self.to_dict(), indent=2)
+        # Compact: a checkpoint is rewritten whole every few files
+        return json.dumps(self.to_dict(), separators=(",", ":"))
 
     @classmethod
     def from_json(cls, json_str: str) -> "TaskState":

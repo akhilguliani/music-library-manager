@@ -60,3 +60,98 @@ def test_rerun_uses_cache_and_force_rereads(setup):
     assert reader.call_count == 3
     CliRunner().invoke(cli_module.cli, ["analyze", "mik", "--force"])
     assert reader.call_count == 6
+
+
+def test_cache_is_asked_once_not_once_per_track(setup):
+    """The check ran inside the loop: 15,000 tracks meant 15,000 full cache
+    queries, each stat-ing every file (2026-12-15: 14 minutes, not finished)."""
+    with patch.object(AnalysisCache, "get_batch", autospec=True, return_value={}) as get_batch:
+        result = CliRunner().invoke(cli_module.cli, ["analyze", "mik"])
+    assert result.exit_code == 0, result.output
+    tag_queries = [c for c in get_batch.call_args_list if c.args[2] == MIK_TAGS_ANALYSIS_TYPE]
+    assert len(tag_queries) <= 2  # which to read, then the records to report
+
+
+# -- import-mik: MIK key -> database Key ------------------------------------------
+
+
+def _keyed(path, key=None):
+    from vdj_manager.core.models import Tags
+
+    return Song(FilePath=path, tags=Tags(Key=key), infos=Infos(SongLength=200))
+
+
+def test_plan_keys_fills_empty_and_only_replaces_on_request():
+    from vdj_manager.analysis.mik_data import normalize_key, plan_keys
+
+    tracks = [
+        (_keyed("D:/a.mp3"), "/l/a.mp3"),
+        (_keyed("D:/b.mp3", "Am"), "/l/b.mp3"),  # differs from MIK
+        (_keyed("D:/c.mp3", "Eb"), "/l/c.mp3"),  # same key, other spelling
+        (_keyed("D:/d.mp3"), "/l/d.mp3"),  # no MIK data
+    ]
+    eb = normalize_key("5B")
+    records = {
+        "/l/a.mp3": {"key": eb},
+        "/l/b.mp3": {"key": eb},
+        "/l/c.mp3": {"key": eb},
+        "/l/d.mp3": None,
+    }
+    assert eb["standard"] == "D#"
+    assert plan_keys(tracks, records) == [("D:/a.mp3", None, "D#")]
+    assert plan_keys(tracks, records, overwrite=True) == [
+        ("D:/a.mp3", None, "D#"),
+        ("D:/b.mp3", "Am", "D#"),
+    ]
+
+
+@pytest.fixture
+def keys_setup(setup):
+    db, tmp_path, cache_path, reader = setup
+    db.db_path = tmp_path / "database.xml"
+    with (
+        patch("vdj_manager.config.BACKUP_DIR", tmp_path / "backups"),
+        patch("vdj_manager.core.database.prepare_write") as prepare,
+    ):
+        CliRunner().invoke(cli_module.cli, ["analyze", "mik"])  # a: key Am (tags), b: 11B
+        yield db, prepare
+
+
+def test_import_mik_previews_windows_path_tracks_and_writes_nothing(keys_setup):
+    """The old command skipped every D:/ path: 0 tracks on MyNVMe (2026-12-15)."""
+    db, prepare = keys_setup
+    result = CliRunner().invoke(cli_module.cli, ["analyze", "import-mik"])
+    assert result.exit_code == 0, result.output
+    assert "3 tracks, 2 with a Mixed In Key key: fill empty 2, replace 0" in result.output
+    prepare.assert_not_called()
+    db.update_song_tags.assert_not_called()
+    db.save.assert_not_called()
+
+
+def test_import_mik_apply_fills_keys_after_backup(keys_setup):
+    db, prepare = keys_setup
+    result = CliRunner().invoke(cli_module.cli, ["analyze", "import-mik", "--apply"])
+    assert result.exit_code == 0, result.output
+    prepare.assert_called_once()
+    written = {c.args[0]: c.kwargs for c in db.update_song_tags.call_args_list}
+    assert written == {"D:/Main/a.mp3": {"Key": "Am"}, "D:/Main/b.mp3": {"Key": "A"}}
+    db.save.assert_called_once()
+
+
+def test_import_mik_folder_limits_the_tracks(keys_setup):
+    db, _ = keys_setup
+    result = CliRunner().invoke(
+        cli_module.cli, ["analyze", "import-mik", "--apply", "--folder", "D:/Other"]
+    )
+    assert "0 tracks" in result.output
+    db.update_song_tags.assert_not_called()
+
+
+def test_import_mik_refused_while_virtualdj_runs(keys_setup):
+    from vdj_manager.core.database import VirtualDJRunningError
+
+    db, prepare = keys_setup
+    prepare.side_effect = VirtualDJRunningError()
+    result = CliRunner().invoke(cli_module.cli, ["analyze", "import-mik", "--apply"])
+    assert result.exit_code == 1
+    db.save.assert_not_called()
