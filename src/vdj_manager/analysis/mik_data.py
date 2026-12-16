@@ -245,3 +245,13 @@ def load_mik_records(
             continue  # corrupt row: treated as not read yet
         out[path] = combine(tags if isinstance(tags, dict) else {}, collection.get(path_key(path)))
     return out
+
+
+def mik_bpms(cache, local_paths: list[str]) -> dict[str, float]:
+    """Mixed In Key's whole-track BPM per local path, for tracks whose tags
+    are cached (``analyze mik``). Stands in where VirtualDJ has not scanned a
+    track yet, so new music does not depend on a VirtualDJ batch analysis."""
+    if not local_paths:
+        return {}
+    records = load_mik_records(cache, local_paths)
+    return {path: float(rec["bpm"]) for path, rec in records.items() if rec and rec.get("bpm")}

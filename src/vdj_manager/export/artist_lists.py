@@ -100,9 +100,13 @@ def _drop_copies(tracks: list[tuple[Song, str]]) -> list[tuple[Song, str]]:
 
 
 def build_lists(
-    tracks: list[tuple[Song, str]], specs: list[dict] | None = None
+    tracks: list[tuple[Song, str]],
+    specs: list[dict] | None = None,
+    bpms: dict[str, float] | None = None,
 ) -> list[FolderNode]:
-    """One static, ordered list per rule; a track joins the first rule it matches."""
+    """One static, ordered list per rule; a track joins the first rule it
+    matches. ``bpms`` (local path -> BPM) fills in for unscanned tracks."""
+    bpms = bpms or {}
     rules = [ArtistList.from_config(s) for s in (ARTIST_LISTS if specs is None else specs)]
     members: list[list[tuple[Song, str]]] = [[] for _ in rules]
     for song, local in tracks:
@@ -112,7 +116,9 @@ def build_lists(
     return [
         FolderNode(
             rule.name,
-            songs=order_path([PathTrack.from_song(s, loc) for s, loc in _drop_copies(found)]),
+            songs=order_path(
+                [PathTrack.from_song(s, loc, bpms.get(loc)) for s, loc in _drop_copies(found)]
+            ),
         )
         for rule, found in zip(rules, members, strict=True)
     ]

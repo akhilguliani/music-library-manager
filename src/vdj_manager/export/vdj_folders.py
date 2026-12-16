@@ -80,11 +80,17 @@ def _style_nodes() -> list[FolderNode]:
     ]
 
 
-def play_paths_tree(tracks: list[tuple[Song, str]]) -> list[FolderNode]:
+def play_paths_tree(
+    tracks: list[tuple[Song, str]], bpms: dict[str, float] | None = None
+) -> list[FolderNode]:
     """``[Play Paths]`` with, per style, a warm-up → peak list and one per
     element from the tags in the database now; ``[]`` when no track has a
-    style tag."""
-    pool = [(PathTrack.from_song(song, local), user2_words(song)) for song, local in tracks]
+    style tag. ``bpms`` (local path -> BPM) fills in for unscanned tracks."""
+    bpms = bpms or {}
+    pool = [
+        (PathTrack.from_song(song, local, bpms.get(local)), user2_words(song))
+        for song, local in tracks
+    ]
 
     def ordered(name: str, *tags: str) -> FolderNode | None:
         found = [t for t, words in pool if all(f"#{tag}" in words for tag in tags)]

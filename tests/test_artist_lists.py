@@ -201,3 +201,40 @@ def test_cli_apply_refused_while_virtualdj_runs(cli_setup):
         result = _run("--apply")
     assert result.exit_code == 1
     assert list(folders.iterdir()) == []
+
+
+def test_mik_bpm_orders_tracks_virtualdj_has_not_scanned():
+    """New music (2026-12-16): MIK had a BPM, VirtualDJ had not scanned yet."""
+    from vdj_manager.export.play_paths import PathTrack
+
+    song = _song("D:/x/a.mp3", "Tayc", "A")
+    assert PathTrack.from_song(song, "/local/x/a.mp3").bpm is None
+    assert PathTrack.from_song(song, "/local/x/a.mp3", 140.0).bpm == 70.0
+    nodes = build_lists([(song, "/local/x/a.mp3")], SPECS, bpms={"/local/x/a.mp3": 140.0})
+    assert nodes[0].songs[0].bpm == 70.0
+
+
+def test_virtualdj_bpm_wins_over_mik_bpm():
+    from vdj_manager.core.models import Scan
+    from vdj_manager.export.play_paths import PathTrack
+
+    song = _song("D:/x/a.mp3", "Tayc", "A")
+    song.scan = Scan(Bpm=0.6)  # 100 BPM
+    assert PathTrack.from_song(song, "/local/x/a.mp3", 80.0).bpm == 100.0
+
+
+def test_mik_bpms_reads_cached_records(tmp_path):
+    import json
+
+    from vdj_manager.analysis.analysis_cache import AnalysisCache
+    from vdj_manager.analysis.mik_data import MIK_TAGS_ANALYSIS_TYPE, mik_bpms
+
+    files = [tmp_path / n for n in ("a.mp3", "b.mp3", "c.mp3")]
+    for f in files:
+        f.write_bytes(b"x")
+    cache = AnalysisCache(db_path=tmp_path / "c.db")
+    cache.put(str(files[0]), MIK_TAGS_ANALYSIS_TYPE, json.dumps({"key": "8A", "bpm": 92.0}))
+    cache.put(str(files[1]), MIK_TAGS_ANALYSIS_TYPE, json.dumps({"key": "8A"}))
+    with patch("vdj_manager.analysis.mik_data.load_collections", return_value={}):
+        assert mik_bpms(cache, [str(f) for f in files]) == {str(files[0]): 92.0}
+        assert mik_bpms(cache, []) == {}

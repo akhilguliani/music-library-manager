@@ -845,6 +845,8 @@ def analyze_features(
         with_models=with_models,
         force=force,
     )
+    # Mixed In Key's BPM stands in where VirtualDJ has not scanned a track.
+    mik_bpm = _mik_bpms([(by_local[local], local) for local in todo])
     results: list[dict] = []
     started = time.perf_counter()
 
@@ -864,7 +866,7 @@ def analyze_features(
 
         run_tracks(
             job,
-            [(local, (local, by_local[local].actual_bpm)) for local in todo],
+            [(local, (local, by_local[local].actual_bpm or mik_bpm.get(local))) for local in todo],
             workers=max_workers,
             on_result=on_result,
             log=log,
@@ -2712,7 +2714,8 @@ def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | No
     db = _open_db(db_choice)
     songs = list(db.songs.values()) if db else []
     styled = [s for s in songs if any(f"#{st}" in user2_words(s) for st in STYLES)]
-    paths = play_paths_tree(choose_tracks(styled)[0])
+    tracks = choose_tracks(styled)[0]
+    paths = play_paths_tree(tracks, _mik_bpms(tracks))
     tree = build_tree() + paths
     if db and not styled:
         console.print(
@@ -2753,8 +2756,18 @@ def export_artist_lists(
 
     folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
     db = _open_db(db_choice)
-    tree = build_lists(choose_tracks(db.songs.values())[0] if db else [])
+    tracks = choose_tracks(db.songs.values())[0] if db else []
+    tree = build_lists(tracks, bpms=_mik_bpms(tracks))
     _export_tree(db_choice, folders_dir, root or ARTIST_LISTS_ROOT, tree, apply_changes)
+
+
+def _mik_bpms(tracks: list) -> dict[str, float]:
+    """Mixed In Key's BPM for the tracks VirtualDJ has not scanned (cached MIK data only)."""
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.mik_data import mik_bpms
+
+    unscanned = [local for song, local in tracks if not song.actual_bpm]
+    return mik_bpms(AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH), unscanned)
 
 
 def _folders_dir(db_choice: str, folders_dir: Path | None, apply_changes: bool) -> Path:
