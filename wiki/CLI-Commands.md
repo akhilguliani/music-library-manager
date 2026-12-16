@@ -388,16 +388,19 @@ vdj-manager analyze mik [--sample N] [--limit N] [--force] [--workers 4] [--loca
 
 ### `analyze import-mik`
 
-Import existing Mixed In Key tags from audio files.
+Copy Mixed In Key's key into the database Key field, from the data cached by `analyze mik` (run that first). Fills empty Key fields only; `--overwrite` also replaces keys that differ from MIK's. Energy is not touched (`analyze energy-scale` owns it). Works for `D:/` tracks resolved to the local drive. Previews by default; `--apply` refuses while VirtualDJ runs and backs up the database.
 
 ```bash
 vdj-manager analyze import-mik [OPTIONS]
 
 Options:
-  --dry-run     Preview without importing
-  --local       Use local database
-  --mynvme      Use MyNVMe database
+  --apply         Write keys to database.xml (default: preview)
+  --overwrite     Also replace keys that differ from MIK's
+  --folder TEXT   Only tracks under this database folder (repeatable)
+  --local / --mynvme
 ```
+
+New music, in order: VirtualDJ adds the files, Mixed In Key analyses them, then `analyze mik`, `analyze import-mik --apply`, `analyze features`, `analyze energy-scale --apply`, `analyze dance-tags --apply`, `analyze elements --apply`, `analyze style --untagged --apply`, `analyze hashtags --apply`, `export folders --apply`, `export artist-lists --apply`. A VirtualDJ batch analysis is not needed first: MIK's BPM stands in until VirtualDJ scans a track.
 
 ---
 

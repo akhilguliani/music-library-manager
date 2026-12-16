@@ -255,3 +255,26 @@ def mik_bpms(cache, local_paths: list[str]) -> dict[str, float]:
         return {}
     records = load_mik_records(cache, local_paths)
     return {path: float(rec["bpm"]) for path, rec in records.items() if rec and rec.get("bpm")}
+
+
+def _camelot(key: str) -> str | None:
+    return (normalize_key(key) or {}).get("camelot")
+
+
+def plan_keys(
+    tracks: list[tuple[Any, str]],
+    records: dict[str, dict[str, Any] | None],
+    overwrite: bool = False,
+) -> list[tuple[str, str | None, str]]:
+    """``[(database path, current Key, MIK key)]`` for tracks whose database
+    Key is empty (or, with ``overwrite``, differs from MIK's). Keys are in the
+    notation VirtualDJ shows (``Am``, ``Eb``)."""
+    changes = []
+    for song, local in tracks:
+        key = ((records.get(local) or {}).get("key") or {}).get("standard")
+        current = (song.tags.key or None) if song.tags else None
+        if not key or current == key:
+            continue
+        if not current or (overwrite and _camelot(current) != _camelot(key)):
+            changes.append((song.file_path, current, key))
+    return changes

@@ -2301,72 +2301,74 @@ def analyze_genre(
 
 
 @analyze.command("import-mik")
-@click.option("--dry-run", is_flag=True, help="Show what would be imported")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write keys to database.xml")
+@click.option("--overwrite", is_flag=True, help="Also replace keys that differ from MIK's")
+@click.option(
+    "--folder",
+    "folders",
+    multiple=True,
+    help="Only tracks under this database folder, e.g. D:/deezer/Afro Love (repeatable)",
+)
+@click.option("--dry-run", is_flag=True, hidden=True, help="Preview (the default)")
 @click.option("--local", "db_choice", flag_value="local", help="Use local database")
 @click.option(
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
-def analyze_import_mik(dry_run: bool, db_choice: str):
-    """Import existing Mixed In Key tags from audio files."""
+def analyze_import_mik(
+    apply_changes: bool, overwrite: bool, folders: tuple[str, ...], dry_run: bool, db_choice: str
+):
+    """Copy Mixed In Key's key into the database Key field.
+
+    Works from the data cached by `analyze mik` (file tags + MIK collection),
+    so run that first. Fills empty Key fields only; --overwrite also replaces
+    keys that differ. Energy is not touched (see `analyze energy-scale`).
+    Previews by default; --apply refuses while VirtualDJ runs and backs up.
+    """
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.mik_data import load_mik_records, plan_keys
+    from .analysis.track_filter import choose_tracks
+    from .core.database import VirtualDJRunningError, prepare_write
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    tracks = choose_tracks(db.songs.values())[0]
+    if folders:
+        wanted = tuple(f.replace("\\", "/").rstrip("/").lower() + "/" for f in folders)
+        tracks = [
+            (s, loc)
+            for s, loc in tracks
+            if s.file_path.replace("\\", "/").lower().startswith(wanted)
+        ]
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    records = load_mik_records(cache, [local for _, local in tracks])
+    changes = plan_keys(tracks, records, overwrite)
+    with_key = sum(1 for r in records.values() if r and r.get("key"))
+    filled = sum(1 for _, current, _ in changes if not current)
+    console.print(
+        f"{len(tracks)} tracks, {with_key} with a Mixed In Key key: "
+        f"fill empty {filled}, replace {len(changes) - filled}"
+    )
+    if len(records) < len(tracks):
+        console.print(
+            f"[yellow]{len(tracks) - len(records)} tracks have no cached MIK read: "
+            "run `analyze mik` first[/yellow]"
+        )
+    if not apply_changes or dry_run:
+        console.print("[yellow]Preview only - run with --apply to write keys[/yellow]")
+        return
+    if not changes:
+        console.print("[green]✓[/green] Keys already up to date")
+        return
     try:
-        from .analysis.audio_features import MixedInKeyReader
-    except ImportError as e:
-        console.print(f"[red]Missing dependency: {e}[/red]")
-        return
-
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-
-    if not path.exists():
-        console.print(f"[red]Database not found: {path}[/red]")
-        return
-
-    db = get_database(path)
-    reader = MixedInKeyReader()
-
-    # Find tracks to check
-    to_check = []
-    for song in db.songs.values():
-        if song.is_windows_path or song.is_netsearch:
-            continue
-        if not Path(song.file_path).exists():
-            continue
-        to_check.append(song)
-
-    console.print(f"Checking [bold]{len(to_check)}[/bold] tracks for MIK data")
-
-    if dry_run:
-        console.print("[yellow]Dry run - no changes made[/yellow]")
-
-    found = 0
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-    ) as progress:
-        task = progress.add_task("Reading MIK tags...", total=len(to_check))
-
-        for song in to_check:
-            try:
-                mik_data = reader.read_tags(song.file_path)
-                if mik_data.get("energy") or mik_data.get("key"):
-                    found += 1
-                    if not dry_run:
-                        updates = {}
-                        if mik_data.get("energy") and not song.energy:
-                            updates["Grouping"] = str(mik_data["energy"])
-                        if mik_data.get("key"):
-                            updates["Key"] = mik_data["key"]
-                        if updates:
-                            db.update_song_tags(song.file_path, **updates)
-            except Exception as e:
-                logger.warning("Failed to read MIK tags from %s: %s", song.file_path, e)
-            progress.advance(task)
-
-    if not dry_run and found > 0:
-        db.save()
-
-    console.print(f"[green]✓[/green] Found MIK data in {found} tracks")
+        prepare_write(db.db_path, label="pre_mik_keys")
+    except VirtualDJRunningError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+    for db_path, _, key in changes:
+        db.update_song_tags(db_path, Key=key)
+    db.save()
+    console.print(f"[green]✓[/green] Wrote Mixed In Key keys to {len(changes)} tracks")
 
 
 # ============================================================================

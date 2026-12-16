@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1678 tests)
+pytest tests/ -v                    # Run all tests (1684 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -207,6 +207,7 @@ vdj_manager/
 - `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)
 - `read_mik_tags()` is the single MIK tag reader (skips GEOB/APIC/PRIV, so WAV/AIFF work); `MixedInKeyReader` is a thin wrapper kept for `import-mik` and the GUI worker
 - `files/tag_io.open_tags()` / `frame_text()` are the shared tag-opening helpers (MP3 falls back to ID3 when mutagen can't parse the stream)
+- `analyze import-mik` = `mik_data.plan_keys()` over cached MIK records: fills empty `Tags/@Key` (standard notation, `--overwrite` replaces differing keys, `--folder` scopes), never energy; preview by default, `prepare_write` on `--apply` (the old version skipped every `D:/` path and wrote without the guard)
 - `mik_data.mik_bpms(cache, paths)`: MIK's whole-track BPM stands in where VirtualDJ has no `Scan` BPM yet (`cli._mik_bpms`: `analyze features` felt tempo, Play Paths and artist-list order via `PathTrack.from_song(..., bpm)`); VirtualDJ's BPM wins when present; needs `analyze mik` first
 - Precedence for later phases: MIK key/mode/energy win over the audio estimates in features:v2
 - `AnalysisCache.put_batch()` for bulk writes (one transaction)
