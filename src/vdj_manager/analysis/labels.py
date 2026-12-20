@@ -230,4 +230,8 @@ class LabelStore:
         """Follow a database path rename (``files remap``)."""
         with self._connect() as conn:
             conn.execute("UPDATE queue SET file_path = ? WHERE file_path = ?", (new, old))
-            conn.execute("UPDATE answers SET file_path = ? WHERE file_path = ?", (new, old))
+            # An answer already given for ``new`` stays; the old one goes.
+            conn.execute(
+                "UPDATE OR IGNORE answers SET file_path = ? WHERE file_path = ?", (new, old)
+            )
+            conn.execute("DELETE FROM answers WHERE file_path = ?", (old,))

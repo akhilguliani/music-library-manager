@@ -77,6 +77,15 @@ def test_remap_follows_renamed_paths(tmp_path):
     assert store.answers("t") == {"E:/new.mp3": "yes"}
 
 
+def test_remap_onto_a_path_that_already_has_an_answer(tmp_path):
+    store = LabelStore(tmp_path / "l.db")
+    store.create_task(_task(), [QueueItem("D:/old.mp3"), QueueItem("D:/new.flac")])
+    store.answer("t", "D:/old.mp3", "yes")
+    store.answer("t", "D:/new.flac", "no")
+    store.remap_path("D:/old.mp3", "D:/new.flac")
+    assert store.answers("t") == {"D:/new.flac": "no"}
+
+
 def test_default_store_is_isolated_in_tests(tmp_path):
     # conftest redirects LABELS_DB; the real ~/.vdj_manager/labels.db is untouched
     assert str(LabelStore().db_path).startswith(str(tmp_path))

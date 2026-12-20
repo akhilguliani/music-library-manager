@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1722 tests)
+pytest tests/ -v                    # Run all tests (1724 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -219,6 +219,7 @@ vdj_manager/
 
 **Replaced files (`files replaced`):**
 - `files/replaced.py`: `find_replacements(songs, local_path)` pairs an entry whose file is gone with the one entry in the same folder with the same name (`_name`: no track number, no extension, NFC) and length within 2 s; of several candidates only the one in another format counts (a renamed mp3 next to the new flac); `carry_over()` moves User2/Grouping/Rating/Color where the new entry has none, adds play counts, keeps the earlier FirstSeen; the command remaps `TagHistory`/`LabelStore`, removes the old entry, and leaves out offline volumes
+- `TagHistory.remap_path` / `LabelStore.remap_path` merge into a target that already has rows (`UPDATE OR IGNORE` + delete: the target's own owned tag / answer stays); a plain UPDATE hit the UNIQUE key when both entries had been tagged
 - `VDJDatabase.raw_attributes(path, child)` reads XML attributes the models do not carry (`FirstPlay`); `TrackResolver.candidate_path()` = the local path whether or not it exists
 - VirtualDJ re-reading file tags wipes `Grouping` where the file has no grouping tag and resets it to MIK's `Energy N` where it has one (2,763 tracks on 2026-12-20, restored from backup); User2 survives. An energy-scale preview filling thousands of tracks is the sign: restore before tagging
 - Caches are keyed by the local file, so a replaced file needs features, loudness and MIK data again; static lists hold file paths, so re-export after a swap (250 tracks swapped 2026-12-20)
