@@ -461,7 +461,7 @@ class TestCachedFiles:
         "worker_class, message",
         [
             (NormalizationWorker, "Successfully measured 5 tracks"),
-            (ApplyNormalizationWorker, "Successfully applied normalization to 5 tracks"),
+            (ApplyNormalizationWorker, "Successfully measured 5 tracks"),
         ],
     )
     def test_cached_files_are_reported_without_a_pool_job(

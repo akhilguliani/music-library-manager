@@ -98,6 +98,9 @@ class Infos(BaseModel):
     play_count: int | None = Field(default=None, alias="PlayCount")
     bitrate: int | None = Field(default=None, alias="Bitrate", description="Bitrate in kbps")
     cover: str | None = Field(default=None, alias="Cover", description="Cover art path or base64")
+    gain: float | None = Field(
+        default=None, alias="Gain", description="Gain set by hand in VirtualDJ (linear)"
+    )
 
     model_config = {"populate_by_name": True}
 
@@ -107,7 +110,9 @@ class Scan(BaseModel):
 
     bpm: float | None = Field(default=None, alias="Bpm", description="BPM as fraction of 60")
     key: str | None = Field(default=None, alias="Key", description="Detected key")
-    volume: float | None = Field(default=None, alias="Volume", description="Gain adjustment")
+    volume: float | None = Field(
+        default=None, alias="Volume", description="Measured level (linear; louder track = larger)"
+    )
     flag: int | None = Field(default=None, alias="Flag")
 
     model_config = {"populate_by_name": True}

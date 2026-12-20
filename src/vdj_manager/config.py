@@ -347,6 +347,337 @@ VDJ_FOLDER_COMBOS: list[tuple[str, tuple[str, ...]]] = [
     ("Sensual Chill", ("chill", "sensual")),
 ]
 
+# Split lists (export/split_lists.py): `vdj-manager export split-lists`.
+# Each entry selects tracks and divides them into static lists under its own
+# root folder.
+#   select    which tracks: "genre" / "folder" (regex on the lower-case,
+#             accent-free value), "hashtags" (any), "text" (regex on artist,
+#             title and file name), minus "not_folders" and "not_text"
+#   lists     "hashtags" (any of them) or "genre" (regex; first list wins),
+#             with "title" (regex) used where the Genre field says nothing;
+#             also "text", "tempo" ([low, high] felt BPM), "all" (the whole
+#             selection) and "not_genre" (regex; keeps a track out of the list)
+#   every     True = a track joins every list it fits (hashtag splits)
+#   rest      name of the list for tracks that fit none (None = no such list)
+SPLIT_LISTS: list[dict] = [
+    {
+        "root": "R&B by Mood",
+        "select": {
+            "genre": r"r\s*&\s*b|\brnb\b|soul",
+            "folder": r"r&b|rnb",
+            "hashtags": ["#rnb"],
+            "not_folders": ["D:/deezer/Afro-Soul Mix (Apple)"],  # has its own list
+        },
+        "every": True,
+        "rest": "No clear mood",
+        "lists": [
+            {"name": "Sensual", "hashtags": ["#sensual"]},
+            {"name": "Romantic", "hashtags": ["#romantic"]},
+            {"name": "Melancholic", "hashtags": ["#melancholic"]},
+            {"name": "Uplifting", "hashtags": ["#uplifting"]},
+            {"name": "Playful", "hashtags": ["#playful"]},
+            {"name": "Dark", "hashtags": ["#dark"]},
+            {"name": "Dreamy", "hashtags": ["#dreamy"]},
+        ],
+    },
+    {
+        "root": "Zouk by Genre",
+        "select": {"hashtags": ["#zouk"]},
+        "rest": "Other & unknown",
+        "lists": [
+            {
+                "name": "Zouk Remixes",
+                "genre": r"remix|bootleg|edit|zoukable|rmx|cover",
+                "title": r"remix|bootleg|\bedit\b|rmx|zouk version|zouk cover|zoukable",
+            },
+            {"name": "Zouk Originals", "genre": r"zouk|lambada"},
+            {
+                "name": "Kizomba & African",
+                "genre": r"kizomba|cabo|afric|afro|tarraxa|ghetto|semba|kuduro|coupe",
+            },
+            {"name": "R&B & Soul", "genre": r"r\s*&\s*b|rnb|soul|funk"},
+            {"name": "Hip-Hop", "genre": r"hip.?hop|rap|trap"},
+            {
+                "name": "Latin & Brazilian",
+                "genre": r"latin|reggaeton|bachata|salsa|brazil|brasil|mpb|sertanejo|samba"
+                r"|bossa|forr|pagode|axe|tropical",
+            },
+            {
+                "name": "Electronic",
+                "genre": r"electr|house|dance|edm|techno|dubstep|chill|ambient|downtempo"
+                r"|lounge|trance|bass|garage|drum|trip.?hop|breakbeat|disco",
+            },
+            {"name": "Pop", "genre": r"pop"},
+            {
+                "name": "Rock & Alternative",
+                "genre": r"rock|alternativ|indie|metal|punk|folk|country|singer",
+            },
+            {
+                "name": "World & Other styles",
+                "genre": r"world|mundo|monde|ethnic|international|reggae|dancehall|jazz|blues"
+                r"|classical|soundtrack|film|oriental|arab|asian|bollywood|indian|punjabi"
+                r"|instrumental|new age|traditional|gospel|christian|experimental",
+            },
+        ],
+    },
+    {
+        # Seasonal: found by name, since no tag or Genre marks them. Bare
+        # "santa", "snow", "noel" and "holiday" match too many other songs.
+        "root": "Christmas & Nutcracker",
+        "select": {
+            "text": r"christmas|xmas|nutcrack|sugar ?plum|waltz of the flowers|jingle bell"
+            r"|silent night|winter wonderland|rudolph|santa song|so na natal|karacsony"
+            r"|auld lang syne|new year|let it snow|feliz navidad|drummer boy",
+            "folder": r"christmas crystals",
+            # DJ Alexy's pack is in the library twice and as WAV + MP3, with
+            # tags too different for the copy check: keep one of each.
+            "not_text": r"mp3 version",
+            "not_folders": [
+                "D:/All December 2022/Series IV",
+                "D:/All December 2022/Series XIIII/Besame - Chill, Love & Zouk XIIII (Volume 56)/MP3s",
+            ],
+        },
+        "every": True,
+        "rest": None,
+        "lists": [
+            {"name": "All Christmas", "all": True},
+            {"name": "Nutcracker", "text": r"nutcrack|sugar ?plum|waltz of the flowers"},
+            {
+                # Zouk or kizomba by tag or Genre, or anything else with a
+                # zouk-speed beat; ballet recordings are left out.
+                "name": "Zouk social",
+                "hashtags": ["#zouk", "#kizomba"],
+                "genre": r"zouk",
+                "tempo": [60, 98],
+                "not_genre": r"classical|kids",
+            },
+        ],
+    },
+]
+
+# Curated artist playlists (`export artist-lists`): static, ordered lists under
+# their own root folder. A track joins the FIRST list it matches, so order
+# matters. Per list:
+#   artists   names matched as whole names in the artist credit (accents and
+#             case ignored; "P-Square" also finds "P Square" and "PSquare");
+#             an untagged file is matched on its file name
+#   in_title  also look in the title (remixes that name the original artist)
+#   genres    exact Genre values
+#   folders   database folders (as stored, e.g. "D:/deezer/Afro Hits")
+ARTIST_LISTS_ROOT = "French & Afro"
+ARTIST_LISTS: list[dict] = [
+    {
+        "name": "French Afro Love",
+        "in_title": True,
+        "artists": [
+            "Tayc",
+            "Dadju",
+            "Aya Nakamura",
+            "Joé Dwèt Filé",
+            "Ya Levis",
+            "Franglish",
+            "Singuila",
+            "Tiakola",
+            "Imen Es",
+            "Nej",
+            "Monsieur Nov",
+            "Noah Lunsi",
+            "Says'z",
+            "Ronisia",
+            "Keblack",
+            "Vegedream",
+            "Abou Debeing",
+            "Hiro",
+            "Lynda",
+            # French urban pop that sits next to it in a set
+            "GIMS",
+            "Soolking",
+            "Lartiste",
+            "Marwa Loud",
+        ],
+    },
+    {
+        "name": "French RnB & Pop",
+        "artists": [
+            "Zaho",
+            "Kendji",
+            "Vitaa",
+            "Amel Bent",
+            "Slimane",
+            "Indila",
+            "Kenza Farah",
+            "Shy'm",
+            "TAL",
+            "M. Pokora",
+            "Jenifer",
+            "Vianney",
+            "Matt Houston",
+            "Willy William",
+        ],
+    },
+    {
+        "name": "French-Caribbean Zouk & Kizomba",
+        "artists": [
+            "Kaysha",
+            "Nelson Freitas",
+            "Ali Angel",
+            "Nice Life",
+            "Jennifer Dias",
+            "Mika Mendes",
+            "Puto X",
+            "Lynnsha",
+            "Jean-Michel Rotin",
+            "Elle Valenci",
+            "Elizio",
+            "Barth",
+            "Jamice",
+            "Vanda May",
+            "Paulo Mac",
+            "Princess Lover",
+            "Alfida",
+            "Johnny Ramos",
+            "Slaï",
+            "Saaphy",
+            "Fanny J",
+            "Kassav",
+            "Aycee Jordan",
+            "Perle Lama",
+            "Chelsy Shantel",
+            "DJ Dreeks",
+            "Kataleya",
+            "Elji Beatzkilla",
+            "Atim",
+            "Medhy Custos",
+            "V-ro",
+            "Nichols",
+            "Denis Graça",
+            "Les Déesses",
+            "Stony",
+            "Zouk Look",
+            "Marysa",
+            "Anselmo Ralph",
+            "Liljooe",
+            "Anarita",
+            "sAndy Kiz",
+            "Jocelyne Labylle",
+            "Axel Tony",
+            "Zouk Machine",
+            "Tó Semedo",
+            "Gilou",
+            "Calema",
+            "DJ Kawest",
+            "Celma Ribas",
+            "Djodje",
+            "Oliver N'Goma",
+            "Priscillia",
+            "Stéphanie Thazar",
+            "Leila Chicot",
+            "Milca",
+            "Neïman",
+            "Matias Damásio",
+            "Phyllisia Ross",
+            "Kaoma",
+            "Victor O",
+            "Kénédy",
+            "Mik L",
+            "Luky Gomes",
+            "C4 Pedro",
+            "Soha",
+            "Marvin",
+            "Warren",
+            "Yoan",
+            "Thayna",
+            "Talina",
+            "Ludy",
+            "Kim",
+            "Njie",
+            "Eddy Kenzo",
+            "G'Amado",
+            "Loony Johnson",
+            "Mark G",
+            "William Araujo",
+            "Badoxa",
+            "Neyma",
+            "Kenny T",
+            "T-Vice",
+            "Carimi",
+            "Harmonik",
+            "Kai",
+            "Enposib",
+        ],
+    },
+    {
+        # Afro R&B / alte / soul (Tay Iwar, Gyakie, Moelogo, Nonso Amadi): a
+        # mellower groove than Afrobeats, so it comes first and wins. Defined
+        # by the folder for now; shared artists (Tems, Wizkid) stay Afrobeats
+        # elsewhere in the library.
+        "name": "Afro Soul",
+        "folders": ["D:/deezer/Afro-Soul Mix (Apple)"],
+    },
+    {
+        "name": "Afrobeats",
+        "genres": ["Afrobeats", "Afrobeat", "Afro", "Afro Dancehall"],
+        "folders": [
+            "D:/deezer/Afro Hits",
+            "D:/deezer/Feel Good Afro",
+            "D:/deezer/Afro Love",
+        ],
+        "artists": [
+            "CKay",
+            "Burna Boy",
+            "Rema",
+            "Wizkid",
+            "Davido",
+            "Asake",
+            "Omah Lay",
+            "Ruger",
+            "Tems",
+            "Ayra Starr",
+            "Fireboy DML",
+            "Joeboy",
+            "Kizz Daniel",
+            "Tekno",
+            "Mr Eazi",
+            "Yemi Alade",
+            "Lojay",
+            "Pheelz",
+            "Oxlade",
+            "Victony",
+            "BNXN",
+            "Tiwa Savage",
+            "Adekunle Gold",
+            "Simi",
+            "Patoranking",
+            "Runtown",
+            "Maleek Berry",
+            "Wande Coal",
+            "Olamide",
+            "P-Square",
+            "Flavour",
+            "Libianca",
+            "Young Jonn",
+            "KHAID",
+            "LADIPOE",
+            "NSG",
+            "King Promise",
+            "Darkoo",
+            "FOLA",
+            "Kcee",
+            "D'banj",
+            "Timaya",
+            "Seyi Shay",
+            "Ric Hassani",
+            "Moliy",
+            "Shallipopi",
+            "Crayon",
+            "Bella Shmurda",
+            "Zinoleesky",
+            "Magixx",
+            "Johnny Drille",
+        ],
+    },
+]
+
 # Ordered play paths (static lists under "Play Paths"): energy levels rise;
 # inside a level, cost of the next track = bpm per felt-BPM apart + key per
 # Camelot step + bpm_drop per BPM slower.
@@ -483,6 +814,26 @@ FEATURE_CONFIG: dict = {
 
 # Normalization targets
 DEFAULT_LUFS_TARGET = -14.0  # Streaming standard
+
+# VirtualDJ's per-track level (Scan/@Volume), see normalize/vdj_level.py.
+VDJ_LEVEL = {
+    # Integrated LUFS of a track whose level is 1.0; used only when the
+    # database has too few scanned + measured tracks to derive it.
+    "reference_lufs": -11.5,
+    "min_reference_tracks": 200,
+    # VirtualDJ's own analysis is within about 1 dB of LUFS for most tracks;
+    # only levels further off than this are corrected.
+    "tolerance_db": 2.0,
+    # A correction needs a second, independent loudness reading within this
+    # many dB of ffmpeg's (Mixed In Key's LUFS, else the sampled loudness of
+    # features:v2). ffmpeg read two files 8-9 dB too loud on 2026-12-16.
+    "agree_db": 2.0,
+    # features:v2 loudness minus full-file LUFS: median over 15,450 tracks (sd 0.75).
+    "sampled_offset_db": 0.6,
+    # When the readings disagree, the whole file is decoded again without
+    # ffmpeg and measured in stereo; within this of ffmpeg settles it.
+    "recheck_agree_db": 0.5,
+}
 
 
 class Config:

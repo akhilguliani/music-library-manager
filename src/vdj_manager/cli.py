@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -10,7 +11,7 @@ from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 from rich.table import Table
 
-from .config import LOCAL_VDJ_DB, MYNVME_VDJ_DB, config
+from .config import LOCAL_VDJ_DB, MYNVME_VDJ_DB, VDJ_LEVEL, config
 from .core.backup import BackupManager
 from .core.database import VDJDatabase
 from .files.duplicates import DuplicateDetector
@@ -643,6 +644,69 @@ def files_remap(
             console.print(f"[green]✓[/green] Remapped {remapped} paths ({failed} failed)")
 
 
+@files.command("replaced")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write (default: preview)")
+@click.option("--show", default=15, show_default=True, help="Pairs to list in the preview")
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def files_replaced(apply_changes: bool, show: int, db_choice: str):
+    """Move a track's data to the file that replaced it (e.g. mp3 -> flac).
+
+    When a file is swapped for another format, VirtualDJ adds the new file
+    as a new track and the old entry keeps the hashtags, energy and play
+    history. This pairs each entry whose file is gone with the one entry in
+    the same folder that has the same name (track number and extension
+    aside) and the same length, moves the data over, renames the track in
+    the tag history and the labels, and removes the old entry. Entries on a
+    drive that is not connected are never treated as gone. Previews by
+    default; --apply refuses while VirtualDJ runs and backs up first.
+    """
+    from collections import Counter
+    from pathlib import PureWindowsPath
+
+    from .analysis.labels import LabelStore
+    from .analysis.tag_history import TagHistory
+    from .analysis.track_filter import TrackResolver
+    from .files.replaced import carry_over, find_replacements
+    from .files.validator import FileValidator
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    resolver, validator = TrackResolver(), FileValidator()
+    songs = [
+        s
+        for s in db.songs.values()
+        if not validator.is_offline(resolver.candidate_path(s.file_path))
+    ]
+    if validator.offline_volumes:
+        console.print(f"[yellow]Not connected, left out: {validator.offline_volumes}[/yellow]")
+    pairs, unresolved = find_replacements(songs, resolver.local_path)
+    console.print(f"Replaced files: {len(pairs)} (unclear, left alone: {len(unresolved)})")
+    for pair in pairs[:show]:
+        console.print(f"  {pair.old.file_path}\n    -> {PureWindowsPath(pair.new.file_path).name}")
+    for song in unresolved[:show]:
+        console.print(f"  [yellow]unclear: {song.file_path}[/yellow]")
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write[/yellow]")
+        return
+    if not pairs:
+        return
+    _prepare_write_or_exit(db, "pre_replaced")
+    history, labels = TagHistory(), LabelStore()
+    moved: Counter[str] = Counter()
+    for pair in pairs:
+        moved.update(carry_over(db, pair))
+        history.remap_path(pair.old.file_path, pair.new.file_path)
+        labels.remap_path(pair.old.file_path, pair.new.file_path)
+        db.remove_song(pair.old.file_path)
+    db.save()
+    carried = ", ".join(f"{name} {count}" for name, count in moved.most_common())
+    console.print(f"[green]✓[/green] Updated {len(pairs)} tracks (carried over: {carried})")
+
+
 @files.command("duplicates")
 @click.option("--by-hash", is_flag=True, help="Find exact duplicates by file hash (slow)")
 @click.option("--local", "db_choice", flag_value="local", help="Check local database")
@@ -845,6 +909,8 @@ def analyze_features(
         with_models=with_models,
         force=force,
     )
+    # Mixed In Key's BPM stands in where VirtualDJ has not scanned a track.
+    mik_bpm = _mik_bpms([(by_local[local], local) for local in todo])
     results: list[dict] = []
     started = time.perf_counter()
 
@@ -864,7 +930,7 @@ def analyze_features(
 
         run_tracks(
             job,
-            [(local, (local, by_local[local].actual_bpm)) for local in todo],
+            [(local, (local, by_local[local].actual_bpm or mik_bpm.get(local))) for local in todo],
             workers=max_workers,
             on_result=on_result,
             log=log,
@@ -992,7 +1058,9 @@ def analyze_metadata(
         try:
             entry = resolve_and_cache(song, local, cache, clients, force=force, skip=skip)
         except Exception as e:  # one bad track must not stop the run
-            entry = {"identity": {"method": "error", "error": str(e)}, "sources": {}}
+            logger.warning("metadata lookup failed for %s: %r", local, e, exc_info=True)
+            error = f"{type(e).__name__}: {e}"
+            entry = {"identity": {"method": "error", "error": error}, "sources": {}}
         return {"db_path": song.file_path, "file_path": local, **entry}
 
     with _progress() as progress:
@@ -1020,7 +1088,19 @@ def analyze_metadata(
     stored = cache.get_batch([r["file_path"] for r in results], METADATA_ANALYSIS_TYPE)
     for r in results:
         if r["file_path"] in stored:
+            failed = r["identity"] if r["identity"].get("method") == "error" else None
             r.update(json.loads(stored[r["file_path"]]))
+            if failed:  # the cache still holds the older entry; keep the error visible
+                r["cached_identity"], r["identity"] = r["identity"], failed
+    errors = Counter(
+        r["identity"].get("error", "")[:100]
+        for r in results
+        if r["identity"].get("method") == "error"
+    )
+    if errors:
+        console.print(f"[yellow]{sum(errors.values())} lookups failed (re-run to retry):[/yellow]")
+        for reason, count in errors.most_common(5):
+            console.print(f"  {count:5d}  {reason}")
     statuses = Counter(
         f"{name}:{rec.get('status')}" for r in results for name, rec in r["sources"].items()
     )
@@ -1863,11 +1943,9 @@ def analyze_mik(
     candidates, _ = _choose_and_report(db, sample, seed, limit)
     cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
     paths = [local for _, local in candidates]
-    todo = (
-        paths
-        if force
-        else [p for p in paths if p not in cache.get_batch(paths, MIK_TAGS_ANALYSIS_TYPE)]
-    )
+    # One query: asking the cache inside the loop re-checked every file per track.
+    cached = set() if force else set(cache.get_batch(paths, MIK_TAGS_ANALYSIS_TYPE))
+    todo = [p for p in paths if p not in cached]
     console.print(
         f"Reading MIK tags for [bold]{len(todo)}[/bold] tracks ({len(paths) - len(todo)} cached)"
     )
@@ -2287,72 +2365,69 @@ def analyze_genre(
 
 
 @analyze.command("import-mik")
-@click.option("--dry-run", is_flag=True, help="Show what would be imported")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write keys to database.xml")
+@click.option("--overwrite", is_flag=True, help="Also replace keys that differ from MIK's")
+@click.option(
+    "--folder",
+    "folders",
+    multiple=True,
+    help="Only tracks under this database folder, e.g. D:/deezer/Afro Love (repeatable)",
+)
+@click.option("--dry-run", is_flag=True, hidden=True, help="Preview (the default)")
 @click.option("--local", "db_choice", flag_value="local", help="Use local database")
 @click.option(
     "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
 )
-def analyze_import_mik(dry_run: bool, db_choice: str):
-    """Import existing Mixed In Key tags from audio files."""
-    try:
-        from .analysis.audio_features import MixedInKeyReader
-    except ImportError as e:
-        console.print(f"[red]Missing dependency: {e}[/red]")
+def analyze_import_mik(
+    apply_changes: bool, overwrite: bool, folders: tuple[str, ...], dry_run: bool, db_choice: str
+):
+    """Copy Mixed In Key's key into the database Key field.
+
+    Works from the data cached by `analyze mik` (file tags + MIK collection),
+    so run that first. Fills empty Key fields only; --overwrite also replaces
+    keys that differ. Energy is not touched (see `analyze energy-scale`).
+    Previews by default; --apply refuses while VirtualDJ runs and backs up.
+    """
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.mik_data import load_mik_records, plan_keys
+    from .analysis.track_filter import choose_tracks
+
+    db = _open_db(db_choice)
+    if db is None:
         return
-
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-
-    if not path.exists():
-        console.print(f"[red]Database not found: {path}[/red]")
+    tracks = choose_tracks(db.songs.values())[0]
+    if folders:
+        wanted = tuple(f.replace("\\", "/").rstrip("/").lower() + "/" for f in folders)
+        tracks = [
+            (s, loc)
+            for s, loc in tracks
+            if s.file_path.replace("\\", "/").lower().startswith(wanted)
+        ]
+    cache = AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH)
+    records = load_mik_records(cache, [local for _, local in tracks])
+    changes = plan_keys(tracks, records, overwrite)
+    with_key = sum(1 for r in records.values() if r and r.get("key"))
+    filled = sum(1 for _, current, _ in changes if not current)
+    console.print(
+        f"{len(tracks)} tracks, {with_key} with a Mixed In Key key: "
+        f"fill empty {filled}, replace {len(changes) - filled}"
+    )
+    if len(records) < len(tracks):
+        console.print(
+            f"[yellow]{len(tracks) - len(records)} tracks have no cached MIK read: "
+            "run `analyze mik` first[/yellow]"
+        )
+    if not apply_changes or dry_run:
+        console.print("[yellow]Preview only - run with --apply to write keys[/yellow]")
         return
-
-    db = get_database(path)
-    reader = MixedInKeyReader()
-
-    # Find tracks to check
-    to_check = []
-    for song in db.songs.values():
-        if song.is_windows_path or song.is_netsearch:
-            continue
-        if not Path(song.file_path).exists():
-            continue
-        to_check.append(song)
-
-    console.print(f"Checking [bold]{len(to_check)}[/bold] tracks for MIK data")
-
-    if dry_run:
-        console.print("[yellow]Dry run - no changes made[/yellow]")
-
-    found = 0
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-    ) as progress:
-        task = progress.add_task("Reading MIK tags...", total=len(to_check))
-
-        for song in to_check:
-            try:
-                mik_data = reader.read_tags(song.file_path)
-                if mik_data.get("energy") or mik_data.get("key"):
-                    found += 1
-                    if not dry_run:
-                        updates = {}
-                        if mik_data.get("energy") and not song.energy:
-                            updates["Grouping"] = str(mik_data["energy"])
-                        if mik_data.get("key"):
-                            updates["Key"] = mik_data["key"]
-                        if updates:
-                            db.update_song_tags(song.file_path, **updates)
-            except Exception as e:
-                logger.warning("Failed to read MIK tags from %s: %s", song.file_path, e)
-            progress.advance(task)
-
-    if not dry_run and found > 0:
-        db.save()
-
-    console.print(f"[green]✓[/green] Found MIK data in {found} tracks")
+    if not changes:
+        console.print("[green]✓[/green] Keys already up to date")
+        return
+    _prepare_write_or_exit(db, "pre_mik_keys")
+    for db_path, _, key in changes:
+        db.update_song_tags(db_path, Key=key)
+    db.save()
+    console.print(f"[green]✓[/green] Wrote Mixed In Key keys to {len(changes)} tracks")
 
 
 # ============================================================================
@@ -2428,6 +2503,65 @@ def normalize():
     pass
 
 
+def _measure_loudness(tracks: list, workers: int | None) -> dict[str, float]:
+    """Integrated LUFS per local path: cached values first, the rest measured
+    with ffmpeg and cached, so an interrupted run resumes where it stopped."""
+    from .config import DEFAULT_LUFS_TARGET
+    from .normalize.measurement_cache import DEFAULT_CACHE_PATH, MeasurementCache
+    from .normalize.processor import NormalizationProcessor
+    from .normalize.vdj_level import valid_lufs
+
+    paths = [local for _, local in tracks]
+    processor = NormalizationProcessor(target_lufs=DEFAULT_LUFS_TARGET, max_workers=workers)
+    cached = MeasurementCache().get_batch(paths, processor.target_lufs)
+    lufs = {p: c["integrated_lufs"] for p, c in cached.items() if valid_lufs(c["integrated_lufs"])}
+    todo = [p for p in paths if p not in cached]
+    console.print(
+        f"Loudness: {len(cached)} tracks cached, measuring [bold]{len(todo)}[/bold] "
+        f"with {processor.max_workers} workers"
+    )
+    if not todo:
+        return lufs
+    failed = 0
+    with _progress() as progress:
+        task = progress.add_task("Measuring loudness...", total=len(todo))
+
+        def on_result(result) -> None:
+            nonlocal failed
+            progress.advance(task)
+            if result.success and valid_lufs(result.current_lufs):
+                lufs[result.file_path] = result.current_lufs
+            else:
+                failed += 1
+                logger.warning("Loudness not measured for %s: %s", result.file_path, result.error)
+
+        processor.measure_batch_parallel(
+            todo, callback=on_result, cache_db_path=str(DEFAULT_CACHE_PATH)
+        )
+    if failed:
+        console.print(f"[yellow]{failed} tracks could not be measured (see the log)[/yellow]")
+    return lufs
+
+
+def _loudness_tracks(db_choice: str, limit: int | None) -> tuple[Any, list]:
+    """The database and its tracks that have a readable local file (skip rules applied)."""
+    db = _open_db(db_choice)
+    if db is None:
+        return None, []
+    return db, _choose_and_report(db, None, 0, limit)[0]
+
+
+def _prepare_write_or_exit(db: VDJDatabase, label: str) -> None:
+    """VirtualDJ guard + backup before a database write; exits while VirtualDJ runs."""
+    from .core.database import VirtualDJRunningError, prepare_write
+
+    try:
+        prepare_write(db.db_path, label=label)
+    except VirtualDJRunningError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+
+
 @normalize.command("measure")
 @click.option("--export", "export_csv", type=click.Path(), help="Export results to CSV")
 @click.option(
@@ -2448,102 +2582,65 @@ def normalize_measure(
     limit: int | None,
     db_choice: str,
 ):
-    """Measure current loudness levels using parallel processing."""
-    try:
-        from .normalize.processor import NormalizationProcessor
-    except ImportError as e:
-        console.print(f"[red]Error: {e}[/red]")
+    """Measure integrated loudness (LUFS) of every track.
+
+    Results are cached, so a re-run only measures new or changed files.
+    Database paths on D:/ are read from the local drive. Nothing is written
+    to database.xml or to audio files.
+    """
+    import statistics
+
+    from .normalize.vdj_level import level_db, reference_lufs, scan_level
+
+    db, tracks = _loudness_tracks(db_choice, limit)
+    if db is None:
         return
-
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-
-    if not path.exists():
-        console.print(f"[red]Database not found: {path}[/red]")
+    lufs = _measure_loudness(tracks, workers)
+    values = list(lufs.values())
+    if not values:
+        console.print("[yellow]No loudness measurements[/yellow]")
         return
-
-    db = get_database(path)
-    processor = NormalizationProcessor(max_workers=workers)
-
-    # Find tracks to measure
-    to_measure = []
-    for song in db.songs.values():
-        if song.is_windows_path or song.is_netsearch:
-            continue
-        if not Path(song.file_path).exists():
-            continue
-        to_measure.append(song)
-
-    if limit:
-        to_measure = to_measure[:limit]
-
-    console.print(
-        f"Measuring [bold]{len(to_measure)}[/bold] tracks using [bold]{processor.max_workers}[/bold] workers"
-    )
-
-    file_paths = [s.file_path for s in to_measure]
-    results_data = []
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        TextColumn("[bold blue]{task.fields[status]}"),
-    ) as progress:
-        task = progress.add_task("Measuring loudness...", total=len(to_measure), status="")
-
-        def on_result(result):
-            progress.advance(task)
-            if result.success:
-                # Find song info
-                song = db.songs.get(result.file_path)
-                results_data.append(
-                    {
-                        "file_path": result.file_path,
-                        "artist": song.tags.author if song and song.tags else "",
-                        "title": song.tags.title if song and song.tags else "",
-                        "lufs": result.current_lufs,
-                        "gain_needed": result.gain_db,
-                    }
-                )
-                progress.update(task, status=f"LUFS: {result.current_lufs:.1f}")
-
-        processor.measure_batch_parallel(file_paths, callback=on_result)
-
-    # Show summary
-    if results_data:
-        lufs_values = [r["lufs"] for r in results_data if r["lufs"] is not None]
-        if lufs_values:
-            import statistics
-
-            console.print("\n[bold]Loudness Summary[/bold]")
-            console.print(f"Measured: {len(lufs_values)} tracks")
-            console.print(f"Average: {statistics.mean(lufs_values):.1f} LUFS")
-            console.print(f"Median: {statistics.median(lufs_values):.1f} LUFS")
-            console.print(f"Range: {min(lufs_values):.1f} to {max(lufs_values):.1f} LUFS")
-            console.print("Target: -14.0 LUFS (streaming standard)")
-
-            # Count tracks needing adjustment
-            gains = [r["gain_needed"] for r in results_data if r["gain_needed"] is not None]
-            need_adj = sum(1 for g in gains if abs(g) > 1.0)
-            console.print(f"Tracks needing adjustment (>1dB): {need_adj}")
-
-    if export_csv and results_data:
+    console.print("\n[bold]Loudness Summary[/bold]")
+    console.print(f"Measured: {len(values)} tracks")
+    console.print(f"Average: {statistics.mean(values):.1f} LUFS")
+    console.print(f"Median: {statistics.median(values):.1f} LUFS")
+    console.print(f"Range: {min(values):.1f} to {max(values):.1f} LUFS")
+    reference, used = reference_lufs(tracks, lufs)
+    console.print(f"VirtualDJ level 1.0 = {reference:.1f} LUFS (from {used} scanned tracks)")
+    if export_csv:
         import csv
 
         with open(export_csv, "w", newline="") as f:
-            writer = csv.DictWriter(
-                f, fieldnames=["file_path", "artist", "title", "lufs", "gain_needed"]
-            )
-            writer.writeheader()
-            writer.writerows(results_data)
+            writer = csv.writer(f)
+            writer.writerow(["file_path", "artist", "title", "lufs", "vdj_level_db"])
+            for song, local in tracks:
+                if local in lufs:
+                    level = scan_level(song)
+                    writer.writerow(
+                        [
+                            song.file_path,
+                            (song.tags.author or "") if song.tags else "",
+                            (song.tags.title or "") if song.tags else "",
+                            lufs[local],
+                            round(level_db(level), 2) if level else "",
+                        ]
+                    )
         console.print(f"[green]✓[/green] Exported to {export_csv}")
 
 
 @normalize.command("apply")
 @click.argument("target", type=float, default=-14.0)
-@click.option("--destructive", is_flag=True, help="Rewrite files (default: adjust VDJ volume)")
-@click.option("--dry-run", is_flag=True, help="Show what would be done")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write levels to database.xml")
+@click.option(
+    "--tolerance",
+    type=float,
+    default=VDJ_LEVEL["tolerance_db"],
+    show_default=True,
+    help="Correct VirtualDJ levels further than this many dB from the loudness",
+)
+@click.option("--show", type=int, default=15, help="Largest corrections to list")
+@click.option("--destructive", is_flag=True, help="Rewrite audio files to TARGET LUFS instead")
+@click.option("--dry-run", is_flag=True, hidden=True, help="Preview (the default)")
 @click.option(
     "--workers",
     "-w",
@@ -2558,101 +2655,113 @@ def normalize_measure(
 )
 def normalize_apply(
     target: float,
+    apply_changes: bool,
+    tolerance: float,
+    show: int,
     destructive: bool,
     dry_run: bool,
     workers: int | None,
     limit: int | None,
     db_choice: str,
 ):
-    """Apply loudness normalization using parallel processing."""
-    try:
-        from .normalize.processor import NormalizationProcessor
-    except ImportError as e:
-        console.print(f"[red]Error: {e}[/red]")
-        return
+    """Correct VirtualDJ's per-track level from measured loudness.
 
-    path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-
-    if not path.exists():
-        console.print(f"[red]Database not found: {path}[/red]")
-        return
-
-    processor = NormalizationProcessor(target_lufs=target, max_workers=workers)
-
-    mode = "destructive" if destructive else "non-destructive"
-    console.print(f"[cyan]Normalization mode: {mode}[/cyan]")
-    console.print(f"Target: {target} LUFS")
-    console.print(f"Workers: {processor.max_workers}")
+    VirtualDJ stores how loud each track is and its auto-gain evens tracks
+    out. This fills in missing levels and corrects those that are more than
+    --tolerance dB away from the measured LUFS. Tracks VirtualDJ has not
+    scanned yet and tracks with a hand-set gain are left alone. Works for
+    D:/ paths read from the local drive. Previews by default; --apply
+    refuses while VirtualDJ runs and backs up first. Audio files are not
+    touched unless --destructive is given (TARGET applies only there).
+    """
+    from .normalize.vdj_level import checked_plan, write_levels
 
     if destructive:
-        console.print("[yellow]Warning: Destructive mode will modify audio files![/yellow]")
-        if not dry_run and not click.confirm("Continue?"):
-            return
+        _normalize_destructive(target, dry_run or not apply_changes, workers, limit, db_choice)
+        return
+    db, tracks = _loudness_tracks(db_choice, limit)
+    if db is None:
+        return
+    lufs = _measure_loudness(tracks, workers)
+    plan = checked_plan(
+        tracks,
+        lufs,
+        tolerance,
+        on_recheck=lambda n: console.print(f"Re-checking {n} tracks whose readings disagree..."),
+    )
+    fills = plan.fills
+    console.print(
+        f"VirtualDJ level 1.0 = {plan.reference:.1f} LUFS "
+        f"(from {plan.reference_tracks} scanned tracks)"
+    )
+    console.print(f"  correct {len(plan.changes) - fills}, fill empty {fills}")
+    for reason, count in plan.kept.most_common():
+        console.print(f"  kept: {reason:30s} {count:6d}")
+    table = Table(title=f"{show} largest corrections")
+    for column in ("Track", "LUFS", "Plays now", "Level"):
+        table.add_column(column)
+    ranked = sorted(plan.changes, key=lambda c: abs(c.off_db or 0.0), reverse=True)
+    for change in ranked[:show]:
+        off = f"{change.off_db:+.1f} dB" if change.off_db is not None else "no level"
+        table.add_row(
+            change.song.display_name[:60],
+            f"{change.lufs:.1f}",
+            off,
+            f"{change.current or 0:.3f} -> {change.new:.3f}",
+        )
+    if plan.changes and show:
+        console.print(table)
+    if plan.doubtful:
+        console.print("Not corrected, the loudness readings disagree (damaged file?):")
+        for change, other in plan.doubtful[: show or None]:
+            console.print(
+                f"  {change.song.display_name[:60]}: {change.lufs:.1f} LUFS measured, "
+                f"{other:.1f} second reading"
+            )
+    if not apply_changes or dry_run:
+        console.print("[yellow]Preview only - run with --apply to write levels[/yellow]")
+        return
+    if not plan.changes:
+        console.print("[green]✓[/green] Levels already match the measured loudness")
+        return
+    _prepare_write_or_exit(db, "pre_levels")
+    written = write_levels(db, plan)
+    db.save()
+    console.print(f"[green]✓[/green] Wrote levels for {written} tracks")
 
-    db = get_database(path)
 
-    # Find tracks
-    to_process = []
-    for song in db.songs.values():
-        if song.is_windows_path or song.is_netsearch:
-            continue
-        if not Path(song.file_path).exists():
-            continue
-        to_process.append(song)
+def _normalize_destructive(
+    target: float, dry_run: bool, workers: int | None, limit: int | None, db_choice: str
+) -> None:
+    """Rewrite audio files to ``target`` LUFS (local-path tracks only; asks first)."""
+    from .normalize.processor import NormalizationProcessor
 
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    processor = NormalizationProcessor(target_lufs=target, max_workers=workers)
+    console.print("[yellow]Warning: Destructive mode will modify audio files![/yellow]")
+    # Deliberately narrower than choose_tracks: only files the database points
+    # at directly, never D:/ tracks resolved to the music drive.
+    to_process = [
+        song
+        for song in db.songs.values()
+        if not (song.is_windows_path or song.is_netsearch) and Path(song.file_path).exists()
+    ]
     if limit:
         to_process = to_process[:limit]
-
-    console.print(f"Processing [bold]{len(to_process)}[/bold] tracks")
-
+    console.print(f"Target: {target} LUFS, [bold]{len(to_process)}[/bold] tracks")
     if dry_run:
-        console.print("[yellow]Dry run - no changes made[/yellow]")
+        console.print("[yellow]Preview only - add --apply to rewrite the files[/yellow]")
         return
-
-    # Create backup
-    backup_mgr = BackupManager()
-    backup_mgr.create_backup(path, label="pre_normalize")
-
-    file_paths = [s.file_path for s in to_process]
-    successful = 0
-    failed = 0
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        TextColumn("[bold blue]{task.fields[status]}"),
-    ) as progress:
-        task = progress.add_task("Normalizing...", total=len(to_process), status="")
-
-        def on_result(result):
-            nonlocal successful, failed
-            progress.advance(task)
-            if result.success:
-                successful += 1
-                if not destructive and result.gain_db is not None:
-                    # Store gain in VDJ Volume field for non-destructive mode
-                    volume = 10 ** (result.gain_db / 20)
-                    db.update_song_scan(result.file_path, Volume=round(volume, 4))
-                progress.update(task, status=f"OK: {result.gain_db:+.1f}dB")
-            else:
-                failed += 1
-                progress.update(
-                    task, status=f"FAIL: {result.error[:30] if result.error else 'Unknown'}"
-                )
-
-        if destructive:
-            processor.normalize_batch_parallel(file_paths, backup=True, callback=on_result)
-        else:
-            processor.measure_batch_parallel(file_paths, callback=on_result)
-
-    if not destructive:
-        db.save()
-
-    console.print(f"\n[green]✓[/green] Processed {successful} tracks")
-    if failed > 0:
-        console.print(f"[yellow]![/yellow] Failed: {failed} tracks")
+    if not click.confirm("Continue?"):
+        return
+    BackupManager().create_backup(db.db_path, label="pre_normalize")
+    results = processor.normalize_batch_parallel([s.file_path for s in to_process], backup=True)
+    done = sum(1 for r in results if r.success)
+    console.print(f"\n[green]✓[/green] Processed {done} tracks")
+    if done < len(results):
+        console.print(f"[yellow]![/yellow] Failed: {len(results) - done} tracks")
 
 
 # ============================================================================
@@ -2690,72 +2799,197 @@ def export_folders(apply_changes: bool, root: str | None, folders_dir: Path | No
     """
     from .analysis.elements import user2_words
     from .analysis.track_filter import choose_tracks
-    from .config import BACKUP_DIR, STYLES, VDJ_FOLDERS_ROOT
-    from .core.database import virtualdj_running
-    from .export.vdj_folders import (
-        FolderOwnershipError,
-        apply_export,
-        backup_folders,
-        build_tree,
-        count_matches,
-        plan_export,
-        play_paths_tree,
-    )
+    from .config import STYLES, VDJ_FOLDERS_ROOT
+    from .export.vdj_folders import build_tree, play_paths_tree
 
-    db_path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
-    folders_dir = folders_dir or db_path.parent / "Folders"
     root = root or VDJ_FOLDERS_ROOT
-    if not folders_dir.is_dir():
-        console.print(f"[red]Folders directory not found: {folders_dir}[/red]")
-        raise SystemExit(1)
-    if apply_changes and virtualdj_running():
-        console.print("[red]VirtualDJ is running: close it first (it rewrites its folders).[/red]")
-        raise SystemExit(1)
+    folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
     db = _open_db(db_choice)
     songs = list(db.songs.values()) if db else []
     styled = [s for s in songs if any(f"#{st}" in user2_words(s) for st in STYLES)]
-    paths = play_paths_tree(choose_tracks(styled)[0])
+    tracks = choose_tracks(styled)[0]
+    paths = play_paths_tree(tracks, _mik_bpms(tracks))
     tree = build_tree() + paths
-    try:
-        plan = plan_export(folders_dir, root, tree)
-    except FolderOwnershipError as e:
-        console.print(f"[red]{e}[/red]")
-        raise SystemExit(1) from e
-    counts = count_matches(tree, [s.tags.user2 or "" for s in songs if s.tags])
     if db and not styled:
         console.print(
             "[yellow]No Play Paths yet: they need style tags (`analyze style --apply`).[/yellow]"
         )
     elif styled and not paths:
         console.print("[yellow]No Play Paths: no style-tagged track resolved locally.[/yellow]")
+    user2 = [s.tags.user2 or "" for s in songs if s.tags]
+    _export_tree(db_choice, folders_dir, root, tree, apply_changes, user2)
 
-    def show(nodes, prefix: str = "", depth: int = 0) -> None:
+
+@export.command("artist-lists")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write the lists (default: preview)")
+@click.option("--root", default=None, help="Root folder name (default: ARTIST_LISTS_ROOT)")
+@click.option(
+    "--folders",
+    "folders_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="VirtualDJ Folders directory (default: next to the chosen database)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database's Folders")
+@click.option("--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe Folders")
+def export_artist_lists(
+    apply_changes: bool, root: str | None, folders_dir: Path | None, db_choice: str
+):
+    """Write curated artist playlists as ordered VirtualDJ lists.
+
+    One static list per entry in config.ARTIST_LISTS (artists, Genre values,
+    folders), under their own root folder. Copies of a song are reduced to
+    the one played most and each list flows by energy, felt BPM and key.
+    Re-run after adding tracks or editing the config. Previews by default;
+    --apply refuses while VirtualDJ runs and backs up Folders first.
+    """
+    from .analysis.track_filter import choose_tracks
+    from .config import ARTIST_LISTS_ROOT
+    from .export.artist_lists import build_lists
+
+    folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
+    db = _open_db(db_choice)
+    tracks = choose_tracks(db.songs.values())[0] if db else []
+    tree = build_lists(tracks, bpms=_mik_bpms(tracks))
+    _export_tree(db_choice, folders_dir, root or ARTIST_LISTS_ROOT, tree, apply_changes)
+
+
+@export.command("split-lists")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write the lists (default: preview)")
+@click.option("--only", default=None, help="Only the split with this root folder name")
+@click.option(
+    "--folders",
+    "folders_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="VirtualDJ Folders directory (default: next to the chosen database)",
+)
+@click.option("--local", "db_choice", flag_value="local", help="Use local database's Folders")
+@click.option("--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe Folders")
+def export_split_lists(
+    apply_changes: bool, only: str | None, folders_dir: Path | None, db_choice: str
+):
+    """Write groups of tracks divided into ordered VirtualDJ lists.
+
+    One root folder per entry in config.SPLIT_LISTS: "R&B by Mood" (a track
+    is in every mood list it is tagged with) and "Zouk by Genre" (grouped
+    Genre field, the title where the Genre says nothing). Copies of a song
+    are reduced to the one played most and each list flows by energy, felt
+    BPM and key. Re-run after tagging new tracks. Previews by default;
+    --apply refuses while VirtualDJ runs and backs up Folders first.
+    """
+    from .analysis.track_filter import choose_tracks
+    from .config import SPLIT_LISTS
+    from .export.split_lists import build_splits
+
+    specs = [spec for spec in SPLIT_LISTS if only in (None, spec["root"])]
+    if not specs:
+        roots = ", ".join(spec["root"] for spec in SPLIT_LISTS)
+        raise click.BadParameter(f"no split named {only!r} (have: {roots})", param_hint="--only")
+    folders_dir = _folders_dir(db_choice, folders_dir, apply_changes)
+    db = _open_db(db_choice)
+    tracks = choose_tracks(db.songs.values())[0] if db else []
+    trees = build_splits(tracks, specs, bpms=_mik_bpms(tracks))
+    _export_trees(db_choice, folders_dir, trees, apply_changes)
+
+
+def _mik_bpms(tracks: list) -> dict[str, float]:
+    """Mixed In Key's BPM for the tracks VirtualDJ has not scanned (cached MIK data only)."""
+    from .analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH, AnalysisCache
+    from .analysis.mik_data import mik_bpms
+
+    unscanned = [local for song, local in tracks if not song.actual_bpm]
+    return mik_bpms(AnalysisCache(db_path=DEFAULT_ANALYSIS_CACHE_PATH), unscanned)
+
+
+def _folders_dir(db_choice: str, folders_dir: Path | None, apply_changes: bool) -> Path:
+    """The VirtualDJ Folders directory to export into; exits if it cannot be written."""
+    from .core.database import virtualdj_running
+
+    db_path = LOCAL_VDJ_DB if db_choice == "local" else MYNVME_VDJ_DB
+    folders_dir = folders_dir or db_path.parent / "Folders"
+    if not folders_dir.is_dir():
+        console.print(f"[red]Folders directory not found: {folders_dir}[/red]")
+        raise SystemExit(1)
+    if apply_changes and virtualdj_running():
+        console.print("[red]VirtualDJ is running: close it first (it rewrites its folders).[/red]")
+        raise SystemExit(1)
+    return folders_dir
+
+
+def _export_tree(
+    db_choice: str,
+    folders_dir: Path,
+    root: str,
+    tree: list,
+    apply_changes: bool,
+    user2_values: list[str] | None = None,
+) -> None:
+    """Preview a folder tree under ``root``; with ``apply_changes`` back up and write it.
+
+    ``user2_values`` (every track's User 2) gives the filter folders their counts.
+    """
+    _export_trees(db_choice, folders_dir, {root: tree}, apply_changes, user2_values)
+
+
+def _export_trees(
+    db_choice: str,
+    folders_dir: Path,
+    trees: dict[str, list],
+    apply_changes: bool,
+    user2_values: list[str] | None = None,
+) -> None:
+    """Preview ``{root: tree}``; with ``apply_changes`` back up Folders once,
+    then write every root. All roots are planned before anything is written,
+    so a root we do not own stops the command with nothing changed."""
+    from .config import BACKUP_DIR
+    from .export.vdj_folders import (
+        FolderOwnershipError,
+        apply_export,
+        backup_folders,
+        count_matches,
+        plan_export,
+    )
+
+    try:
+        plans = {root: plan_export(folders_dir, root, tree) for root, tree in trees.items()}
+    except FolderOwnershipError as e:
+        console.print(f"[red]{e}[/red]")
+        raise SystemExit(1) from e
+
+    def show(nodes, counts, prefix: str = "", depth: int = 0) -> None:
         for node in nodes:
             path = f"{prefix}{node.name}"
             if node.children:
                 console.print(f"  {'  ' * depth}[bold]{node.name}[/bold]")
-                show(node.children, f"{path}/", depth + 1)
+                show(node.children, counts, f"{path}/", depth + 1)
             else:
                 console.print(f"  {'  ' * depth}{node.name:22s} {counts[path]:6d}")
 
-    console.print(f"[bold]{root}[/bold] in {folders_dir} (tracks per folder now)")
-    show(tree)
-    console.print(
-        f"  write {len(plan.write)}, unchanged {len(plan.unchanged)}, "
-        f"remove {len(plan.remove)}, left alone (not ours) {len(plan.blocked)}"
-    )
-    for rel in plan.blocked:
-        console.print(f"  [yellow]not ours, kept: {rel}[/yellow]")
+    for root, plan in plans.items():
+        console.print(f"[bold]{root}[/bold] in {folders_dir} (tracks per folder now)")
+        show(trees[root], count_matches(trees[root], user2_values or []))
+        console.print(
+            f"  write {len(plan.write)}, unchanged {len(plan.unchanged)}, "
+            f"remove {len(plan.remove)}, left alone (not ours) {len(plan.blocked)}"
+        )
+        for rel in plan.blocked:
+            console.print(f"  [yellow]not ours, kept: {rel}[/yellow]")
     if not apply_changes:
         console.print("[yellow]Preview only - run with --apply to write folders[/yellow]")
         return
-    if not plan.changed:
+    changed = [plan for plan in plans.values() if plan.changed]
+    if not changed:
         console.print("[green]✓[/green] Folders already up to date")
         return
     backup = backup_folders(folders_dir, BACKUP_DIR, db_choice)
     console.print(f"Backed up Folders to {backup}")
-    apply_export(plan)
-    console.print(f"[green]✓[/green] Wrote {len(plan.write)} files, removed {len(plan.remove)}")
+    for plan in changed:
+        apply_export(plan)
+    console.print(
+        f"[green]✓[/green] Wrote {sum(len(p.write) for p in changed)} files, "
+        f"removed {sum(len(p.remove) for p in changed)}"
+    )
 
 
 @export.command("serato")

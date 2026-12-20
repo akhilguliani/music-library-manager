@@ -40,34 +40,3 @@ class TestNormalizationProcessor:
 
         assert processor.target_lufs == -16.0
         assert processor.max_workers == 4
-
-    def test_calculate_vdj_volume_positive_gain(self):
-        """Test VDJ volume calculation for positive gain."""
-        NormalizationProcessor(target_lufs=-14.0)
-
-        # If current LUFS is -18, we need +4dB gain
-        # Volume multiplier should be > 1.0
-        # Since we can't actually measure files, we test the formula
-
-        gain_db = 4.0  # Need to increase volume
-        expected_volume = 10 ** (gain_db / 20)
-
-        # ~1.585
-        assert expected_volume > 1.0
-
-    def test_calculate_vdj_volume_negative_gain(self):
-        """Test VDJ volume calculation for negative gain."""
-
-        gain_db = -4.0  # Need to decrease volume
-        expected_volume = 10 ** (gain_db / 20)
-
-        # ~0.631
-        assert expected_volume < 1.0
-
-    def test_calculate_vdj_volume_no_change(self):
-        """Test VDJ volume calculation when no change needed."""
-
-        gain_db = 0.0  # No change needed
-        expected_volume = 10 ** (gain_db / 20)
-
-        assert expected_volume == 1.0

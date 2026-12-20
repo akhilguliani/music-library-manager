@@ -216,6 +216,32 @@ class TestEnrich:
         rb.features_by_isrc.assert_not_called()
         assert out["reccobeats"] == prev["reccobeats"]
 
+    def test_switched_off_source_keeps_previous_record(self):
+        """A run without Last.fm (2026-12-14) dropped 300 cached Last.fm records."""
+        prev = {
+            "lastfm": {"status": "ok", "data": {"tags": ["zouk"]}, "fetched_at": "x"},
+            "musicbrainz": {
+                "status": "ok",
+                "data": {"old": 1},
+                "fetched_at": "2000-01-01T00:00:00+00:00",
+            },
+        }
+        mb = MagicMock()
+        mb.recording.return_value = {"new": 1}
+        out = enrich(
+            TrackQuery("A", "T"),
+            {"method": "acoustid", "mbid": "M"},
+            _clients(musicbrainz=mb),
+            prev,
+        )
+        assert out["lastfm"] == prev["lastfm"]
+        assert out["musicbrainz"]["data"] == {"new": 1}
+
+    def test_switched_off_source_kept_for_unconfirmed_identity(self):
+        prev = {"lastfm": {"status": "ok", "data": {"tags": ["zouk"]}, "fetched_at": "x"}}
+        out = enrich(TrackQuery("A", "T"), {"method": "none"}, _clients(), prev)
+        assert out == prev
+
 
 class TestResolveAndCache:
     @pytest.fixture
@@ -334,6 +360,26 @@ class TestSourceFailures:
         assert ident["method"] == "retry"
         assert "musicbrainz" in ident["failed_sources"]
         assert mb.search.call_count == 1  # failed source not retried within the track
+
+    def test_musicbrainz_busy_after_a_fingerprint_match_is_retry_not_a_crash(self):
+        """49 lookups failed outright on 2026-12-14 (HTTP 503 inside _mb_isrc)."""
+        acoustid, mb = MagicMock(), MagicMock()
+        acoustid.lookup.return_value = [
+            {"score": 0.97, "mbid": "M", "artist": "A", "title": "T", "duration": 200}
+        ]
+        mb.recording.side_effect = RuntimeError("HTTP 503: busy")
+        with patch.object(resolver, "fingerprint", return_value=(200, "fp")):
+            ident = resolve_identity(
+                TrackQuery("A", "T"), "/x.mp3", _clients(acoustid=acoustid, musicbrainz=mb)
+            )
+        assert ident["method"] == "retry"
+        assert "musicbrainz" in ident["failed_sources"]
+
+    def test_musicbrainz_busy_for_a_file_mbid_is_retry(self):
+        mb = MagicMock()
+        mb.recording.side_effect = RuntimeError("HTTP 503: busy")
+        ident = resolve_identity(TrackQuery("A", "T", mbid="M"), None, _clients(musicbrainz=mb))
+        assert ident["method"] == "retry"
 
     def test_retry_identity_resolved_again_next_run(self, tmp_path):
         f = tmp_path / "a.mp3"

@@ -820,6 +820,16 @@ Left alone: `PausableWorker.run` and its abstract methods are only reached by te
 - Unused methods (no caller in `src/`): `NormalizationProcessor.calculate_gain`, `.process_batch` and `.measurer`, `TrackTableModel.get_track_at_index`, `MixedInKeyReader.has_mik_data`.
 - Kept, though nothing in `src/` calls them: backup helpers (`restore_backup`, `get_latest_backup`, `get_backup_info`), player-engine queue/state methods (the engine is meant as an API), `CheckpointManager.list_resumable`/`cleanup_completed`/`iter_checkpoints` (resume was never wired into the GUI), `VDJDatabase.merge_from`, `SeratoExporter.list_crates`, `PathRemapper.remove_mapping`, `FileValidator.validate_song`/`find_missing_files`, `models_available`, `get_mood_tag`, `mean_auc`, `StarRatingWidget.set_read_only`.
 
+### Follow-ups on branch `feature/worker-followups` (2026-12-13)
+
+The four items the cleanup pass had left, on a branch on top of PR #5.
+
+- **Checkpoints.** `CheckpointManager.save` wrote the file in place: quitting mid-save left half a file, which loads as no checkpoint. Now temp file + `os.replace`. JSON is compact. `TaskState.mark_completed` looks paths up in a set kept beside the list (0.39 s to 0.02 s over 10,000 tracks; the file format is unchanged). Saving 1,000 times over a 10,000-track run costs about 6 s in total, so no throttling was added.
+- **Results tables.** Measured before building a batched signal: adding 10,000 rows took 110 s of main-thread time, for any run, not only cached files. Cause: columns set to `ResizeToContents` re-measure up to 1,000 rows on every `scrollToBottom`, and that was called per row. `_follow_new_rows` sets `setResizeContentsPrecision(0)` (visible rows) and scrolls once per burst through a zero-interval timer: 0.14 s. No batched signal needed.
+- **Button routing.** `ProgressWidget.follow(worker)` is the one place that points Pause/Resume/Cancel at the running worker; `AnalysisRunMixin._route_controls` is gone.
+- **`cpu_workers()`** in `batch_runner`, replacing nine copies of `max(1, cpu_count() - 1)`.
+- Correction to an earlier note: checkpoints are read back. `ui/app.py` shows the resume dialog at start-up (`list_incomplete`) and `NormalizationPanel.resume_task` continues the run. Only `list_resumable`, `cleanup_completed` and `iter_checkpoints` are unused.
+
 ## Commits
 
 | Commit | Summary |
@@ -852,3 +862,22 @@ Left alone: `PausableWorker.run` and its abstract methods are only reached by te
 | `087d2f3` | Tag editor shows the row just selected |
 | `e7674e8` | Tab key leaves tables |
 | `d254261` | Waveform cache dtype |
+| `eba26fb` | Metadata: switched-off sources keep their cached records; failed lookups logged and reported (overnight run 2026-12-14: confirmed identities 44% to 64%) |
+| `abf66ee` | `export artist-lists`: curated artist playlists (French Afro Love, French RnB & Pop, French-Caribbean Zouk & Kizomba, Afrobeats) as ordered static lists under `French & Afro`; first written by hand 2026-12-15 (backup `folders_mynvme_20261215_214224`) |
+| `710a6ac` | Mixed In Key's BPM stands in where VirtualDJ has not scanned a track (features, Play Paths, artist lists) |
+| `dc0a48f` | `analyze mik`: cache asked once, not once per track (was quadratic) |
+| `561d715` | `import-mik` rewritten: fills empty keys from the MIK cache, works on `D:/` tracks, preview by default |
+| `d072e48` | Artist lists: Afro Soul as its own list; first new-music pass 2026-12-15: 255 tracks (deezer Afro-Soul Mix, Afro Love, Deep House, 3 singles) through MIK read, features, energy (run #10), dance tags (#11), elements (#12), style `--untagged` (#13), hashtags (#14), keys for 252, `export folders` + `export artist-lists` applied |
+| `49abffc` | Metadata: MusicBrainz busy after a fingerprint match marks the track `retry`; `import-mik --apply` filled 4,217 empty keys; folders and artist lists re-exported with keys |
+| `e92ed77` | `normalize apply`/`measure`: VirtualDJ level written in the right sense (level, not gain), `D:/` tracks, cache-resumable, preview by default; House lists: 42 model-picked tracks appended by hand (backup `folders_mynvme_20261215_233102`) |
+| `aa7e265`, `733dea5` | Loudness parser takes the last JSON block (534 files unmeasured: a tag value held a `{`); `normalize apply` writes a level only when a second reading agrees (Mixed In Key 11 `ZVOLUMELUFS`, else sampled loudness). Applied at 3 dB on 2026-12-16: 89 corrected, 8 filled, 3 left (readings disagree); backup `database_mynvme_pre_levels_20261216_033536.xml` |
+| (data, 2026-12-16) | After VirtualDJ scanned 265 tracks: features recomputed for 27 new tracks whose VirtualDJ BPM differs from the Mixed In Key stand-in, plus `KiDi - Say Cheese` (missed in the first pass); runs #15-#19 wrote energy 1, dance 1, elements 5, style 1 (`--untagged`), hashtags 2, key 1; Play Paths (14 files) and artist lists (2 files) re-exported |
+| `349111b`, next | `/simplify` on the normalization commits; `docs/user-guide/new-music.md`; GUI Apply writes confirmed level corrections (and reads `D:/` tracks); measurement cache serves any target |
+| (data, 2026-12-16) | `normalize apply --tolerance 1.5 --apply`: 1,623 levels corrected, 26 left (readings disagree); backup `database_mynvme_pre_levels_20261216_041802.xml` |
+| next | `settle_doubtful`: third, true-stereo full-file reading for tracks whose readings disagree (the sampled reading is a mono mix). Applied at 1.5 dB: 24 more levels (classical, piano), 2 damaged files left; backup `database_mynvme_pre_levels_20261216_042500.xml` |
+| `b4204b1` | `export split-lists`: `R&B by Mood` (8 lists) and `Zouk by Genre` (11 lists) written 2026-12-16; backups `folders_mynvme_20261216_045515`/`_045516` |
+| (next) | `/simplify` on `1265c2f`, `8e9f759`, `b4204b1`: `checked_plan`/`write_levels` shared by CLI and GUI (GUI plan off the main thread, drive looked at once per Apply), one Folders backup per export command, one `_Rule` type and shared `ordered_list` for split lists, cache `get` via `get_batch`. Skipped: schema migration of measurements.db, caching/streaming the third reading, shared junk-genre list with style (would refit the style model), destructive-only Apply worker |
+| (next) | 2026-12-20 library update: `files replaced` (new command) moved tags/energy/plays of 250 swapped mp3s to their flac entries and removed the old entries (backup `database_mynvme_pre_replaced_20261220_025447.xml`). VirtualDJ had re-read file tags and wiped Grouping on 2,636 tracks (127 more reset to MIK `Energy N`): restored from `database_mynvme_pre_levels_20261216_042500.xml`. 695 files analysed (features, loudness); runs #20-#24 (energy 452, dance 485, elements 384, style 452 untagged, hashtags 64); 100 levels at 1.5 dB; folders, artist lists and split lists re-exported (39 static lists, 35,106 entries, 0 missing). `/simplify` not run on this commit |
+| (next) | Review of `084424f` for reuse/simplification (inline, small diff): one line in `carry_over`. Guide, wiki and CLAUDE.md now describe VirtualDJ's tag re-read wiping energy. Metadata run 2026-12-20: 703 tracks checked; MusicBrainz busy (503) for much of it, 1,873 identities left as `retry` |
+| (next) | CI fix: `test_replaced` CLI tests patched `is_offline` (they needed the music drive). `remap_path` (tag history, labels) now merges into a path that already has rows: `files replaced --apply` failed on 4 mp3 copies whose flac twins were already tagged (nothing was written; transaction rolled back). Applied afterwards: 4 old entries removed, Afro Soul list 194 flac; backup `pre_replaced` 2026-12-20 |
+| (next) | `export split-lists`: themed split `Christmas & Nutcracker` (All Christmas 31, Nutcracker 9, Zouk social 23), selected by words in artist/title/file name; new rule keys `text`, `not_text`, `all`, `tempo`, `not_genre`, `rest: None`. Album names are not used ("Christmas Extra" = ordinary DJ Kakah remixes) |

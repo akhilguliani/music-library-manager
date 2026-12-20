@@ -1,6 +1,6 @@
 """Normalization panel with workflow controls and parallel processing."""
 
-import multiprocessing
+import os
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from vdj_manager.config import DEFAULT_LUFS_TARGET
+from vdj_manager.analysis.batch_runner import cpu_workers
+from vdj_manager.config import AUDIO_EXTENSIONS, DEFAULT_LUFS_TARGET, VDJ_LEVEL
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
 from vdj_manager.normalize.measurement_cache import MeasurementCache
@@ -51,6 +52,7 @@ class NormalizationPanel(QWidget):
 
     measurement_started = Signal()
     measurement_completed = Signal(list)  # List of result dicts
+    levels_applied = Signal(int)  # tracks whose VirtualDJ level was written
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Initialize the normalization panel.
@@ -67,6 +69,8 @@ class NormalizationPanel(QWidget):
         self._checkpoint_manager = CheckpointManager()
         self._measurement_cache = MeasurementCache()
         self._task_state: TaskState | None = None
+        self._apply_lufs: dict[str, float] = {}  # local path -> LUFS of the running apply
+        self._apply_tracks: list[tuple[Song, str]] = []  # (song, local file) of that run
 
         self._setup_ui()
 
@@ -163,6 +167,19 @@ class NormalizationPanel(QWidget):
         self.lufs_spin.setToolTip("Target integrated loudness (streaming standard: -14 LUFS)")
         form_layout.addRow("Target:", self.lufs_spin)
 
+        # VirtualDJ level tolerance
+        self.tolerance_spin = QDoubleSpinBox()
+        self.tolerance_spin.setRange(0.5, 12.0)
+        self.tolerance_spin.setSingleStep(0.5)
+        self.tolerance_spin.setValue(VDJ_LEVEL["tolerance_db"])
+        self.tolerance_spin.setSuffix(" dB")
+        self.tolerance_spin.setDecimals(1)
+        self.tolerance_spin.setToolTip(
+            "Apply corrects a VirtualDJ level only when it is further than this "
+            "from the measured loudness"
+        )
+        form_layout.addRow("Level tolerance:", self.tolerance_spin)
+
         # Batch size
         self.batch_spin = QSpinBox()
         self.batch_spin.setRange(10, 500)
@@ -171,8 +188,8 @@ class NormalizationPanel(QWidget):
         form_layout.addRow("Batch Size:", self.batch_spin)
 
         # Parallel workers
-        cpu_count = multiprocessing.cpu_count()
-        default_workers = max(1, cpu_count - 1)
+        cpu_count = os.cpu_count() or 1
+        default_workers = cpu_workers()
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 20)
         self.workers_spin.setValue(default_workers)
@@ -203,7 +220,10 @@ class NormalizationPanel(QWidget):
 
         self.apply_btn = QPushButton("Apply Normalization")
         self.apply_btn.setEnabled(False)
-        self.apply_btn.setToolTip("Apply normalization to measured files")
+        self.apply_btn.setToolTip(
+            "Correct VirtualDJ's per-track level where it is clearly off "
+            "(audio files are not changed unless Destructive is ticked)"
+        )
         self.apply_btn.clicked.connect(self._on_apply_clicked)
         button_layout.addWidget(self.apply_btn)
 
@@ -223,7 +243,8 @@ class NormalizationPanel(QWidget):
 
         self.destructive_check = QCheckBox("Destructive")
         self.destructive_check.setToolTip(
-            "Modify files in-place (non-destructive uses ReplayGain tags)"
+            "Rewrite the audio files to the target loudness instead of "
+            "correcting VirtualDJ's level (asks first)"
         )
         button_layout.addWidget(self.destructive_check)
 
@@ -239,49 +260,37 @@ class NormalizationPanel(QWidget):
         else:
             # Count audio files only
             audio_count = sum(
-                1
-                for t in self._tracks
-                if not t.is_netsearch
-                and t.extension
-                in {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aiff", ".aif", ".ogg", ".opus"}
+                1 for t in self._tracks if not t.is_netsearch and t.extension in AUDIO_EXTENSIONS
             )
             self.track_count_label.setText(f"{audio_count} audio files")
             self.start_btn.setEnabled(audio_count > 0)
 
-    def _get_audio_paths(self) -> list[str]:
-        """Get list of audio file paths to process, respecting limit.
+    def _audio_tracks(self, on_disk_only: bool = False) -> list[tuple[Song, str]]:
+        """``(song, readable file)`` for every audio track, respecting the limit.
 
-        Returns:
-            List of file paths.
+        A ``D:/`` database path is read from the music drive; one that cannot
+        be found there is left out.
         """
-        paths = []
-        audio_extensions = {
-            ".mp3",
-            ".m4a",
-            ".aac",
-            ".flac",
-            ".wav",
-            ".aiff",
-            ".aif",
-            ".ogg",
-            ".opus",
-        }
-
-        for track in self._tracks:
-            if track.is_netsearch:
-                continue
-            if track.extension not in audio_extensions:
-                continue
-            # Skip Windows paths on macOS
-            if track.is_windows_path:
-                continue
-            paths.append(track.file_path)
+        from vdj_manager.player.paths import media_path
 
         limit = self.limit_spin.value()
-        if limit > 0:
-            paths = paths[:limit]
+        tracks: list[tuple[Song, str]] = []
+        for track in self._tracks:
+            if limit > 0 and len(tracks) >= limit:
+                break  # resolving a path looks at the drive: stop at the limit
+            if track.is_netsearch or track.extension not in AUDIO_EXTENSIONS:
+                continue
+            local = media_path(track.file_path)
+            if track.is_windows_path and local == track.file_path:
+                continue  # not on this machine
+            if on_disk_only and local != track.file_path:
+                continue
+            tracks.append((track, local))
+        return tracks
 
-        return paths
+    def _get_audio_paths(self, on_disk_only: bool = False) -> list[str]:
+        """Files to process."""
+        return [local for _, local in self._audio_tracks(on_disk_only)]
 
     def _on_start_clicked(self) -> None:
         """Handle start button click."""
@@ -374,7 +383,7 @@ class NormalizationPanel(QWidget):
         self._task_state = task_state
 
         # Get worker config (with defaults for backwards compatibility)
-        default_workers = max(1, multiprocessing.cpu_count() - 1)
+        default_workers = cpu_workers()
 
         # Create worker with existing state and parallel processing
         cache = self._measurement_cache if self.use_cache_check.isChecked() else None
@@ -433,7 +442,8 @@ class NormalizationPanel(QWidget):
             QMessageBox.information(self, "No Results", "Run measurement first.")
             return
 
-        if self.destructive_check.isChecked():
+        destructive = self.destructive_check.isChecked()
+        if destructive:
             reply = QMessageBox.warning(
                 self,
                 "Destructive Normalization",
@@ -443,7 +453,10 @@ class NormalizationPanel(QWidget):
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
-        paths = self._get_audio_paths()
+        # One look at the drive per run: the plan covers exactly the measured tracks.
+        # The destructive mode never follows a ``D:/`` path to the music drive.
+        self._apply_tracks = self._audio_tracks(on_disk_only=destructive)
+        paths = [local for _, local in self._apply_tracks]
         if not paths:
             return
 
@@ -452,7 +465,7 @@ class NormalizationPanel(QWidget):
             paths,
             config={
                 "target_lufs": self.lufs_spin.value(),
-                "destructive": self.destructive_check.isChecked(),
+                "destructive": destructive,
                 "batch_size": self.batch_spin.value(),
             },
         )
@@ -461,15 +474,18 @@ class NormalizationPanel(QWidget):
         self._apply_worker = ApplyNormalizationWorker(
             task_state,
             target_lufs=self.lufs_spin.value(),
-            destructive=self.destructive_check.isChecked(),
+            destructive=destructive,
             checkpoint_manager=self._checkpoint_manager,
             batch_size=self.batch_spin.value(),
             max_workers=self.workers_spin.value(),
             measurement_cache=cache,
         )
 
+        self._apply_lufs = {}
         self.progress_widget.connect_worker(self._apply_worker)
         self._apply_worker.result_ready.connect(self.results_table.add_result)
+        if not destructive:
+            self._apply_worker.result_ready.connect(self._collect_loudness)
         self._apply_worker.finished_work.connect(self._on_apply_finished)
 
         self.results_table.clear()
@@ -478,12 +494,62 @@ class NormalizationPanel(QWidget):
         self.start_btn.setEnabled(False)
         self._apply_worker.start()
 
+    @Slot(str, dict)
+    def _collect_loudness(self, path: str, result: dict) -> None:
+        from vdj_manager.normalize.vdj_level import valid_lufs
+
+        if result.get("success") and valid_lufs(result.get("current_lufs")):
+            self._apply_lufs[path] = result["current_lufs"]
+
     @Slot(bool, str)
     def _on_apply_finished(self, success: bool, message: str) -> None:
         """Handle normalization completion."""
         self.start_btn.setEnabled(True)
         self.apply_btn.setEnabled(self.results_table.row_count() > 0)
         self.export_csv_btn.setEnabled(self.results_table.row_count() > 0)
+        if success and self._apply_lufs:
+            self._apply_levels()
+
+    def _apply_levels(self) -> None:
+        """Turn the finished measurements into VirtualDJ level corrections:
+        plan, confirm with a second reading, ask, back up, write."""
+        from vdj_manager.analysis.track_filter import skip_reason
+        from vdj_manager.normalize.vdj_level import checked_plan, write_levels
+        from vdj_manager.ui.saving import ready_to_write, run_off_thread, save_database
+
+        if self._database is None:
+            return
+        # The same tracks the command line corrects (folders and lengths left alone).
+        tracks = [(song, local) for song, local in self._apply_tracks if not skip_reason(song)]
+        # Reads caches and may decode whole files: keep the window painting.
+        plan = run_off_thread(checked_plan, tracks, self._apply_lufs, self.tolerance_spin.value())
+        self._apply_lufs = {}
+        self._apply_tracks = []
+        kept = "\n".join(f"  {count}  {reason}" for reason, count in plan.kept.most_common())
+        if not plan.changes:
+            QMessageBox.information(
+                self,
+                "VirtualDJ Levels",
+                f"No level needs correcting.\n\nLeft as they are:\n{kept}",
+            )
+            return
+        fills = plan.fills
+        reply = QMessageBox.question(
+            self,
+            "Correct VirtualDJ Levels",
+            f"Correct {len(plan.changes) - fills} levels and fill {fills} empty ones?\n"
+            f"(VirtualDJ level 1.0 = {plan.reference:.1f} LUFS in this database)\n\n"
+            f"Left as they are:\n{kept}\n\n"
+            "The database is backed up first. Audio files are not changed.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        if not ready_to_write(self, self._database, "pre_levels"):
+            return
+        written = write_levels(self._database, plan)
+        if save_database(self, self._database):
+            self.levels_applied.emit(written)
 
     def _on_export_csv(self) -> None:
         """Handle CSV export button click."""

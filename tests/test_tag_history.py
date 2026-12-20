@@ -93,6 +93,19 @@ def test_remap_path_moves_history(history):
     assert history.track_history("D:/old.mp3") == []
 
 
+def test_remap_path_onto_a_track_that_owns_the_same_tag(history):
+    """Both entries were tagged before the old one was folded into the new (2026-12-20)."""
+    run = _run(history)
+    history.record_changes(
+        run,
+        "dance",
+        [("D:/old.mp3", ["#chill", "#slow"], {}, [], {}), ("D:/new.flac", ["#chill"], {}, [], {})],
+    )
+    history.remap_path("D:/old.mp3", "D:/new.flac")
+    assert history.owned_tags("dance", ["D:/new.flac"])["D:/new.flac"] == {"#chill", "#slow"}
+    assert history.owned_tags("dance", ["D:/old.mp3"]).get("D:/old.mp3", set()) == set()
+
+
 def test_many_paths(history):
     run = _run(history)
     paths = [f"D:/{i}.mp3" for i in range(1200)]

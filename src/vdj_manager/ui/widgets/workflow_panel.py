@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import multiprocessing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from vdj_manager.analysis.analysis_cache import DEFAULT_ANALYSIS_CACHE_PATH
+from vdj_manager.analysis.batch_runner import cpu_workers
 from vdj_manager.config import AUDIO_EXTENSIONS, get_lastfm_api_key
 from vdj_manager.core.database import VDJDatabase
 from vdj_manager.core.models import Song
@@ -115,10 +115,9 @@ class WorkflowPanel(AnalysisRunMixin, QWidget):
         self.energy_check.setChecked(True)
         energy_row.addWidget(self.energy_check)
         energy_row.addWidget(QLabel("Workers:"))
-        cpu_count = multiprocessing.cpu_count()
         self.energy_workers_spin = QSpinBox()
         self.energy_workers_spin.setRange(1, 20)
-        self.energy_workers_spin.setValue(max(1, cpu_count - 1))
+        self.energy_workers_spin.setValue(cpu_workers())
         energy_row.addWidget(self.energy_workers_spin)
         energy_row.addStretch()
         config_layout.addLayout(energy_row)
@@ -136,7 +135,7 @@ class WorkflowPanel(AnalysisRunMixin, QWidget):
         mood_row.addWidget(QLabel("Workers:"))
         self.mood_workers_spin = QSpinBox()
         self.mood_workers_spin.setRange(1, 20)
-        self.mood_workers_spin.setValue(max(1, cpu_count - 1))
+        self.mood_workers_spin.setValue(cpu_workers())
         mood_row.addWidget(self.mood_workers_spin)
         mood_row.addStretch()
         config_layout.addLayout(mood_row)
@@ -195,7 +194,7 @@ class WorkflowPanel(AnalysisRunMixin, QWidget):
         norm_row.addWidget(QLabel("Workers:"))
         self.norm_workers_spin = QSpinBox()
         self.norm_workers_spin.setRange(1, 20)
-        self.norm_workers_spin.setValue(max(1, cpu_count - 1))
+        self.norm_workers_spin.setValue(cpu_workers())
         norm_row.addWidget(self.norm_workers_spin)
         norm_row.addStretch()
         config_layout.addLayout(norm_row)
@@ -256,10 +255,6 @@ class WorkflowPanel(AnalysisRunMixin, QWidget):
                 status,
             ],
         )
-        # Pause/resume/cancel go to whichever worker the operation is running.
-        for kind in ("energy", "mood", "genre", "norm"):
-            self._route_controls(kind, getattr(self, f"{kind}_progress"))
-
         layout.addStretch()
 
         scroll.setWidget(scroll_widget)
@@ -299,8 +294,7 @@ class WorkflowPanel(AnalysisRunMixin, QWidget):
         worker.result_ready.connect(getattr(self, f"_on_{kind}_result"))
         worker.finished_work.connect(getattr(self, f"_on_{kind}_finished"))
         worker.error.connect(lambda e: self._on_worker_error(name, e))
-        worker.progress.connect(progress.update_progress)
-        worker.status_changed.connect(progress.on_status_changed)
+        progress.follow(worker)
 
         progress.reset()
         progress.start(total)
@@ -466,7 +460,7 @@ class WorkflowPanel(AnalysisRunMixin, QWidget):
         self._genre_counts = {"analyzed": 0, "cached": 0, "failed": 0}
         worker = GenreWorker(
             tracks,
-            max_workers=1 if enable_online else max(1, multiprocessing.cpu_count() - 1),
+            max_workers=1 if enable_online else cpu_workers(),
             cache_db_path=str(DEFAULT_ANALYSIS_CACHE_PATH),
             enable_online=enable_online,
             lastfm_api_key=get_lastfm_api_key() if enable_online else None,

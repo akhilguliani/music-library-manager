@@ -1,6 +1,5 @@
 """Audio normalization processor using ffmpeg with parallel processing."""
 
-import multiprocessing
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -8,8 +7,9 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..analysis.batch_runner import cpu_workers
 from ..config import DEFAULT_LUFS_TARGET
-from .loudness import LoudnessMeasurer
+from .loudness import LoudnessMeasurer, run_ffmpeg
 
 
 @dataclass
@@ -136,7 +136,7 @@ def _normalize_single_file(args: tuple) -> NormalizationResult:
         temp_output = input_path.with_suffix(f".normalized{input_path.suffix}")
 
         # Second pass: apply normalization
-        result = subprocess.run(
+        result = run_ffmpeg(
             [
                 ffmpeg_path,
                 "-i",
@@ -151,8 +151,6 @@ def _normalize_single_file(args: tuple) -> NormalizationResult:
                 "-y",
                 str(temp_output),
             ],
-            capture_output=True,
-            text=True,
             timeout=300,
         )
 
@@ -207,24 +205,27 @@ class NormalizationProcessor:
         """
         self.target_lufs = target_lufs
         self.ffmpeg_path = ffmpeg_path
-        self.max_workers = max_workers or max(1, multiprocessing.cpu_count() - 1)
+        self.max_workers = max_workers or cpu_workers()
 
     def measure_batch_parallel(
         self,
         file_paths: list[str],
         callback: Callable[[NormalizationResult], None] | None = None,
+        cache_db_path: str | None = None,
     ) -> list[NormalizationResult]:
         """Measure loudness for multiple files in parallel.
 
         Args:
             file_paths: List of file paths
             callback: Optional callback for progress updates
+            cache_db_path: Measurement cache to read and fill, so an
+                interrupted run resumes and a re-run costs nothing
 
         Returns:
             List of NormalizationResult objects
         """
         results = []
-        args_list = [(fp, self.target_lufs, self.ffmpeg_path) for fp in file_paths]
+        args_list = [(fp, self.target_lufs, self.ffmpeg_path, cache_db_path) for fp in file_paths]
 
         with ProcessPoolExecutor(max_workers=self.max_workers) as executor:
             futures = {executor.submit(_measure_single_file, args): args[0] for args in args_list}

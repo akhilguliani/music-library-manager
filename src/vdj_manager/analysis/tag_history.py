@@ -226,10 +226,15 @@ class TagHistory:
             conn.executemany("INSERT OR REPLACE INTO owned VALUES (?, ?, ?, ?, ?)", upserts)
 
     def remap_path(self, old: str, new: str) -> None:
-        """Follow a database path rename (``files remap``)."""
+        """Follow a database path rename (``files remap``, ``files replaced``).
+
+        Where ``new`` already owns a tag (both entries were tagged), its own
+        row stays and the old one goes.
+        """
         with self._connect() as conn:
             conn.execute("UPDATE events SET file_path = ? WHERE file_path = ?", (new, old))
-            conn.execute("UPDATE owned SET file_path = ? WHERE file_path = ?", (new, old))
+            conn.execute("UPDATE OR IGNORE owned SET file_path = ? WHERE file_path = ?", (new, old))
+            conn.execute("DELETE FROM owned WHERE file_path = ?", (old,))
 
     def track_history(self, file_path: str) -> list[dict[str, Any]]:
         """Every recorded event for one track, oldest first."""

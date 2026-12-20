@@ -174,6 +174,21 @@ vdj-manager files remap "D:/MyMusic/" "/Volumes/External/MyMusic/"
 vdj-manager files remap --apply --mynvme
 ```
 
+### `files replaced`
+
+Move a track's data to the file that replaced it, for example after swapping an mp3 for a flac. VirtualDJ adds the new file as a new track; the old entry, whose file is gone, still holds the hashtags, energy and play history.
+
+Each entry whose file is gone is paired with the one entry in the same folder that has the same name (leading track number and extension aside) and the same length. Hashtags, energy, rating and colour move over where the new entry has none, play counts add up, the track is renamed in the tag history and the labels, and the old entry is removed. Where a renamed copy in the old format sits next to the new format, the new format is taken. Anything unclear is listed and left alone, and tracks on a drive that is not connected are never treated as gone. No file is touched.
+
+```bash
+vdj-manager files replaced [OPTIONS]
+
+Options:
+  --apply            Write (VirtualDJ closed; database backed up first)
+  --show INTEGER     Pairs to list in the preview
+  --local / --mynvme
+```
+
 ### `files duplicates`
 
 Find duplicate entries.
@@ -388,16 +403,19 @@ vdj-manager analyze mik [--sample N] [--limit N] [--force] [--workers 4] [--loca
 
 ### `analyze import-mik`
 
-Import existing Mixed In Key tags from audio files.
+Copy Mixed In Key's key into the database Key field, from the data cached by `analyze mik` (run that first). Fills empty Key fields only; `--overwrite` also replaces keys that differ from MIK's. Energy is not touched (`analyze energy-scale` owns it). Works for `D:/` tracks resolved to the local drive. Previews by default; `--apply` refuses while VirtualDJ runs and backs up the database.
 
 ```bash
 vdj-manager analyze import-mik [OPTIONS]
 
 Options:
-  --dry-run     Preview without importing
-  --local       Use local database
-  --mynvme      Use MyNVMe database
+  --apply         Write keys to database.xml (default: preview)
+  --overwrite     Also replace keys that differ from MIK's
+  --folder TEXT   Only tracks under this database folder (repeatable)
+  --local / --mynvme
 ```
+
+New music, in order: VirtualDJ adds the files, Mixed In Key analyses them, then `analyze mik`, `analyze import-mik --apply`, `analyze features`, `analyze energy-scale --apply`, `analyze dance-tags --apply`, `analyze elements --apply`, `analyze style --untagged --apply`, `analyze hashtags --apply`, `export folders --apply`, `export artist-lists --apply`. A VirtualDJ batch analysis is not needed first: MIK's BPM stands in until VirtualDJ scans a track.
 
 ---
 
@@ -431,51 +449,33 @@ vdj-manager tag set "/path/to/track.mp3" energy 7
 
 ### `normalize measure`
 
-Measure current loudness levels using parallel processing.
+Measure integrated loudness (LUFS) of every eligible track with ffmpeg. Results are cached in `~/.vdj_manager/measurements.db`, so a re-run measures only new or changed files and an interrupted run resumes. `D:/` database paths are read from the local drive. Nothing is written to database.xml or audio files. The summary also reports which LUFS corresponds to VirtualDJ's level 1.0 in this database.
 
 ```bash
 vdj-manager normalize measure [OPTIONS]
 
 Options:
-  --export PATH         Export results to CSV
+  --export PATH         Export results to CSV (path, artist, title, LUFS, VirtualDJ level in dB)
   -w, --workers INT     Number of parallel workers
   -n, --limit INT       Limit number of tracks
-  --local               Use local database
-  --mynvme              Use MyNVMe database
-```
-
-**Example:**
-```bash
-# Fast measurement with 8 workers
-vdj-manager normalize measure --workers 8 --export results.csv
+  --local / --mynvme
 ```
 
 ### `normalize apply`
 
-Apply loudness normalization.
+Correct VirtualDJ's per-track level (`Scan/@Volume`) from measured loudness. VirtualDJ stores how loud a track *is* (louder track, larger value) and its auto-gain evens tracks out; the value is not a gain to apply. The command fills missing levels and corrects those more than `--tolerance` dB away from the measured LUFS. Left alone: tracks VirtualDJ has not scanned yet (it sets the level itself when it scans), tracks with a hand-set gain (`Infos/@Gain`), tracks without a usable measurement, and tracks whose loudness is not confirmed by a second reading within 2 dB (Mixed In Key 11's own LUFS where it has one, otherwise the sampled loudness from `analyze features`); a disagreement is settled by a third, true-stereo reading of the whole file, and what still disagrees is listed, not written. Previews by default; `--apply` refuses while VirtualDJ runs and backs up the database.
 
 ```bash
 vdj-manager normalize apply [TARGET] [OPTIONS]
 
-Arguments:
-  TARGET      Target LUFS (default: -14.0)
-
 Options:
-  --destructive        Rewrite audio files
-  --dry-run            Preview without changes
+  --apply              Write levels to database.xml (default: preview)
+  --tolerance FLOAT    Correct levels further than this many dB off (default: 2)
+  --show INT           Largest corrections to list (default: 15)
+  --destructive        Rewrite audio files to TARGET LUFS instead (local-path tracks; asks first)
   -w, --workers INT    Number of parallel workers
   -n, --limit INT      Limit number of tracks
-  --local              Use local database
-  --mynvme             Use MyNVMe database
-```
-
-**Examples:**
-```bash
-# Non-destructive (adjust VDJ Volume field)
-vdj-manager normalize apply -14 --workers 8
-
-# Destructive (rewrite files)
-vdj-manager normalize apply -14 --destructive
+  --local / --mynvme
 ```
 
 ---
@@ -493,6 +493,40 @@ Options:
   --apply          Write the folders (default: preview)
   --root NAME      Root folder name (default: VDJ Manager Tags)
   --folders PATH   VirtualDJ Folders directory (default: next to the database)
+  --local / --mynvme
+```
+
+### `export artist-lists`
+
+Curated artist playlists as static VirtualDJ lists under their own root folder (`French & Afro`, separate from `VDJ Manager Tags`). One list per entry in `config.ARTIST_LISTS`: artist names (whole names, accents and case ignored; an untagged file is matched on its file name), optional Genre values and database folders. A track joins the first list it matches, copies of a song are reduced to the one played most, and each list is ordered like a Play Path (energy, then felt BPM and Camelot key). The usual skip rules apply. Static lists do not update by themselves: re-run after adding tracks or editing the config. Previews by default; `--apply` refuses while VirtualDJ runs, backs up the Folders directory, and only replaces files listed in its manifest.
+
+```bash
+vdj-manager export artist-lists [OPTIONS]
+
+Options:
+  --apply          Write the lists (default: preview)
+  --root NAME      Root folder name (default: French & Afro)
+  --folders PATH   VirtualDJ Folders directory (default: next to the database)
+  --local / --mynvme
+```
+
+### `export split-lists`
+
+Divide a group of tracks into ordered static lists, one root folder per entry in `config.SPLIT_LISTS`:
+
+- **R&B by Mood**: tracks with Genre R&B or Soul, in an R&B folder, or carrying your `#rnb` tag (the Afro-Soul folder is left out; it has its own list). A track is in every mood list it is tagged with (Sensual, Romantic, Melancholic, Uplifting, Playful, Dark, Dreamy); tracks without a mood tag go to "No clear mood".
+- **Zouk by Genre**: every track tagged `#zouk`, grouped by the Genre field (Zouk Remixes, Zouk Originals, Kizomba & African, R&B & Soul, Hip-Hop, Latin & Brazilian, Electronic, Pop, Rock & Alternative, World & Other styles). Where the Genre field is empty or "Other", a title that says remix, edit or bootleg puts the track in Zouk Remixes; the rest go to "Other & unknown".
+- **Christmas & Nutcracker**: tracks whose artist, title or file name says so (Christmas, Nutcracker, Sugar Plum, Jingle Bells, Winter Wonderland, New Year and similar; the album name is not used), plus the "Christmas Crystals" folder. Lists: "All Christmas", "Nutcracker", and "Zouk social" (tagged `#zouk` or `#kizomba`, a zouk Genre, or a felt tempo of 60–98 BPM; classical recordings are left out). The words and the tempo range are in `config.SPLIT_LISTS`.
+
+Copies of a song are reduced to the one played most, and each list flows by energy, felt BPM and key. Re-run after tagging new tracks. Previews by default.
+
+```bash
+vdj-manager export split-lists [OPTIONS]
+
+Options:
+  --apply              Write the lists (VirtualDJ closed; Folders backed up first)
+  --only TEXT          Only the split with this root folder name
+  --folders DIRECTORY  VirtualDJ Folders directory
   --local / --mynvme
 ```
 

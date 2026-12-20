@@ -54,21 +54,44 @@ class TestCacheMissAndHit:
         assert cached["lra"] == 7.3
         assert cached["threshold"] == -28.0
 
-    def test_different_target_lufs_is_separate_entry(self, cache, audio_file):
-        cache.put(audio_file, -14.0, _sample_result(gain_db=4.5))
-        cache.put(audio_file, -16.0, _sample_result(gain_db=2.5))
+    def test_a_measurement_serves_every_target(self, cache, audio_file):
+        """Loudness belongs to the file; only the gain depends on the target.
+        Measuring at another target used to re-run ffmpeg on the whole library."""
+        cache.put(audio_file, -14.0, _sample_result())
 
-        cached_14 = cache.get(audio_file, -14.0)
+        assert cache.get(audio_file, -14.0)["gain_db"] == 4.5
         cached_16 = cache.get(audio_file, -16.0)
-        assert cached_14["gain_db"] == 4.5
+        assert cached_16["integrated_lufs"] == -18.5
         assert cached_16["gain_db"] == 2.5
 
-    def test_put_overwrites_existing(self, cache, audio_file):
-        cache.put(audio_file, -14.0, _sample_result(gain_db=4.5))
-        cache.put(audio_file, -14.0, _sample_result(gain_db=3.0))
+    def test_put_replaces_the_files_other_rows(self, cache, audio_file):
+        cache.put(audio_file, -14.0, _sample_result(integrated_lufs=-18.5))
+        cache.put(audio_file, -16.0, _sample_result(integrated_lufs=-17.0))
 
-        cached = cache.get(audio_file, -14.0)
-        assert cached["gain_db"] == 3.0
+        assert cache.stats()["count"] == 1
+        assert cache.get(audio_file, -14.0)["integrated_lufs"] == -17.0
+
+    def test_rows_stored_per_target_before_are_still_read(self, cache, audio_file):
+        """Existing caches hold one row per (file, target): the newest valid one is used."""
+        import sqlite3
+
+        stat = os.stat(audio_file)
+        conn = sqlite3.connect(cache.db_path)
+        for target, lufs, when, mtime in (
+            (-14.0, -18.5, "2026-02-08T10:00:00", stat.st_mtime),
+            (-16.0, -18.4, "2026-03-01T10:00:00", stat.st_mtime),
+            (-12.0, -9.0, "2026-04-01T10:00:00", stat.st_mtime - 5),  # before the file changed
+        ):
+            conn.execute(
+                "INSERT INTO measurements (file_path, target_lufs, mtime, file_size, "
+                "integrated_lufs, measured_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (audio_file, target, mtime, stat.st_size, lufs, when),
+            )
+        conn.commit()
+        conn.close()
+
+        assert cache.get(audio_file, -14.0)["integrated_lufs"] == -18.4
+        assert cache.get_batch([audio_file], -14.0)[audio_file]["integrated_lufs"] == -18.4
 
     def test_get_nonexistent_file_returns_none(self, cache):
         assert cache.get("/no/such/file.mp3", -14.0) is None
@@ -126,8 +149,8 @@ class TestBatchGet:
             files.append(str(p))
 
         # Cache only first two
-        cache.put(files[0], -14.0, _sample_result(gain_db=1.0))
-        cache.put(files[1], -14.0, _sample_result(gain_db=2.0))
+        cache.put(files[0], -14.0, _sample_result(integrated_lufs=-15.0))
+        cache.put(files[1], -14.0, _sample_result(integrated_lufs=-16.0))
 
         hits = cache.get_batch(files, -14.0)
         assert len(hits) == 2
@@ -157,13 +180,13 @@ class TestBatchGet:
         for f in files[6:]:
             assert f not in hits
 
-    def test_batch_get_wrong_target_lufs(self, cache, tmp_path):
-        """Batch with different target LUFS should not return hits."""
+    def test_batch_get_serves_another_target(self, cache, tmp_path):
         p = tmp_path / "song.mp3"
         p.write_bytes(b"\x00" * 256)
         cache.put(str(p), -14.0, _sample_result())
         hits = cache.get_batch([str(p)], -16.0)
-        assert hits == {}
+        assert hits[str(p)]["integrated_lufs"] == -18.5
+        assert hits[str(p)]["gain_db"] == 2.5
 
     def test_batch_get_invalidates_stale(self, cache, tmp_path):
         """Batch get should skip entries where file has changed."""
@@ -180,8 +203,7 @@ class TestClearAndStats:
 
     def test_clear_removes_all(self, cache, audio_file):
         cache.put(audio_file, -14.0, _sample_result())
-        cache.put(audio_file, -16.0, _sample_result())
-        assert cache.stats()["count"] == 2
+        assert cache.stats()["count"] == 1
 
         cache.clear()
         assert cache.stats()["count"] == 0

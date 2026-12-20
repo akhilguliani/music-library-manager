@@ -124,6 +124,7 @@ class VDJDatabase:
                 PlayCount=self._safe_int(infos_elem.get("PlayCount")),
                 Bitrate=self._safe_int(infos_elem.get("Bitrate")),
                 Cover=infos_elem.get("Cover"),
+                Gain=self._safe_float(infos_elem.get("Gain")),
             )
 
         # Parse Scan
@@ -417,6 +418,13 @@ class VDJDatabase:
             song.pois = non_cue_pois + new_cue_pois
 
         return True
+
+    def raw_attributes(self, file_path: str, child: str) -> dict[str, str]:
+        """The XML attributes of a song's ``child`` element (e.g. ``Infos``),
+        including those the models do not carry; empty when there is none."""
+        song_elem = self._filepath_to_elem.get(file_path)
+        elem = song_elem.find(child) if song_elem is not None else None
+        return {str(k): str(v) for k, v in elem.attrib.items()} if elem is not None else {}
 
     @_mutates
     def remap_path(self, old_path: str, new_path: str) -> bool:
