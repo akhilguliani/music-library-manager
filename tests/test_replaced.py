@@ -113,6 +113,8 @@ def cli_setup(db, tmp_path):
             side_effect=lambda p: _local(p),
         ),
         patch("vdj_manager.analysis.tag_history.TagHistory", return_value=history),
+        # The music drive is not there on CI: without this every D:/ track is "offline".
+        patch("vdj_manager.files.validator.FileValidator.is_offline", return_value=False),
         patch("vdj_manager.core.database.prepare_write") as prepare,
     ):
         yield db, history, prepare
