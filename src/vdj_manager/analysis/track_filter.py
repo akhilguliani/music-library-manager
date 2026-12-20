@@ -87,9 +87,13 @@ class TrackResolver:
             mappings = {**ANALYSIS_PATH_FALLBACKS, **DEFAULT_PATH_MAPPINGS}
         self._remapper = PathRemapper(mappings)
 
+    def candidate_path(self, file_path: str) -> str:
+        """Where ``file_path`` would be on this machine (it may not exist)."""
+        return self._remapper.remap_path(file_path) or file_path
+
     def local_path(self, file_path: str) -> str | None:
         """Return a local path for ``file_path`` if the file exists, else None."""
-        candidate = self._remapper.remap_path(file_path) or file_path
+        candidate = self.candidate_path(file_path)
         return candidate if os.path.exists(candidate) else None
 
 

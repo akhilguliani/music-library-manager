@@ -77,6 +77,7 @@ Each tagging command, run again without `--apply`, should report nothing left to
 
 - **Tagged before VirtualDJ scanned:** after the scan, run step 3's `analyze features` again for the affected tracks (their cached tempo came from Mixed In Key), then step 4 and step 6. Previews show exactly which tracks change.
 - **A track shows up with no energy or tags:** it was probably skipped for having no duration before the scan. Steps 3–6 pick it up.
+- **A file was swapped for another format (mp3 → flac):** let VirtualDJ and Mixed In Key scan the new files, then run `vdj-manager files replaced --mynvme` (preview) and again with `--apply`. It moves the hashtags, energy and play history from the old entry to the new file and removes the old entry. Then run steps 3–6: the new files need their own features and loudness, and the static lists must point at the new files.
 - **Mixed In Key was run later:** `analyze mik`, then `import-mik`; MIK rewrites the files' tags, so `normalize measure` re-measures those files on its next run.
 
 ## What is left alone

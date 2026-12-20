@@ -644,6 +644,69 @@ def files_remap(
             console.print(f"[green]✓[/green] Remapped {remapped} paths ({failed} failed)")
 
 
+@files.command("replaced")
+@click.option("--apply", "apply_changes", is_flag=True, help="Write (default: preview)")
+@click.option("--show", default=15, show_default=True, help="Pairs to list in the preview")
+@click.option("--local", "db_choice", flag_value="local", help="Use local database")
+@click.option(
+    "--mynvme", "db_choice", flag_value="mynvme", default=True, help="Use MyNVMe database"
+)
+def files_replaced(apply_changes: bool, show: int, db_choice: str):
+    """Move a track's data to the file that replaced it (e.g. mp3 -> flac).
+
+    When a file is swapped for another format, VirtualDJ adds the new file
+    as a new track and the old entry keeps the hashtags, energy and play
+    history. This pairs each entry whose file is gone with the one entry in
+    the same folder that has the same name (track number and extension
+    aside) and the same length, moves the data over, renames the track in
+    the tag history and the labels, and removes the old entry. Entries on a
+    drive that is not connected are never treated as gone. Previews by
+    default; --apply refuses while VirtualDJ runs and backs up first.
+    """
+    from collections import Counter
+    from pathlib import PureWindowsPath
+
+    from .analysis.labels import LabelStore
+    from .analysis.tag_history import TagHistory
+    from .analysis.track_filter import TrackResolver
+    from .files.replaced import carry_over, find_replacements
+    from .files.validator import FileValidator
+
+    db = _open_db(db_choice)
+    if db is None:
+        return
+    resolver, validator = TrackResolver(), FileValidator()
+    songs = [
+        s
+        for s in db.songs.values()
+        if not validator.is_offline(resolver.candidate_path(s.file_path))
+    ]
+    if validator.offline_volumes:
+        console.print(f"[yellow]Not connected, left out: {validator.offline_volumes}[/yellow]")
+    pairs, unresolved = find_replacements(songs, resolver.local_path)
+    console.print(f"Replaced files: {len(pairs)} (unclear, left alone: {len(unresolved)})")
+    for pair in pairs[:show]:
+        console.print(f"  {pair.old.file_path}\n    -> {PureWindowsPath(pair.new.file_path).name}")
+    for song in unresolved[:show]:
+        console.print(f"  [yellow]unclear: {song.file_path}[/yellow]")
+    if not apply_changes:
+        console.print("[yellow]Preview only - run with --apply to write[/yellow]")
+        return
+    if not pairs:
+        return
+    _prepare_write_or_exit(db, "pre_replaced")
+    history, labels = TagHistory(), LabelStore()
+    moved: Counter[str] = Counter()
+    for pair in pairs:
+        moved.update(carry_over(db, pair))
+        history.remap_path(pair.old.file_path, pair.new.file_path)
+        labels.remap_path(pair.old.file_path, pair.new.file_path)
+        db.remove_song(pair.old.file_path)
+    db.save()
+    carried = ", ".join(f"{name} {count}" for name, count in moved.most_common())
+    console.print(f"[green]✓[/green] Updated {len(pairs)} tracks (carried over: {carried})")
+
+
 @files.command("duplicates")
 @click.option("--by-hash", is_flag=True, help="Find exact duplicates by file hash (slow)")
 @click.option("--local", "db_choice", flag_value="local", help="Check local database")

@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1714 tests)
+pytest tests/ -v                    # Run all tests (1722 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -49,7 +49,7 @@ vdj_manager/
 │   ├── database.py     # VDJDatabase - lxml-based XML parser/writer
 │   ├── models.py       # Pydantic models (Song, Tags, Infos, Scan, Poi)
 │   └── backup.py       # Backup management
-├── files/              # File operations (scanner, validator, path_remapper, duplicates, tag_io)
+├── files/              # File operations (scanner, validator, path_remapper, duplicates, tag_io, replaced)
 ├── analysis/           # Audio analysis (energy, mood models, online mood via Last.fm/MusicBrainz)
 │   ├── audio_features.py  # AudioFeatureExtractor incl. features:v2 vector (felt tempo, LUFS, HPSS, mode)
 │   ├── model_suite.py     # Essentia EffNet/MusiCNN embeddings + all heads, graphs loaded once per process
@@ -216,6 +216,11 @@ vdj_manager/
 - `MeasurementCache` is target-agnostic: one measurement per file serves any target (`gain_db` computed on read; `put` deletes the file's other rows; the `target_lufs` column/key is legacy, newest valid row wins)
 - Adding new music is a documented routine: `docs/user-guide/new-music.md` (VirtualDJ scan first, then Mixed In Key, cache steps, tagging with `style --untagged`, level check, exports)
 - `normalize measure` / `apply` use `choose_tracks` (so `D:/` works) and `cli._measure_loudness` (MeasurementCache first, `measure_batch_parallel(cache_db_path=...)` for the rest: resumable); `apply` previews by default and writes through `prepare_write`; `--destructive` is the only path that touches audio
+
+**Replaced files (`files replaced`):**
+- `files/replaced.py`: `find_replacements(songs, local_path)` pairs an entry whose file is gone with the one entry in the same folder with the same name (`_name`: no track number, no extension, NFC) and length within 2 s; of several candidates only the one in another format counts (a renamed mp3 next to the new flac); `carry_over()` moves User2/Grouping/Rating/Color where the new entry has none, adds play counts, keeps the earlier FirstSeen; the command remaps `TagHistory`/`LabelStore`, removes the old entry, and leaves out offline volumes
+- `VDJDatabase.raw_attributes(path, child)` reads XML attributes the models do not carry (`FirstPlay`); `TrackResolver.candidate_path()` = the local path whether or not it exists
+- Caches are keyed by the local file, so a replaced file needs features, loudness and MIK data again; static lists hold file paths, so re-export after a swap (250 tracks swapped 2026-12-20)
 
 **Mixed In Key data:**
 - `analyze mik` caches only file-tag reads (`mik-tags:v1`) and merges MIK's collection (`Collection10` then `Collection11`, immutable read-only) fresh every run via `load_mik_records()`; collection paths come from macOS bookmarks and are matched with `path_key()` (NFC)

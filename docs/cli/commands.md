@@ -174,6 +174,21 @@ vdj-manager files remap "D:/MyMusic/" "/Volumes/External/MyMusic/"
 vdj-manager files remap --apply --mynvme
 ```
 
+### `files replaced`
+
+Move a track's data to the file that replaced it, for example after swapping an mp3 for a flac. VirtualDJ adds the new file as a new track; the old entry, whose file is gone, still holds the hashtags, energy and play history.
+
+Each entry whose file is gone is paired with the one entry in the same folder that has the same name (leading track number and extension aside) and the same length. Hashtags, energy, rating and colour move over where the new entry has none, play counts add up, the track is renamed in the tag history and the labels, and the old entry is removed. Where a renamed copy in the old format sits next to the new format, the new format is taken. Anything unclear is listed and left alone, and tracks on a drive that is not connected are never treated as gone. No file is touched.
+
+```bash
+vdj-manager files replaced [OPTIONS]
+
+Options:
+  --apply            Write (VirtualDJ closed; database backed up first)
+  --show INTEGER     Pairs to list in the preview
+  --local / --mynvme
+```
+
 ### `files duplicates`
 
 Find duplicate entries.
