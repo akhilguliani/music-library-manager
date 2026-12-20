@@ -516,6 +516,7 @@ Divide a group of tracks into ordered static lists, one root folder per entry in
 
 - **R&B by Mood**: tracks with Genre R&B or Soul, in an R&B folder, or carrying your `#rnb` tag (the Afro-Soul folder is left out; it has its own list). A track is in every mood list it is tagged with (Sensual, Romantic, Melancholic, Uplifting, Playful, Dark, Dreamy); tracks without a mood tag go to "No clear mood".
 - **Zouk by Genre**: every track tagged `#zouk`, grouped by the Genre field (Zouk Remixes, Zouk Originals, Kizomba & African, R&B & Soul, Hip-Hop, Latin & Brazilian, Electronic, Pop, Rock & Alternative, World & Other styles). Where the Genre field is empty or "Other", a title that says remix, edit or bootleg puts the track in Zouk Remixes; the rest go to "Other & unknown".
+- **Christmas & Nutcracker**: tracks whose artist, title or file name says so (Christmas, Nutcracker, Sugar Plum, Jingle Bells, Winter Wonderland, New Year and similar; the album name is not used), plus the "Christmas Crystals" folder. Lists: "All Christmas", "Nutcracker", and "Zouk social" (tagged `#zouk` or `#kizomba`, a zouk Genre, or a felt tempo of 60–98 BPM; classical recordings are left out). The words and the tempo range are in `config.SPLIT_LISTS`.
 
 Copies of a song are reduced to the one played most, and each list flows by energy, felt BPM and key. Re-run after tagging new tracks. Previews by default.
 

@@ -351,11 +351,14 @@ VDJ_FOLDER_COMBOS: list[tuple[str, tuple[str, ...]]] = [
 # Each entry selects tracks and divides them into static lists under its own
 # root folder.
 #   select    which tracks: "genre" / "folder" (regex on the lower-case,
-#             accent-free value), "hashtags" (any), minus "not_folders"
+#             accent-free value), "hashtags" (any), "text" (regex on artist,
+#             title and file name), minus "not_folders" and "not_text"
 #   lists     "hashtags" (any of them) or "genre" (regex; first list wins),
-#             with "title" (regex) used where the Genre field says nothing
+#             with "title" (regex) used where the Genre field says nothing;
+#             also "text", "tempo" ([low, high] felt BPM), "all" (the whole
+#             selection) and "not_genre" (regex; keeps a track out of the list)
 #   every     True = a track joins every list it fits (hashtag splits)
-#   rest      name of the list for tracks that fit none
+#   rest      name of the list for tracks that fit none (None = no such list)
 SPLIT_LISTS: list[dict] = [
     {
         "root": "R&B by Mood",
@@ -414,6 +417,39 @@ SPLIT_LISTS: list[dict] = [
                 "genre": r"world|mundo|monde|ethnic|international|reggae|dancehall|jazz|blues"
                 r"|classical|soundtrack|film|oriental|arab|asian|bollywood|indian|punjabi"
                 r"|instrumental|new age|traditional|gospel|christian|experimental",
+            },
+        ],
+    },
+    {
+        # Seasonal: found by name, since no tag or Genre marks them. Bare
+        # "santa", "snow", "noel" and "holiday" match too many other songs.
+        "root": "Christmas & Nutcracker",
+        "select": {
+            "text": r"christmas|xmas|nutcrack|sugar ?plum|waltz of the flowers|jingle bell"
+            r"|silent night|winter wonderland|rudolph|santa song|so na natal|karacsony"
+            r"|auld lang syne|new year|let it snow|feliz navidad|drummer boy",
+            "folder": r"christmas crystals",
+            # DJ Alexy's pack is in the library twice and as WAV + MP3, with
+            # tags too different for the copy check: keep one of each.
+            "not_text": r"mp3 version",
+            "not_folders": [
+                "D:/All December 2022/Series IV",
+                "D:/All December 2022/Series XIIII/Besame - Chill, Love & Zouk XIIII (Volume 56)/MP3s",
+            ],
+        },
+        "every": True,
+        "rest": None,
+        "lists": [
+            {"name": "All Christmas", "all": True},
+            {"name": "Nutcracker", "text": r"nutcrack|sugar ?plum|waltz of the flowers"},
+            {
+                # Zouk or kizomba by tag or Genre, or anything else with a
+                # zouk-speed beat; ballet recordings are left out.
+                "name": "Zouk social",
+                "hashtags": ["#zouk", "#kizomba"],
+                "genre": r"zouk",
+                "tempo": [60, 98],
+                "not_genre": r"classical|kids",
             },
         ],
     },

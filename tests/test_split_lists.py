@@ -104,7 +104,9 @@ def test_copies_of_a_song_keep_the_most_played():
 def test_configured_splits_build():
     songs = [(_song("D:/a.mp3", genre="R&B", user2="#zouk #dreamy"), "/l/a.mp3")]
     built = build_splits(songs)
-    assert list(built) == [spec["root"] for spec in SPLIT_LISTS] == ["R&B by Mood", "Zouk by Genre"]
+    assert list(built) == [spec["root"] for spec in SPLIT_LISTS]
+    assert list(built) == ["R&B by Mood", "Zouk by Genre", "Christmas & Nutcracker"]
+    assert not any(n.songs for n in built["Christmas & Nutcracker"])
     assert [n.name for n in built["R&B by Mood"] if n.songs] == ["Dreamy"]
     assert [n.name for n in built["Zouk by Genre"] if n.songs] == ["R&B & Soul"]
 
@@ -179,3 +181,62 @@ def test_cli_apply_refused_while_virtualdj_runs(cli_setup):
         result = _run("--apply")
     assert result.exit_code != 0
     assert list(folders.iterdir()) == []
+
+
+THEME = {
+    "root": "Christmas",
+    "select": {"text": r"christmas|nutcrack", "not_text": r"mp3 version"},
+    "every": True,
+    "rest": None,
+    "lists": [
+        {"name": "All", "all": True},
+        {"name": "Nutcracker", "text": r"nutcrack"},
+        {
+            "name": "Zouk social",
+            "hashtags": ["#zouk"],
+            "genre": r"zouk",
+            "tempo": [60, 98],
+            "not_genre": r"classical",
+        },
+    ],
+}
+
+
+def _timed(path, bpm, **kwargs):
+    from vdj_manager.core.models import Scan
+
+    song = _song(path, **kwargs)
+    return song.model_copy(update={"scan": Scan(Bpm=60 / bpm)})
+
+
+def test_a_theme_is_found_by_name_and_divided_by_text_and_tempo():
+    songs = [
+        _timed("D:/x/Last Christmas (Zouk Edit).mp3", 128, genre="Zouk"),  # by Genre
+        _timed("D:/x/Nutcracker Trap Remix.flac", 150, genre="Pop"),  # felt 75
+        _timed("D:/x/Nutcracker - March.flac", 71, genre="Classical"),  # ballet: no
+        _timed("D:/x/Afro Christmas.mp3", 105, genre="Dance"),  # too fast
+        _timed("D:/x/plain.mp3", 80, title="Christmas Time", user2="#zouk"),  # title + tag
+        _timed("D:/x/Last Christmas MP3 Version.mp3", 64, genre="Zouk"),  # not_text
+        _timed("D:/x/Hello.mp3", 80, genre="Zouk"),  # not seasonal
+    ]
+    lists = _lists(songs, THEME)
+    assert set(lists) == {"All", "Nutcracker", "Zouk social"}  # "rest": None = no list
+    assert len(lists["All"]) == 5
+    assert lists["Nutcracker"] == [
+        "D:/x/Nutcracker - March.flac",
+        "D:/x/Nutcracker Trap Remix.flac",
+    ]
+    assert lists["Zouk social"] == [
+        "D:/x/Last Christmas (Zouk Edit).mp3",
+        "D:/x/Nutcracker Trap Remix.flac",
+        "D:/x/plain.mp3",
+    ]
+
+
+def test_the_album_name_does_not_make_a_song_seasonal():
+    song = Song(
+        FilePath="D:/x/Hello.mp3",
+        tags=Tags(Title="Hello", Album="Christmas Extra"),
+        infos=Infos(SongLength=200),
+    )
+    assert _lists([song], THEME) == {"All": [], "Nutcracker": [], "Zouk social": []}

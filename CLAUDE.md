@@ -18,7 +18,7 @@ pip install -e '.[serato]'          # Optional: Serato export support
 pip install -e '.[player]'          # Optional: VLC-based audio playback
 
 # Testing
-pytest tests/ -v                    # Run all tests (1724 tests)
+pytest tests/ -v                    # Run all tests (1726 tests)
 pytest tests/ -k "pattern"          # Run tests matching pattern
 pytest tests/ --cov=src/vdj_manager # With coverage
 
@@ -201,7 +201,7 @@ vdj_manager/
 - VDJ's own format: CRLF, container = `Name.vdjfolder` (`<VirtualFolder />`) + `Name.subfolders/`, display order from an `order` file (names, CRLF)
 - Play Paths: `FolderNode.songs` = static list (`render_list`: `<VirtualFolder>` + tab-indented `<song path=... idx=.../>`, CRLF, `'`→`&apos;`, VDJ's native format); `play_paths.order_path` climbs energy levels, greedy felt-BPM + Camelot within a level (`PLAY_PATH_WEIGHTS`); `play_paths_tree()` is separate from the data-free `build_tree()`; built from database fields only (no feature cache); empty until style tags are applied
 - `export artist-lists` (`export/artist_lists.py`): static lists by artist from `config.ARTIST_LISTS` (first matching list wins; whole-name match on `fold()`ed artist credit with optional hyphen/apostrophe/space inside a name (`_name_pattern`), file name when untagged, `in_title` for remixes; optional `genres`/`folders`), copies (same artist + title via `query_from_song`) reduced to the most-played, ordered with `order_path`, own root `ARTIST_LISTS_ROOT` with its own manifest; shares `_folders_dir`/`_export_tree` with `export folders`
-- `export split-lists` (`export/split_lists.py`): one root per `config.SPLIT_LISTS` entry (`R&B by Mood`, `Zouk by Genre`); `select` (genre/folder regex, hashtags, `not_folders`) picks the tracks, `lists` divide them by hashtag (`every`: a track joins every list it fits) or by Genre regex (first list wins; `title` regex only where the Genre says nothing, `_NO_GENRE`), `rest` takes what fits none; select and lists are the same `_Rule`; hashtags via `elements.user2_words`; lists built by `artist_lists.ordered_list` (copies dropped, `order_path`); `cli._export_trees` plans every root first, backs up Folders once, then writes (`_export_tree` = one root)
+- `export split-lists` (`export/split_lists.py`): one root per `config.SPLIT_LISTS` entry (`R&B by Mood`, `Zouk by Genre`, `Christmas & Nutcracker`); themed splits select by `text` (artist/title/file name, never the album) with `not_text`, and lists may use `all`, `text`, `tempo` (felt BPM range), `not_genre`, `rest: None`; `select` (genre/folder regex, hashtags, `not_folders`) picks the tracks, `lists` divide them by hashtag (`every`: a track joins every list it fits) or by Genre regex (first list wins; `title` regex only where the Genre says nothing, `_NO_GENRE`), `rest` takes what fits none; select and lists are the same `_Rule`; hashtags via `elements.user2_words`; lists built by `artist_lists.ordered_list` (copies dropped, `order_path`); `cli._export_trees` plans every root first, backs up Folders once, then writes (`_export_tree` = one root)
 - Static lists hold the readable local path (`PathTrack.path`), not the `D:/` database path
 - Manifest `.vdj_manager.json` in the root's subfolders = files we own; root without manifest refused; user files never touched; Folders backed up (`folders_<db>_<stamp>`)
 
