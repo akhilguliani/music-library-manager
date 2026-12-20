@@ -117,5 +117,6 @@ def carry_over(db: VDJDatabase, pair: Replacement) -> list[str]:
         infos["FirstSeen"] = str(min(seen))
     if infos:
         db.update_song_infos(new.file_path, **infos)
-        moved += [attr for attr in infos if attr == "PlayCount"]
+        if plays:
+            moved.append("PlayCount")
     return moved
